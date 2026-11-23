@@ -30,7 +30,8 @@ import {
   Button,
 } from "@wso2/oxygen-ui";
 import { GitBranch, RefreshCw } from "@wso2/oxygen-ui-icons-react";
-import { useState, type JSX } from "react";
+import type { JSX } from "react";
+import { useLocation } from "react-router";
 import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { isHttpUrl } from "@utils/isHttpUrl";
@@ -39,7 +40,8 @@ import {
   NonStandardColumnHint,
   ProductIssueSlaStanding,
 } from "@features/csm-cases/components/ProductIssueSlaStanding";
-import { ProductIssueDetailDialog } from "@features/csm-cases/components/ProductIssueDetailDialog";
+import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
+import { useNavTransition } from "@hooks/useNavTransition";
 import {
   productIssueStatusColor,
   productIssueStatusLabel,
@@ -55,8 +57,8 @@ interface ProductIssuesWidgetProps {
 
 /**
  * Read-only list of the product issues (GitHub issues raised from the case,
- * tracked as work items) linked to this case; a row opens
- * {@link ProductIssueDetailDialog}. The backing routes exist only when the
+ * tracked as work items) linked to this case; a row opens the
+ * product issue's own page (a tab inside a case tab). The backing routes exist only when the
  * backend's `GIT_INTERNALS_ENABLED` is on. With it off they answer 404 (the
  * hook yields `null`), and this widget renders nothing at all — no frame, no
  * error — so the case page is unchanged. A 403 (not an internal caller) is
@@ -65,7 +67,15 @@ interface ProductIssuesWidgetProps {
 export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.Element | null {
   const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useCaseProductWorkItems(caseId);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // Both hooks are called unconditionally; inside a case tab the override's
+  // navigate lets the isolated router open the product issue as a new tab.
+  const routedNavigate = useNavTransition();
+  const routedLocation = useLocation();
+  const routeOverride = useCaseRouteOverride();
+  const navigate = routeOverride?.navigate ?? routedNavigate;
+  const from = `${routeOverride?.pathname ?? routedLocation.pathname}${routeOverride?.search ?? routedLocation.search}`;
+  const openIssue = (id: string): void =>
+    navigate(`/product-issues/${encodeURIComponent(id)}`, { state: { from } });
 
   if (data === null) return null;
   if (isError && (error as { status?: number } | null)?.status === 403) return null;
@@ -73,157 +83,151 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
   const items = data ?? [];
 
   return (
-    <>
-      <Card sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 1.5 }}>
-        <Box
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 1,
-            flexWrap: "wrap",
-          }}
-        >
-          <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-            <GitBranch size={16} />
-            <Typography variant="subtitle2">
-              Product issues{items.length > 0 ? ` (${items.length})` : ""}
-            </Typography>
-          </Box>
-          <RefreshButton
-            onRefresh={() => void refetch()}
-            isFetching={isFetching}
-            updatedAt={dataUpdatedAt}
-            label="Refresh product issues"
-          />
+    <Card sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 1.5 }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 1,
+          flexWrap: "wrap",
+        }}
+      >
+        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
+          <GitBranch size={16} />
+          <Typography variant="subtitle2">
+            Product issues{items.length > 0 ? ` (${items.length})` : ""}
+          </Typography>
         </Box>
+        <RefreshButton
+          onRefresh={() => void refetch()}
+          isFetching={isFetching}
+          updatedAt={dataUpdatedAt}
+          label="Refresh product issues"
+        />
+      </Box>
 
-        {isLoading ? (
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-            <Skeleton variant="text" width="60%" />
-            <Skeleton variant="rounded" height={48} />
-          </Box>
-        ) : isError ? (
-          <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, py: 2 }}>
-            <Typography variant="body2" color="error">
-              Could not load product issues.
-            </Typography>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<RefreshCw size={14} />}
-              onClick={() => void refetch()}
-              sx={{ textTransform: "none" }}
-            >
-              Retry
-            </Button>
-          </Box>
-        ) : (
-          <TableContainer>
-            <Table size="small" sx={{ width: "100%" }}>
-              <TableHead>
+      {isLoading ? (
+        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          <Skeleton variant="text" width="60%" />
+          <Skeleton variant="rounded" height={48} />
+        </Box>
+      ) : isError ? (
+        <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, py: 2 }}>
+          <Typography variant="body2" color="error">
+            Could not load product issues.
+          </Typography>
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<RefreshCw size={14} />}
+            onClick={() => void refetch()}
+            sx={{ textTransform: "none" }}
+          >
+            Retry
+          </Button>
+        </Box>
+      ) : (
+        <TableContainer>
+          <Table size="small" sx={{ width: "100%" }}>
+            <TableHead>
+              <TableRow>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>Issue</TableCell>
+                <TableCell>Title</TableCell>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>Status</TableCell>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>SLA</TableCell>
+                <TableCell sx={{ whiteSpace: "nowrap" }}>Last activity</TableCell>
+              </TableRow>
+            </TableHead>
+            <TableBody>
+              {items.length === 0 ? (
                 <TableRow>
-                  <TableCell sx={{ whiteSpace: "nowrap" }}>Issue</TableCell>
-                  <TableCell>Title</TableCell>
-                  <TableCell sx={{ whiteSpace: "nowrap" }}>Status</TableCell>
-                  <TableCell sx={{ whiteSpace: "nowrap" }}>SLA</TableCell>
-                  <TableCell sx={{ whiteSpace: "nowrap" }}>Last activity</TableCell>
+                  <TableCell colSpan={PRODUCT_ISSUES_COLUMNS.length} align="center">
+                    <Typography variant="body2" color="text.secondary">
+                      No product issues linked to this case.
+                    </Typography>
+                  </TableCell>
                 </TableRow>
-              </TableHead>
-              <TableBody>
-                {items.length === 0 ? (
-                  <TableRow>
-                    <TableCell colSpan={PRODUCT_ISSUES_COLUMNS.length} align="center">
-                      <Typography variant="body2" color="text.secondary">
-                        No product issues linked to this case.
-                      </Typography>
-                    </TableCell>
-                  </TableRow>
-                ) : (
-                  items.map((item) => {
-                    const linkNote = productLinkStateLabel(item.linkState);
-                    const url = item.github.htmlUrl;
-                    return (
-                      <TableRow
-                        key={item.id}
-                        hover
-                        onClick={() => setSelectedId(item.id)}
-                        onKeyDown={(e) => {
-                          if (e.target !== e.currentTarget) return;
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            setSelectedId(item.id);
-                          }
-                        }}
-                        tabIndex={0}
-                        role="button"
-                        aria-label={`View product issue ${item.number}`}
-                        sx={{
-                          cursor: "pointer",
-                          "&:focus-visible": {
-                            outline: "2px solid",
-                            outlineColor: "primary.main",
-                            outlineOffset: -2,
-                          },
-                        }}
-                      >
-                        <TableCell sx={{ whiteSpace: "nowrap" }}>
-                          {url && isHttpUrl(url) ? (
-                            <Link
-                              href={url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              onClick={(e) => e.stopPropagation()}
-                              variant="body2"
-                              aria-label={`${item.number} on GitHub`}
-                            >
-                              {item.number}
-                            </Link>
-                          ) : (
-                            <Typography variant="body2">{item.number}</Typography>
+              ) : (
+                items.map((item) => {
+                  const linkNote = productLinkStateLabel(item.linkState);
+                  const url = item.github.htmlUrl;
+                  return (
+                    <TableRow
+                      key={item.id}
+                      hover
+                      onClick={() => openIssue(item.id)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          openIssue(item.id);
+                        }
+                      }}
+                      tabIndex={0}
+                      role="button"
+                      aria-label={`View product issue ${item.number}`}
+                      sx={{
+                        cursor: "pointer",
+                        "&:focus-visible": {
+                          outline: "2px solid",
+                          outlineColor: "primary.main",
+                          outlineOffset: -2,
+                        },
+                      }}
+                    >
+                      <TableCell sx={{ whiteSpace: "nowrap" }}>
+                        {url && isHttpUrl(url) ? (
+                          <Link
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                            variant="body2"
+                            aria-label={`${item.number} on GitHub`}
+                          >
+                            {item.number}
+                          </Link>
+                        ) : (
+                          <Typography variant="body2">{item.number}</Typography>
+                        )}
+                      </TableCell>
+                      <TableCell sx={{ maxWidth: 0, width: "50%" }}>
+                        <Typography variant="body2" noWrap title={item.title}>
+                          {item.title}
+                        </Typography>
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: "nowrap" }}>
+                        <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, alignItems: "flex-start" }}>
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            color={productIssueStatusColor(item)}
+                            label={productIssueStatusLabel(item)}
+                          />
+                          {linkNote && (
+                            <Typography variant="caption" color="text.secondary">
+                              {linkNote}
+                            </Typography>
                           )}
-                        </TableCell>
-                        <TableCell sx={{ maxWidth: 0, width: "50%" }}>
-                          <Typography variant="body2" noWrap title={item.title}>
-                            {item.title}
-                          </Typography>
-                        </TableCell>
-                        <TableCell sx={{ whiteSpace: "nowrap" }}>
-                          <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, alignItems: "flex-start" }}>
-                            <Chip
-                              size="small"
-                              variant="outlined"
-                              color={productIssueStatusColor(item)}
-                              label={productIssueStatusLabel(item)}
-                            />
-                            {linkNote && (
-                              <Typography variant="caption" color="text.secondary">
-                                {linkNote}
-                              </Typography>
-                            )}
-                            <NonStandardColumnHint item={item} />
-                          </Box>
-                        </TableCell>
-                        <TableCell sx={{ whiteSpace: "nowrap" }}>
-                          <ProductIssueSlaStanding sla={item.sla} />
-                        </TableCell>
-                        <TableCell sx={{ whiteSpace: "nowrap" }}>
-                          {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })
-                )}
-              </TableBody>
-            </Table>
-          </TableContainer>
-        )}
-      </Card>
-
-      {selectedId && (
-        <ProductIssueDetailDialog workItemId={selectedId} onClose={() => setSelectedId(null)} />
+                          <NonStandardColumnHint item={item} />
+                        </Box>
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: "nowrap" }}>
+                        <ProductIssueSlaStanding sla={item.sla} />
+                      </TableCell>
+                      <TableCell sx={{ whiteSpace: "nowrap" }}>
+                        {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })
+              )}
+            </TableBody>
+          </Table>
+        </TableContainer>
       )}
-    </>
+    </Card>
   );
 }
 

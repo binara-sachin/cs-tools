@@ -16,7 +16,7 @@
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, Route, Routes } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 
@@ -42,14 +42,6 @@ vi.mock("@wso2/oxygen-ui-charts-react", () => ({
   Cell: () => null,
   XAxis: () => null,
   LineChart: () => null,
-}));
-vi.mock("@features/csm-cases/components/ProductIssueDetailDialog", () => ({
-  ProductIssueDetailDialog: ({ workItemId, onClose }: { workItemId: string; onClose: () => void }) => (
-    <div data-testid="issue-dialog">
-      {workItemId}
-      <button onClick={onClose}>close dialog</button>
-    </div>
-  ),
 }));
 vi.mock("@components/error/Error403Page", () => ({
   default: () => <div data-testid="error-403">403</div>,
@@ -174,6 +166,15 @@ const DASHBOARD = {
   breachedOpen: [{ ...ITEM, id: "wi-3", number: "PI0000003", title: "Breached one", wocSince: null, case: null }],
 };
 
+function IssuePage() {
+  const location = useLocation();
+  return (
+    <div data-testid="issue-page">
+      {location.pathname}|{(location.state as { from?: string } | null)?.from}
+    </div>
+  );
+}
+
 function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
@@ -181,6 +182,7 @@ function renderPage() {
       <MemoryRouter initialEntries={["/dashboard/product-issues"]}>
         <Routes>
           <Route path="/dashboard/product-issues" element={<ProductIssueDashboardPage />} />
+          <Route path="/product-issues/:id" element={<IssuePage />} />
           <Route path="/cases/:id" element={<div data-testid="case-page" />} />
         </Routes>
       </MemoryRouter>
@@ -299,18 +301,13 @@ describe("ProductIssueDashboardPage", () => {
     await waitFor(() => expect(lastPath().searchParams.get("products")).toBe("Unmapped,Identity Server"));
   });
 
-  it("opens the issue dialog from an issue row", async () => {
+  it("navigates to the product issue page, remembering this view, from an issue row", async () => {
     getMock.mockResolvedValue(DASHBOARD);
     renderPage();
     await screen.findByText("Opened and resolved");
 
     fireEvent.click(screen.getAllByRole("button", { name: "View product issue PI0000001" })[0]);
-    expect(screen.getByTestId("issue-dialog")).toHaveTextContent("wi-1");
-    fireEvent.click(screen.getByRole("button", { name: "close dialog" }));
-    expect(screen.queryByTestId("issue-dialog")).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "View product issue PI0000002" }));
-    expect(screen.getByTestId("issue-dialog")).toHaveTextContent("wi-2");
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1|/dashboard/product-issues");
   });
 
   it("links a case number to the case page", async () => {

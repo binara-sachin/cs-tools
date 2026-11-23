@@ -56,7 +56,7 @@ import {
   productIssueTrendPoints,
   type ProductIssuePeriodId,
 } from "@features/csm-dashboard/utils/productIssueDashboardPeriod";
-import { ProductIssueDetailDialog } from "@features/csm-cases/components/ProductIssueDetailDialog";
+import { useNavTransition } from "@hooks/useNavTransition";
 import { ProductIssueSlaChip } from "@features/csm-cases/components/ProductIssueSlaStanding";
 import type { ProductBoardStatus } from "@features/csm-cases/types/productWorkItems";
 import { productIssueStatusColor, productIssueStatusLabel } from "@features/csm-cases/utils/productWorkItems";
@@ -502,7 +502,13 @@ function DashboardBody({
 export default function ProductIssueDashboardPage(): JSX.Element {
   const [periodId, setPeriodId] = useState<ProductIssuePeriodId>(DEFAULT_PRODUCT_ISSUE_PERIOD);
   const [products, setProducts] = useState<string[]>([]);
-  const [openIssueId, setOpenIssueId] = useState<string | null>(null);
+  const navigate = useNavTransition();
+  const location = useLocation();
+  // A product issue is a tab/page of its own; Back returns to this view.
+  const openIssue = (id: string): void =>
+    navigate(`/product-issues/${encodeURIComponent(id)}`, {
+      state: { from: `${location.pathname}${location.search}` },
+    });
 
   // The window ends tomorrow in Asia/Kolkata, so it depends on the clock: a
   // page left open past midnight must not keep asking for yesterday's `to`.
@@ -549,7 +555,7 @@ export default function ProductIssueDashboardPage(): JSX.Element {
       </Typography>
     );
   } else {
-    body = <DashboardBody data={main.data} onOpenIssue={setOpenIssueId} />;
+    body = <DashboardBody data={main.data} onOpenIssue={openIssue} />;
   }
 
   return (
@@ -628,9 +634,6 @@ export default function ProductIssueDashboardPage(): JSX.Element {
 
       {body}
 
-      {openIssueId && (
-        <ProductIssueDetailDialog workItemId={openIssueId} onClose={() => setOpenIssueId(null)} />
-      )}
     </Box>
   );
 }

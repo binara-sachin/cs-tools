@@ -557,6 +557,10 @@ export default function App(): JSX.Element {
                     path="cases/:caseId"
                     element={<CaseDetailRouteSync kind="case" />}
                   />
+                  <Route
+                    path="product-issues/:id"
+                    element={<CaseDetailRouteSync kind="product_issue" paramName="id" />}
+                  />
 
                   {/* A project's chat sessions ("Conversations" sub-tab of
                       Work items) each get a dedicated detail page, flat at

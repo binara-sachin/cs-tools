@@ -95,9 +95,13 @@ function useComposedKey(): {
 export function ProductIssueCommentBox({
   item,
   ctx,
+  onDraftChange,
 }: {
   item: ProductIssueDetail;
   ctx: ProductIssueActionContext;
+  /** Called when the text becomes non-empty or empty (the page reports an
+   * unsent draft to its tab). */
+  onDraftChange?: (hasText: boolean) => void;
 }): JSX.Element | null {
   const { canWrite } = usePortalAccess();
   const [text, setText] = useState("");
@@ -117,6 +121,7 @@ export function ProductIssueCommentBox({
         onSuccess: () => {
           key.clear();
           setText("");
+          onDraftChange?.(false);
         },
         onError: (e) => {
           if (requestWasAnswered(e)) key.clear();
@@ -136,7 +141,10 @@ export function ProductIssueCommentBox({
         size="small"
         value={text}
         disabled={add.isPending}
-        onChange={(e) => setText(e.target.value)}
+        onChange={(e) => {
+          setText(e.target.value);
+          onDraftChange?.(e.target.value.length > 0);
+        }}
         error={tooLong}
         helperText={tooLong ? `Comments are limited to ${MAX_COMMENT_CHARS} characters.` : undefined}
       />

@@ -48,11 +48,16 @@ describe("matchCaseLocation", () => {
       kind: "change_request",
       caseId: "CR1",
     });
+    expect(matchCaseLocation("/product-issues/9f1c")).toEqual({
+      kind: "product_issue",
+      caseId: "9f1c",
+    });
   });
 
   it("does not match a list/index path with no id segment", () => {
     expect(matchCaseLocation("/cases")).toBeUndefined();
     expect(matchCaseLocation("/cases/")).toBeUndefined();
+    expect(matchCaseLocation("/product-issues")).toBeUndefined();
   });
 
   it("does not match an unrelated route", () => {
@@ -72,6 +77,7 @@ describe("matchCaseLocation", () => {
     expect(matchCaseLocation("/security-center/security-reports/new")).toBeUndefined();
     expect(matchCaseLocation("/operations/incidents/new")).toBeUndefined();
     expect(matchCaseLocation("/operations/change-requests/new")).toBeUndefined();
+    expect(matchCaseLocation("/product-issues/new")).toBeUndefined();
   });
 });
 
@@ -85,6 +91,7 @@ describe("basePathForKind / pathForTab", () => {
       "security_report_analysis",
       "incident",
       "change_request",
+      "product_issue",
     ] as const) {
       const path = pathForTab(kind, "CS1");
       expect(matchCaseLocation(path)).toEqual({ kind, caseId: "CS1" });

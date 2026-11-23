@@ -14,21 +14,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import {
-  Box,
-  Button,
-  Chip,
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  Divider,
-  IconButton,
-  Link,
-  Skeleton,
-  Typography,
-} from "@wso2/oxygen-ui";
-import { RefreshCw, X } from "@wso2/oxygen-ui-icons-react";
+import { Box, Button, Chip, Divider, Link, Skeleton, Typography } from "@wso2/oxygen-ui";
+import { ArrowLeft, RefreshCw } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX } from "react";
+import { useLocation } from "react-router";
 import type {
   ProductGitHubCommand,
   ProductIssueComment,
@@ -52,31 +41,53 @@ import {
   productIssueStatusLabel,
   productLinkStateLabel,
 } from "@features/csm-cases/utils/productWorkItems";
+import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
+import { useReportCaseTabMeta } from "@features/case-tabs/hooks/useReportCaseTabMeta";
+import { useReportCaseTabDraft } from "@features/case-tabs/hooks/useReportCaseTabDraft";
+import { useNavTransition } from "@hooks/useNavTransition";
+import { useNormalizedIdParam } from "@hooks/useNormalizedIdParam";
 import { formatAbsoluteForUser } from "@utils/dateTime";
 import { isHttpUrl } from "@utils/isHttpUrl";
 
-interface ProductIssueDetailDialogProps {
-  workItemId: string;
-  onClose: () => void;
-}
+const DEFAULT_BACK_PATH = "/cases";
 
 /**
- * Read-only detail of one product issue: its status, the conversation and the
- * status history. Comment bodies are untrusted GitHub markdown, so they are
- * rendered as plain text (line breaks kept via `white-space: pre-wrap`) —
- * never as HTML and never through a markdown renderer.
+ * One product issue as a page (and as an in-app tab, see `CaseDetailRouteSync`):
+ * its status, the conversation and the status history. Comment bodies are
+ * untrusted GitHub markdown, so they are rendered as plain text (line breaks
+ * kept via `white-space: pre-wrap`) — never as HTML and never through a
+ * markdown renderer.
  */
-export function ProductIssueDetailDialog({
-  workItemId,
-  onClose,
-}: ProductIssueDetailDialogProps): JSX.Element {
-  const { data: item, isLoading, isError, refetch } = useProductWorkItem(workItemId);
+export default function ProductIssueDetailPage(): JSX.Element {
+  // Real router hooks are called unconditionally; their values are used only
+  // when this instance is not part of an open tab (same pattern as
+  // `CsmChangeRequestDetailPage`).
+  const routedId = useNormalizedIdParam("id");
+  const routedNavigate = useNavTransition();
+  const routedLocationState = useLocation().state;
+  const routeOverride = useCaseRouteOverride();
+  const id = routeOverride?.caseId ?? routedId;
+  const navigate = routeOverride?.navigate ?? routedNavigate;
+  const backState = (routeOverride ? routeOverride.state : routedLocationState) as
+    | { from?: string }
+    | undefined;
+  const backTarget = backState?.from ?? DEFAULT_BACK_PATH;
+
+  const { data: item, isLoading, isError, refetch } = useProductWorkItem(id);
+  useReportCaseTabMeta(id, {
+    label: item ? `${item.github.repository}#${item.github.issueNumber}` : undefined,
+    internalId: item?.number,
+    subject: item?.title,
+  });
+  const [hasDraft, setHasDraft] = useState(false);
+  useReportCaseTabDraft(id, hasDraft);
+
   const url = item?.github.htmlUrl;
   const linkNote = item ? productLinkStateLabel(item.linkState) : null;
   const conversation = item?.conversation ?? [];
   const history = item?.statusHistory ?? [];
   const { canWrite } = usePortalAccess();
-  const retry = useRetryProductIssueCommand(workItemId);
+  const retry = useRetryProductIssueCommand(id ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
   const ctx: ProductIssueActionContext = {
     setActionError,
@@ -100,89 +111,109 @@ export function ProductIssueDetailDialog({
     return status === "PENDING" || status === "FAILED" || status === "CANCELLED" ? { status, command } : { status: null };
   };
 
-  return (
-    <Dialog open onClose={onClose} maxWidth="md" fullWidth>
-      <DialogTitle
-        sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1 }}
-      >
-        <Typography variant="subtitle1" component="span">
-          Product issue{item ? ` ${item.number}` : ""}
-        </Typography>
-        <IconButton size="small" onClick={onClose} aria-label="Close">
-          <X size={16} />
-        </IconButton>
-      </DialogTitle>
-      <DialogContent dividers sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        {isLoading && (
-          <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
-            <Skeleton variant="text" width="60%" />
-            <Skeleton variant="rounded" height={80} />
-          </Box>
-        )}
+  const BackButton = (
+    <Button
+      variant="text"
+      size="small"
+      startIcon={<ArrowLeft size={16} />}
+      onClick={() => navigate(backTarget)}
+      sx={{ alignSelf: "flex-start" }}
+    >
+      Back
+    </Button>
+  );
 
-        {isError && (
-          <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, py: 3 }}>
-            <Typography variant="body2" color="error">
-              Could not load this product issue.
-            </Typography>
-            <Button
-              size="small"
-              variant="outlined"
-              startIcon={<RefreshCw size={14} />}
-              onClick={() => void refetch()}
-              sx={{ textTransform: "none" }}
-            >
-              Retry
-            </Button>
-          </Box>
-        )}
+  if (isLoading) {
+    return (
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        <Skeleton variant="rounded" height={32} width={240} />
+        <Skeleton variant="rounded" height={160} />
+      </Box>
+    );
+  }
 
-        {!isLoading && !isError && item === null && (
-          <Typography variant="body2" color="text.secondary">
-            This product issue was not found.
+  if (isError) {
+    return (
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {BackButton}
+        <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 1 }}>
+          <Typography variant="body2" color="error">
+            Could not load this product issue.
           </Typography>
-        )}
+          <Button
+            size="small"
+            variant="outlined"
+            startIcon={<RefreshCw size={14} />}
+            onClick={() => void refetch()}
+            sx={{ textTransform: "none" }}
+          >
+            Retry
+          </Button>
+        </Box>
+      </Box>
+    );
+  }
 
-        {!isLoading && !isError && item && (
-          <>
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
-              <Typography variant="subtitle2">{item.title}</Typography>
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                <Chip
-                  size="small"
-                  variant="outlined"
-                  color={productIssueStatusColor(item)}
-                  label={productIssueStatusLabel(item)}
-                />
-                {linkNote && (
-                  <Typography variant="caption" color="text.secondary">
-                    {linkNote}
-                  </Typography>
-                )}
-                {url && isHttpUrl(url) && (
-                  <Link
-                    href={url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    variant="body2"
-                    aria-label={`${item.number} on GitHub`}
-                  >
-                    {item.github.owner}/{item.github.repository}#{item.github.issueNumber}
-                  </Link>
-                )}
-                {item.priority && <Chip size="small" variant="outlined" label={item.priority} />}
-                {item.category && <Chip size="small" variant="outlined" label={item.category} />}
-              </Box>
-              <NonStandardColumnHint item={item} />
-              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                <Typography variant="caption" color="text.secondary">
-                  SLA
-                </Typography>
-                <ProductIssueSlaStanding sla={item.sla} />
-              </Box>
-            </Box>
+  if (!item) {
+    return (
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        {BackButton}
+        <Typography variant="h5">Product issue not found</Typography>
+        <Typography variant="body2" color="text.secondary">
+          This product issue was not found.
+        </Typography>
+      </Box>
+    );
+  }
 
-            <Divider />
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+      {BackButton}
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
+        <Box sx={{ display: "flex", alignItems: "baseline", gap: 1.5, flexWrap: "wrap" }}>
+          <Typography variant="h5" component="h1">
+            {item.title}
+          </Typography>
+          <Typography variant="body2" color="text.secondary">
+            {item.number}
+          </Typography>
+        </Box>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+          <Chip
+            size="small"
+            variant="outlined"
+            color={productIssueStatusColor(item)}
+            label={productIssueStatusLabel(item)}
+          />
+          {linkNote && (
+            <Typography variant="caption" color="text.secondary">
+              {linkNote}
+            </Typography>
+          )}
+          {url && isHttpUrl(url) && (
+            <Link
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              variant="body2"
+              aria-label={`${item.number} on GitHub`}
+            >
+              {item.github.owner}/{item.github.repository}#{item.github.issueNumber}
+            </Link>
+          )}
+          {item.priority && <Chip size="small" variant="outlined" label={item.priority} />}
+          {item.category && <Chip size="small" variant="outlined" label={item.category} />}
+        </Box>
+        <NonStandardColumnHint item={item} />
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Typography variant="caption" color="text.secondary">
+            SLA
+          </Typography>
+          <ProductIssueSlaStanding sla={item.sla} />
+        </Box>
+      </Box>
+
+      <Divider />
 
             <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
               <Typography variant="subtitle2">Conversation</Typography>
@@ -269,11 +300,12 @@ export function ProductIssueDetailDialog({
                   {actionError}
                 </Typography>
               )}
-              <ProductIssueCommentBox item={item} ctx={ctx} />
+              <ProductIssueCommentBox item={item} ctx={ctx} onDraftChange={setHasDraft} />
               <ProductIssueActions item={item} ctx={ctx} />
             </Box>
 
-            <Divider />
+
+      <Divider />
 
             <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
               <Typography variant="subtitle2">Status history</Typography>
@@ -300,11 +332,6 @@ export function ProductIssueDetailDialog({
                 </Box>
               )}
             </Box>
-          </>
-        )}
-      </DialogContent>
-    </Dialog>
+    </Box>
   );
 }
-
-export default ProductIssueDetailDialog;

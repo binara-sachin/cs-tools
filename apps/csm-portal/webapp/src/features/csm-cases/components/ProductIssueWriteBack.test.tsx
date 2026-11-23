@@ -16,6 +16,7 @@
 
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 
@@ -31,7 +32,7 @@ vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock }),
 }));
 
-import { ProductIssueDetailDialog } from "@features/csm-cases/components/ProductIssueDetailDialog";
+import ProductIssueDetailPage from "@features/csm-cases/pages/ProductIssueDetailPage";
 
 function cmd(over: Record<string, unknown> = {}) {
   return {
@@ -66,7 +67,11 @@ function renderDialog(queryClient?: QueryClient) {
     qc,
     ...render(
       <QueryClientProvider client={qc}>
-        <ProductIssueDetailDialog workItemId="wi-1" onClose={() => {}} />
+        <MemoryRouter initialEntries={["/product-issues/wi-1"]}>
+          <Routes>
+            <Route path="/product-issues/:id" element={<ProductIssueDetailPage />} />
+          </Routes>
+        </MemoryRouter>
       </QueryClientProvider>,
     ),
   };

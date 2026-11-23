@@ -18,6 +18,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ReactElement } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import "@testing-library/jest-dom/vitest";
 
 const getMock = vi.fn();
@@ -30,11 +31,29 @@ vi.mock("@api/backend/client", () => ({
 
 import { ProductIssuesWidget } from "@features/csm-cases/components/ProductIssuesWidget";
 
-function renderWithProviders(ui: ReactElement) {
+function IssuePage() {
+  const location = useLocation();
+  return (
+    <div data-testid="issue-page">
+      {location.pathname}|{(location.state as { from?: string } | null)?.from}
+    </div>
+  );
+}
+
+function renderWithProviders(ui: ReactElement, path = "/cases/case-1") {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  return render(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route path="/cases/:id" element={ui} />
+          <Route path="/product-issues/:id" element={<IssuePage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
 function row(over: Record<string, unknown> = {}) {
@@ -132,60 +151,20 @@ describe("ProductIssuesWidget", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("opens the detail with the conversation as plain text and the status history", async () => {
-    getMock.mockImplementation((path: string) => {
-      if (path === "/product-work-items/wi-1") {
-        return Promise.resolve({
-          ...row(),
-          conversation: [
-            {
-              id: "c1",
-              author: "alice",
-              body: "<script>alert(1)</script>\nline two",
-              createdOn: "2026-01-01T00:00:00Z",
-              origin: "GITHUB",
-              githubCommentId: 5,
-            },
-          ],
-          conversationTruncated: false,
-          statusHistory: [
-            { id: "s1", fromStatus: "OPEN", toStatus: "IN_PROGRESS", occurredOn: "2026-01-02T00:00:00Z", source: "WEBHOOK" },
-          ],
-        });
-      }
-      return Promise.resolve({ items: [row()] });
-    });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+  it("navigates to the product issue page, remembering this view, on a row click, Enter and Space", async () => {
+    getMock.mockResolvedValue({ items: [row()] });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" />, "/cases/case-1?tab=x");
 
-    fireEvent.click(await screen.findByLabelText("View product issue PI0000001"));
-
-    const body = await screen.findByText(/alert\(1\)/);
-    expect(body.textContent).toBe("<script>alert(1)</script>\nline two");
-    expect(body.querySelector("script")).toBeNull();
-    expect(document.querySelector("script")).toBeNull();
-    expect(screen.getByText("alice")).toBeInTheDocument();
-    expect(screen.getByText(/Open → In progress/)).toBeInTheDocument();
-    expect(screen.getByText(/GitHub webhook/)).toBeInTheDocument();
+    const rowEl = await screen.findByLabelText("View product issue PI0000001");
+    fireEvent.click(rowEl);
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1|/cases/case-1?tab=x");
   });
 
-  it("shows an error state in the detail when it fails to load", async () => {
-    getMock.mockImplementation((path: string) =>
-      path.startsWith("/product-work-items/")
-        ? Promise.reject(Object.assign(new Error("boom"), { status: 500 }))
-        : Promise.resolve({ items: [row()] }),
-    );
+  it.each(["Enter", " "])("opens the issue with the %j key", async (key) => {
+    getMock.mockResolvedValue({ items: [row()] });
     renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    fireEvent.click(await screen.findByLabelText("View product issue PI0000001"));
-    expect(await screen.findByText("Could not load this product issue.")).toBeInTheDocument();
-  });
-
-  it("shows a not-found state in the detail when the issue no longer exists", async () => {
-    getMock.mockImplementation((path: string) =>
-      path.startsWith("/product-work-items/") ? Promise.resolve(null) : Promise.resolve({ items: [row()] }),
-    );
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    fireEvent.click(await screen.findByLabelText("View product issue PI0000001"));
-    expect(await screen.findByText("This product issue was not found.")).toBeInTheDocument();
+    fireEvent.keyDown(await screen.findByLabelText("View product issue PI0000001"), { key });
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
   });
 
   describe("SLA standing", () => {
@@ -260,23 +239,6 @@ describe("ProductIssuesWidget", () => {
       });
       renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
       expect(await screen.findByText("Non-standard board column: Needs triage")).toBeInTheDocument();
-    });
-
-    it("shows the SLA standing in the detail dialog", async () => {
-      getMock.mockImplementation((path: string) =>
-        path === "/product-work-items/wi-1"
-          ? Promise.resolve({
-              ...row({ sla: sla({ state: "BREACHED", consumedSeconds: 90000 }), nonStandardColumn: true, boardStatus: "OTHER", boardStatusRaw: "Needs triage" }),
-              conversation: [],
-              statusHistory: [],
-            })
-          : Promise.resolve({ items: [row()] }),
-      );
-      renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-      fireEvent.click(await screen.findByLabelText("View product issue PI0000001"));
-      expect(await screen.findByText("Breached")).toBeInTheDocument();
-      expect(screen.getByText("25h of 24h")).toBeInTheDocument();
-      expect(screen.getByText("Non-standard board column: Needs triage")).toBeInTheDocument();
     });
   });
 });

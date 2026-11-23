@@ -34,6 +34,7 @@ const ROUTE_BASES: Record<CaseRouteKind, string> = {
   security_report_analysis: "/security-center/security-reports",
   incident: "/operations/incidents",
   change_request: "/operations/change-requests",
+  product_issue: "/product-issues",
 };
 
 // Longest/most specific base first so `/operations/service-requests/:id`
