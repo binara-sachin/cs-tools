@@ -53,6 +53,7 @@ type fakePIRepo struct {
 	registerErr error
 	registered  []repository.ManualRegisterParams
 	registerID  string
+	detail      domain.ProductIssueDetail
 	unlinkOK    bool
 	unlinkArgs  []string
 }
@@ -67,7 +68,7 @@ func (f *fakePIRepo) GetSummary(_ context.Context, id string) (domain.ProductIss
 	return domain.ProductIssueSummary{ID: id, Number: "PI0000001"}, nil
 }
 func (f *fakePIRepo) GetDetail(context.Context, string) (domain.ProductIssueDetail, error) {
-	return domain.ProductIssueDetail{}, nil
+	return f.detail, nil
 }
 func (f *fakePIRepo) Search(context.Context, domain.SearchProductIssuesFilters, domain.Pagination) ([]domain.ProductIssueSummary, int, error) {
 	return nil, 0, nil
@@ -201,6 +202,9 @@ func TestProductIssueLink_RegistersFromGitHub(t *testing.T) {
 	if p.CaseID != pwCaseID || p.Actor != pwEmail || p.Title != "Broken thing" || p.Priority != "P2" || p.Category != "Type/Incident" ||
 		p.OpenedByEmail != "opener@wso2.com" || p.ABTTeam != "Sirius" || p.PublicIssueURL != "https://github.com/o/r/issues/1" {
 		t.Errorf("params = %+v", p)
+	}
+	if p.Description == nil || *p.Description != *e.eng.detail.Body {
+		t.Errorf("description = %v, want the issue body as read", p.Description)
 	}
 	if p.State != "OPEN" || p.GitHubCreatedOn == nil || p.GitHubUpdatedOn == nil || p.GitHubClosedOn != nil {
 		t.Errorf("state/timestamps = %s %v %v %v", p.State, p.GitHubCreatedOn, p.GitHubUpdatedOn, p.GitHubClosedOn)
@@ -431,5 +435,28 @@ func TestProductIssueLink_RefusesAnIssueBeingCreatedFromACase(t *testing.T) {
 	e.repo.beingCreatedErr = errors.New("db down")
 	if _, _, err := e.link(byIssue()); err == nil || len(e.repo.registered) != 0 {
 		t.Fatalf("err = %v registered=%d", err, len(e.repo.registered))
+	}
+}
+
+func TestProductIssueGet_ParsesTheIssueInfoFromTheDescription(t *testing.T) {
+	e := newPIEnv()
+	svc := e.svc
+	body := "Why.\n\nProduct : is-7.0.0\nUpdate level : undefined\nOpened by : a@wso2.com"
+	e.repo.detail = domain.ProductIssueDetail{Description: &body}
+	d, err := svc.Get(pwCtx(), piItem1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Description == nil || *d.Description != body {
+		t.Errorf("description = %v, want it verbatim", d.Description)
+	}
+	if d.IssueInfo == nil || d.IssueInfo.Product == nil || *d.IssueInfo.Product != "is-7.0.0" || d.IssueInfo.UpdateLevel != nil ||
+		d.IssueInfo.OpenedBy == nil || *d.IssueInfo.OpenedBy != "a@wso2.com" {
+		t.Errorf("issueInfo = %+v", d.IssueInfo)
+	}
+	e.repo.detail = domain.ProductIssueDetail{}
+	d, err = svc.Get(pwCtx(), piItem1)
+	if err != nil || d.Description != nil || d.IssueInfo != nil {
+		t.Errorf("no body: description=%v issueInfo=%v err=%v", d.Description, d.IssueInfo, err)
 	}
 }

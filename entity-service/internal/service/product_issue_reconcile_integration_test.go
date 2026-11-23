@@ -728,3 +728,93 @@ func TestProductIssueReconcileIntegration_WebhookMoveAdoptsTheSyntheticEvent(t *
 		t.Errorf("a move 25 h before the synthetic event: %d events, want 2", len(got))
 	}
 }
+
+// Reconciliation writes a body it reads and never empties the description: a board
+// item with no body is indistinguishable from "not sent".
+func TestProductIssueReconcileIntegration_Description(t *testing.T) {
+	e := rcSeed(t)
+	a := e.mkLinked(1, "seed A", "Open")
+	body, updated := "Reconciled body.\n\nProduct : rc-1.0\nOpened by : rc@example.test", "2026-11-10T10:00:00Z"
+	eng := &fakeSyncEng{}
+	eng.items = func(_ string, board int, _ string) (engineeringentity.ProjectItemsPage, error) {
+		if board != rcBoard {
+			return engineeringentity.ProjectItemsPage{}, nil
+		}
+		it := boardItem("I_rc1", 1, "Open")
+		it.Content.Repository, it.Content.Title, it.Content.Body, it.Content.UpdatedAt = rcOwner+"/"+rcRepo, "seed A", body, updated
+		return engineeringentity.ProjectItemsPage{Items: []engineeringentity.ProjectItem{it}}, nil
+	}
+	svc := e.service(eng)
+	if d := piDetail(t, e.pool, a); d.Description != nil {
+		t.Fatalf("seed description = %s", strOrNil(d.Description))
+	}
+	if _, err := svc.Reconcile(e.ctx, domain.ProductIssueReconcileRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	d := piDetail(t, e.pool, a)
+	if d.Description == nil || *d.Description != body || d.IssueInfo == nil || strOrNil(d.IssueInfo.Product) != "rc-1.0" || strOrNil(d.IssueInfo.OpenedBy) != "rc@example.test" {
+		t.Fatalf("after a reconcile with a body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	}
+	var changedOn1 time.Time
+	if err := e.pool.QueryRow(e.ctx, `SELECT updated_on FROM work_item WHERE id = $1::uuid`, a).Scan(&changedOn1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same body again: nothing is rewritten. An empty body: nothing is cleared.
+	if _, err := svc.Reconcile(e.ctx, domain.ProductIssueReconcileRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	var changedOn2 time.Time
+	if err := e.pool.QueryRow(e.ctx, `SELECT updated_on FROM work_item WHERE id = $1::uuid`, a).Scan(&changedOn2); err != nil || !changedOn2.Equal(changedOn1) {
+		t.Errorf("an unchanged body rewrote work_item: %v -> %v (%v)", changedOn1, changedOn2, err)
+	}
+	body, updated = "", "2026-11-11T10:00:00Z"
+	if _, err := svc.Reconcile(e.ctx, domain.ProductIssueReconcileRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := piDetail(t, e.pool, a); d.Description == nil || *d.Description != "Reconciled body.\n\nProduct : rc-1.0\nOpened by : rc@example.test" {
+		t.Errorf("an empty board body changed the description: %s", strOrNil(d.Description))
+	}
+	// A new body replaces it.
+	body, updated = "Second body.", "2026-11-12T10:00:00Z"
+	if _, err := svc.Reconcile(e.ctx, domain.ProductIssueReconcileRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := piDetail(t, e.pool, a); d.Description == nil || *d.Description != "Second body." || d.IssueInfo != nil {
+		t.Errorf("a changed body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	}
+}
+
+// Backfill of a known issue fills a NULL description and never overwrites a stored one.
+func TestProductIssueBackfillIntegration_FillsOnlyAMissingDescription(t *testing.T) {
+	e := rcSeed(t)
+	empty, stored := e.mkLinked(301, "no body yet", ""), e.mkLinked(302, "has a body", "")
+	e.exec(`UPDATE work_item SET description = 'stored body' WHERE id = $1::uuid`, stored)
+	// A NULL left by a webhook that cleared the body, newer than the backfill's read.
+	cleared := e.mkLinked(303, "cleared since", "")
+	e.exec(`UPDATE github_issue_link SET github_updated_on = '2026-11-20T10:00:00Z' WHERE work_item_id = $1::uuid`, cleared)
+	eng := &fakeSyncEng{}
+	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
+		if q.State != "open" || q.Page > 1 {
+			return nil, nil
+		}
+		return []engineeringentity.IssueDetail{
+			withBody(issue(301), "Filled by backfill.\n\nProduct : bf-1.0"),
+			withBody(issue(302), "A different body from GitHub."),
+			withBody(issue(303), "The old body, read before it was deleted."),
+		}, nil
+	}
+	resp, err := e.service(eng).Backfill(e.ctx, domain.ProductIssueBackfillRequest{Owner: rcOwner, Repository: rcRepo, MaxIssues: 100})
+	if err != nil || resp.AlreadyKnown != 3 || resp.Failed != 0 {
+		t.Fatalf("resp = %+v err=%v", resp, err)
+	}
+	if d := piDetail(t, e.pool, cleared); d.Description != nil {
+		t.Errorf("a read older than the link refilled a cleared description: %s", strOrNil(d.Description))
+	}
+	if d := piDetail(t, e.pool, empty); d.Description == nil || *d.Description != "Filled by backfill.\n\nProduct : bf-1.0" || strOrNil(d.IssueInfo.Product) != "bf-1.0" {
+		t.Errorf("a NULL description was not filled: %s", strOrNil(d.Description))
+	}
+	if d := piDetail(t, e.pool, stored); d.Description == nil || *d.Description != "stored body" {
+		t.Errorf("a stored description was overwritten: %s", strOrNil(d.Description))
+	}
+}

@@ -89,6 +89,10 @@ func TestProductIssueIntegration(t *testing.T) {
 		a.Case == nil || a.Case.ID != pwiCaseID || a.Case.Number != "PWI-CASE-1" || a.LinkState != "ACTIVE" || a.LastActivityOn == nil {
 		t.Fatalf("summary = %+v", a)
 	}
+	if d := piDetail(t, pool, a.ID); d.Description == nil || *d.Description != body || d.IssueInfo == nil ||
+		strOrNil(d.IssueInfo.Product) != "pwi-1.2.3" || strOrNil(d.IssueInfo.ABTTeam) != "PWI CRE Team" {
+		t.Errorf("a manual link must store the fetched body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	}
 	var openedBy, abt, pub, ghOwner *string
 	if err := pool.QueryRow(ctx, `SELECT pi.opened_by_email, pi.abt_team, pi.public_issue_url, wi.github_owner FROM product_issue pi JOIN work_item wi ON wi.id = pi.id WHERE pi.id = $1::uuid`, a.ID).
 		Scan(&openedBy, &abt, &pub, &ghOwner); err != nil {
@@ -426,5 +430,30 @@ func TestProductIssueIntegration_IssueBeingCreated(t *testing.T) {
 	}
 	if got, _ := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 555); got {
 		t.Error("a COMPLETED request no longer owns the issue (its link row does)")
+	}
+}
+
+// An empty issue body is stored as NULL by the insert paths, as the update paths do,
+// so the read never returns description "".
+func TestProductIssueIntegration_EmptyBodyIsStoredAsNull(t *testing.T) {
+	pool := pwiPool(t)
+	pwiSeed(t, pool)
+	empty := ""
+	eng := &fakePWEng{detail: engineeringentity.IssueDetail{
+		NodeID: "I_piempty", Number: 351, Title: "No body", Body: &empty, State: "open",
+		Labels: []string{"Origin/CS", "product/pwi"}, HTMLURL: "https://github.com/pwi-org/pwi-repo/issues/351",
+		CreatedAt: "2026-11-01T10:00:00Z", UpdatedAt: "2026-11-02T10:00:00Z",
+	}}
+	svc := NewProductIssueService(eng, repository.NewProductIssueRepository(repository.NewScoped(pool)), internalAccess{})
+	sum, created, err := svc.Link(pwCtx(), domain.LinkProductIssueRequest{CaseID: pwiCaseID, Owner: "PWI-ORG", Repository: "pwi-Repo", IssueNumber: 351})
+	if err != nil || !created {
+		t.Fatalf("link: created=%v err=%v", created, err)
+	}
+	if d := piDetail(t, pool, sum.ID); d.Description != nil || d.IssueInfo != nil {
+		t.Errorf("an empty body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	}
+	var isNull bool
+	if err := pool.QueryRow(context.Background(), `SELECT description IS NULL FROM work_item WHERE id = $1::uuid`, sum.ID).Scan(&isNull); err != nil || !isNull {
+		t.Errorf("description IS NULL = %v (%v)", isNull, err)
 	}
 }

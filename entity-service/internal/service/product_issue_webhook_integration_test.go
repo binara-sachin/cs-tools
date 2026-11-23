@@ -760,3 +760,74 @@ func TestProductIssueWebhookIntegration_RealCustomerSyncBehindTheFrontDoor(t *te
 		}
 	}
 }
+
+// piDetail is GET /product-work-items/{id} through the service, so the JSON-facing
+// description and issueInfo are what is checked.
+func piDetail(t *testing.T, pool *pgxpool.Pool, id string) domain.ProductIssueDetail {
+	t.Helper()
+	svc := NewProductIssueService(&fakePWEng{}, repository.NewProductIssueRepository(repository.NewScoped(pool)), internalAccess{})
+	d, err := svc.Get(pwCtx(), id)
+	if err != nil {
+		t.Fatalf("get %s: %v", id, err)
+	}
+	return d
+}
+
+func strOrNil(p *string) string {
+	if p == nil {
+		return "<nil>"
+	}
+	return *p
+}
+
+// The issue body follows the issue's deliveries: a string replaces it, null (GitHub's
+// empty body) clears it, and a delivery without the key leaves it alone.
+func TestProductIssueWebhookIntegration_Description(t *testing.T) {
+	e := pwhSeed(t)
+	svc := e.front(e.old)
+	base := pwhFixture(t, "02")
+	send := func(id, updatedAt string, edit func(issue map[string]any)) {
+		t.Helper()
+		e.ok(svc, base.mutate(t, id, func(m map[string]any) {
+			m["action"] = "edited"
+			issue := m["issue"].(map[string]any)
+			issue["updated_at"] = updatedAt
+			edit(issue)
+		}))
+	}
+
+	if d := piDetail(t, e.pool, e.wi1); d.Description != nil || d.IssueInfo != nil {
+		t.Fatalf("seed: description=%s issueInfo=%v", strOrNil(d.Description), d.IssueInfo)
+	}
+	body := "Why it fails.\n\nProduct : wh-1.0\nABT Team : Sirius"
+	send("pwh-desc-1", "2030-01-01T00:00:01Z", func(i map[string]any) { i["body"] = body })
+	d := piDetail(t, e.pool, e.wi1)
+	if d.Description == nil || *d.Description != body {
+		t.Fatalf("after an edit with a body: description = %s", strOrNil(d.Description))
+	}
+	if d.IssueInfo == nil || strOrNil(d.IssueInfo.Product) != "wh-1.0" || strOrNil(d.IssueInfo.ABTTeam) != "Sirius" || d.IssueInfo.OpenedBy != nil {
+		t.Errorf("issueInfo = %+v", d.IssueInfo)
+	}
+
+	send("pwh-desc-2", "2030-01-01T00:00:02Z", func(i map[string]any) { delete(i, "body") })
+	if d := piDetail(t, e.pool, e.wi1); d.Description == nil || *d.Description != body {
+		t.Errorf("a delivery without the key changed the description: %s", strOrNil(d.Description))
+	}
+
+	// An older delivery is stale and must not overwrite the newer body.
+	send("pwh-desc-stale", "2029-01-01T00:00:00Z", func(i map[string]any) { i["body"] = "stale" })
+	if d := piDetail(t, e.pool, e.wi1); d.Description == nil || *d.Description != body {
+		t.Errorf("a stale delivery changed the description: %s", strOrNil(d.Description))
+	}
+
+	body2 := "Edited again.\n\nProduct : wh-2.0"
+	send("pwh-desc-3", "2030-01-01T00:00:03Z", func(i map[string]any) { i["body"] = body2 })
+	if d := piDetail(t, e.pool, e.wi1); d.Description == nil || *d.Description != body2 || strOrNil(d.IssueInfo.Product) != "wh-2.0" {
+		t.Errorf("second edit: description = %s", strOrNil(d.Description))
+	}
+
+	send("pwh-desc-4", "2030-01-01T00:00:04Z", func(i map[string]any) { i["body"] = nil })
+	if d := piDetail(t, e.pool, e.wi1); d.Description != nil || d.IssueInfo != nil {
+		t.Errorf("a null body: description=%s issueInfo=%v", strOrNil(d.Description), d.IssueInfo)
+	}
+}

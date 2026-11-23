@@ -250,6 +250,58 @@ func ParseProductIssueFooter(body string) ProductIssueFooterInfo {
 	return info
 }
 
+// ParseProductIssueInfo reads the seven info block lines buildProductIssueBody
+// writes (Product, Update level, WSO2 case id, Case number, Public Git Issue, ABT
+// Team, Opened by) out of an issue body, for the portal's Overview. Labels are
+// matched exactly (case-sensitive) after trimming the whitespace around them; a
+// line is split at its first " : " (as ParseProductIssueFooter does, so prose such
+// as "Product: x" is not a footer line), so a value may contain a colon (a URL). Each label
+// takes its LAST occurrence (the footer is at the end; an earlier line may be
+// the reporter's own text), and a last value that is empty or "undefined" is
+// nil. It returns nil when the body has no such line at all. It is separate from
+// ParseProductIssueFooter, which backfill and the manual link depend on and which
+// matches labels case-insensitively.
+func ParseProductIssueInfo(body string) *domain.ProductIssueInfo {
+	var info domain.ProductIssueInfo
+	found := false
+	for _, raw := range strings.Split(body, "\n") {
+		label, value, ok := strings.Cut(strings.TrimRight(raw, "\r"), " : ")
+		if !ok {
+			continue
+		}
+		var dst **string
+		switch strings.TrimSpace(label) {
+		case "Product":
+			dst = &info.Product
+		case "Update level":
+			dst = &info.UpdateLevel
+		case "WSO2 case id":
+			dst = &info.WSO2CaseID
+		case "Case number":
+			dst = &info.CaseNumber
+		case "Public Git Issue":
+			dst = &info.PublicGitIssue
+		case "ABT Team":
+			dst = &info.ABTTeam
+		case "Opened by":
+			dst = &info.OpenedBy
+		default:
+			continue
+		}
+		found = true
+		if value = strings.TrimSpace(value); value == "" || value == issueInfoBlankValue {
+			*dst = nil
+			continue
+		}
+		v := value
+		*dst = &v
+	}
+	if !found {
+		return nil
+	}
+	return &info
+}
+
 // issuePriorityFromLabels is the product issue priority (P1/P2/P3) named by an
 // issue's Priority/... label, "" when there is none. An unrecognised
 // priority label is kept as written, as productIssuePriority does.

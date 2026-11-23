@@ -86,6 +86,8 @@ type ManualRegisterParams struct {
 	Labels                                   []string
 	GitHubCreatedOn, GitHubUpdatedOn         *time.Time
 	GitHubClosedOn                           *time.Time
+	// Description is the issue's body as read from GitHub; nil stores NULL.
+	Description *string
 }
 
 // ProductIssueRepository is the read side and the manual link of product issues.
@@ -189,11 +191,11 @@ func (r *productIssueRepo) GetDetail(ctx context.Context, id string) (domain.Pro
 		return d, err
 	}
 	err = r.db.QueryRow(ctx, `
-		SELECT pi.opened_by_email, pi.abt_team, pi.public_issue_url, wi.created_on, g.last_synced_on
+		SELECT pi.opened_by_email, pi.abt_team, pi.public_issue_url, wi.created_on, g.last_synced_on, wi.description
 		  FROM work_item wi
 		  JOIN product_issue pi ON pi.id = wi.id
 		  JOIN github_issue_link g ON g.work_item_id = wi.id
-		 WHERE wi.id = $1::uuid`, id).Scan(&d.OpenedByEmail, &d.ABTTeam, &d.PublicIssueURL, &d.CreatedOn, &d.LastSyncedOn)
+		 WHERE wi.id = $1::uuid`, id).Scan(&d.OpenedByEmail, &d.ABTTeam, &d.PublicIssueURL, &d.CreatedOn, &d.LastSyncedOn, &d.Description)
 	if err != nil {
 		return d, fmt.Errorf("get product issue extension: %w", err)
 	}
@@ -480,7 +482,7 @@ func (r *productIssueRepo) RegisterManualProductIssue(ctx context.Context, p Man
 		id, _, err := insertProductIssueRows(ctx, tx, productIssueRows{
 			CaseID: p.CaseID, Actor: p.Actor, Title: p.Title, Priority: p.Priority, Category: p.Category,
 			OpenedByEmail: p.OpenedByEmail, ABTTeam: p.ABTTeam, PublicIssueURL: p.PublicIssueURL,
-			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels,
+			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels, Description: p.Description,
 			GitHubCreatedOn: p.GitHubCreatedOn, GitHubUpdatedOn: p.GitHubUpdatedOn, GitHubClosedOn: p.GitHubClosedOn,
 			// opened_by_email is read from the issue body, which anyone who can edit the
 			// issue can change: stored for display, never resolved to a user id.

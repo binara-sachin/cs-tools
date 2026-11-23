@@ -196,9 +196,27 @@ type ProductIssueStatusEvent struct {
 	RawStatus  *string   `json:"rawStatus"`
 }
 
+// ProductIssueInfo is the info block of an issue body, parsed from its footer
+// lines. A field is nil when the footer has no such line or its value is
+// "undefined" or empty.
+type ProductIssueInfo struct {
+	Product        *string `json:"product"`
+	UpdateLevel    *string `json:"updateLevel"`
+	WSO2CaseID     *string `json:"wso2CaseId"`
+	CaseNumber     *string `json:"caseNumber"`
+	PublicGitIssue *string `json:"publicGitIssue"`
+	ABTTeam        *string `json:"abtTeam"`
+	OpenedBy       *string `json:"openedBy"`
+}
+
 // ProductIssueDetail is GET /product-work-items/{id}.
 type ProductIssueDetail struct {
 	ProductIssueSummary
+	// Description is the GitHub issue body as last known (untrusted text, never
+	// rendered as HTML by this service); nil when none is stored.
+	Description *string `json:"description"`
+	// IssueInfo is parsed from Description; nil when the body has no info block line.
+	IssueInfo             *ProductIssueInfo         `json:"issueInfo"`
 	OpenedByEmail         *string                   `json:"openedByEmail"`
 	ABTTeam               *string                   `json:"abtTeam"`
 	PublicIssueURL        *string                   `json:"publicIssueUrl"`

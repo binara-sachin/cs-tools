@@ -34517,6 +34517,27 @@ components:
             publicIssueUrl: {type: string, nullable: true}
             createdOn: {type: string, format: date-time}
             lastSyncedOn: {type: string, format: date-time, nullable: true}
+            description:
+              type: string
+              nullable: true
+              description: >-
+                The GitHub issue body as last known (at creation, or from a webhook or reconciliation), verbatim. Untrusted
+                text: render it as Markdown/plain text, never as HTML. Null when none is stored yet (an issue linked before
+                the body was kept is filled by the next reconciliation) or the issue has no body.
+            issueInfo:
+              type: object
+              nullable: true
+              description: >-
+                The info block parsed from the last occurrence of each `Label : value` footer line of `description`.
+                Null when no such line is found. A field is null when its value is `undefined` or empty.
+              properties:
+                product: {type: string, nullable: true}
+                updateLevel: {type: string, nullable: true}
+                wso2CaseId: {type: string, nullable: true}
+                caseNumber: {type: string, nullable: true}
+                publicGitIssue: {type: string, nullable: true}
+                abtTeam: {type: string, nullable: true}
+                openedBy: {type: string, nullable: true}
             conversation:
               type: array
               description: The latest 200 comments, oldest first; deleted comments are left out.

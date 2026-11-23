@@ -247,6 +247,9 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 	mapping, mappingLabel, mapErr := s.resolveRepository(ctx, kase)
 	err = mapErr
 	var ref repository.GitHubIssueRef
+	// sentBody is the body this call sent to GitHub for an issue it created; nil for an
+	// adopted issue (GitHub's own body is read instead) and on a resumed GITHUB_CREATED attempt.
+	var sentBody *string
 	if cr.Status == repository.CreationStatusGitHubCreated && cr.GitHubNumber != nil && cr.GitHubOwner != nil && cr.GitHubRepository != nil {
 		// GitHub already has the issue: finish registration, whatever the case or
 		// mapping look like now.
@@ -260,7 +263,7 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 			s.recordOutcome(ctx, cr.ID, email, "refused before GitHub: "+err.Error(), ownsRow(cr))
 			return domain.CreateProductWorkItemResponse{}, false, err
 		}
-		ref, err = s.fileIssue(ctx, req, kase, mapping, mappingLabel, cr, email)
+		ref, err = s.fileIssue(ctx, req, kase, mapping, mappingLabel, cr, email, &sentBody)
 		if err != nil {
 			return domain.CreateProductWorkItemResponse{}, false, err
 		}
@@ -270,12 +273,14 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 	// nothing that matters; a later sync fills node_id.
 	var createdOn *time.Time
 	var detailLabels []string
+	var detailBody *string
 	detailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productDetailTimeout)
 	detail, derr := s.eng.GetIssueDetail(detailCtx, ref.Owner, ref.Owner, ref.Repository, ref.Number)
 	cancel()
 	if derr == nil {
 		ref.NodeID = detail.NodeID
 		detailLabels = detail.Labels
+		detailBody = detail.Body
 		if detail.HTMLURL != "" {
 			ref.HTMLURL = detail.HTMLURL
 		}
@@ -293,6 +298,9 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 	params := repository.RegisterParams{
 		RequestID: cr.ID, CaseID: req.CaseID, CaseKey: req.IdempotencyKey, Actor: email, ActorEmail: email,
 		Issue: ref, GitHubCreatedOn: createdOn,
+		// What this call sent, verbatim; for an adopted or resumed issue the body GitHub
+		// holds now; else NULL, left for the reconciliation to fill.
+		Description: firstNonNilString(sentBody, detailBody),
 		Respond: func(workItemID, number string) any {
 			resp := domain.CreateProductWorkItemResponse{
 				Message: "GitHub issue created.",
@@ -479,7 +487,7 @@ func (s *productWorkItemService) resolveRepository(ctx context.Context, c reposi
 // fileIssue returns the GitHub issue for the request: an earlier attempt's, when
 // there may be one, else a new one. It records GITHUB_CREATED before returning.
 func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
-	mapping domain.ProductRepoMapping, footerLabel string, cr repository.CreationRequest, email string) (repository.GitHubIssueRef, error) {
+	mapping domain.ProductRepoMapping, footerLabel string, cr repository.CreationRequest, email string, sentBody **string) (repository.GitHubIssueRef, error) {
 
 	footer := productIssueFooterContext{
 		Product: firstNonEmpty(kase.ProductSlug, kase.DisplayName, kase.ProductName),
@@ -534,6 +542,7 @@ func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.Creat
 		slog.ErrorContext(ctx, "product work item: engineering entity create failed", "caseId", req.CaseID, "repo", owner+"/"+repoName, "err", err)
 		return repository.GitHubIssueRef{}, upstreamFailure(err)
 	}
+	*sentBody = &body
 	return s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{Owner: owner, Repository: repoName, Number: issue.Number, NodeID: issue.NodeID}, req.CaseID)
 }
 
@@ -635,4 +644,14 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// firstNonNilString is the first of the pointers that is not nil.
+func firstNonNilString(vs ...*string) *string {
+	for _, v := range vs {
+		if v != nil {
+			return v
+		}
+	}
+	return nil
 }

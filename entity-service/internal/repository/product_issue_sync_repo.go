@@ -125,6 +125,11 @@ type IssueSnapshot struct {
 	Priority, Category string
 	UpdatedOn          *time.Time
 	ClosedOn           *time.Time
+	// SetDescription writes Description (the issue body) to work_item.description,
+	// NULL when nil; false leaves the stored description alone. It is written only
+	// when different, and not at all when the snapshot is stale.
+	SetDescription bool
+	Description    *string
 
 	// RecordStateEvent (a closed or reopened delivery) records a status event when
 	// the open/closed state changed, keyed by DedupeKey.
@@ -364,6 +369,11 @@ func (r *productIssueSyncRepo) ApplyIssueSnapshot(ctx context.Context, s IssueSn
 				return out, fmt.Errorf("update product issue subject: %w", err)
 			}
 		}
+		if s.SetDescription {
+			if _, err := setDescriptionChanged(ctx, tx, s.WorkItemID, s.Description); err != nil {
+				return out, err
+			}
+		}
 		labels := s.Labels
 		if labels == nil {
 			labels = []string{}
@@ -428,6 +438,23 @@ func (r *productIssueSyncRepo) ApplyIssueSnapshot(ctx context.Context, s IssueSn
 		}
 		return out, nil
 	})
+}
+
+// setDescriptionChanged stores an issue body in work_item.description, NULL for nil
+// or "", only when it differs (work_item is audited column by column, and a daily
+// pass must not rewrite an unchanged body). It reports whether a row changed.
+func setDescriptionChanged(ctx context.Context, tx pgx.Tx, workItemID string, body *string) (bool, error) {
+	var v *string
+	if body != nil && *body != "" {
+		v = body
+	}
+	tag, err := tx.Exec(ctx, `
+		UPDATE work_item SET description = $2::text, updated_on = NOW(), updated_by = $3
+		 WHERE id = $1::uuid AND description IS DISTINCT FROM $2::text`, workItemID, v, githubSyncActor)
+	if err != nil {
+		return false, fmt.Errorf("update product issue description: %w", err)
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 func truncateColumn(v string, n int) string {

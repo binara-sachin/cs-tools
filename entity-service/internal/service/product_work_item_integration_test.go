@@ -173,6 +173,10 @@ func TestProductWorkItemIntegration(t *testing.T) {
 			t.Errorf("body lacks %q: %q", want, body)
 		}
 	}
+	if d := piDetail(t, pool, resp.WorkItem.ID); d.Description == nil || *d.Description != body || d.IssueInfo == nil ||
+		strOrNil(d.IssueInfo.Product) != "pwi-1.2.3" || strOrNil(d.IssueInfo.ABTTeam) != "PWI CRE Team" || strOrNil(d.IssueInfo.UpdateLevel) != "U7" {
+		t.Errorf("creation must store the body sent to GitHub: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	}
 	if eng.createCalls[0].owner != "pwi-org" || eng.createCalls[0].repo != "pwi-repo" {
 		t.Errorf("repository = %s/%s", eng.createCalls[0].owner, eng.createCalls[0].repo)
 	}

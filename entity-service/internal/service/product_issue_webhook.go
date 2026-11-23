@@ -50,14 +50,17 @@ const maxIssueSubject = 255
 type webhookPayload struct {
 	Action string `json:"action"`
 	Issue  struct {
-		Number      int        `json:"number"`
-		NodeID      string     `json:"node_id"`
-		Title       string     `json:"title"`
-		State       string     `json:"state"`
-		StateReason *string    `json:"state_reason"`
-		UpdatedAt   *time.Time `json:"updated_at"`
-		ClosedAt    *time.Time `json:"closed_at"`
-		Labels      []struct {
+		Number      int     `json:"number"`
+		NodeID      string  `json:"node_id"`
+		Title       string  `json:"title"`
+		State       string  `json:"state"`
+		StateReason *string `json:"state_reason"`
+		// Body is raw so that an absent key (leave the description alone) is told
+		// from null (GitHub's empty body) and a string.
+		Body      json.RawMessage `json:"body"`
+		UpdatedAt *time.Time      `json:"updated_at"`
+		ClosedAt  *time.Time      `json:"closed_at"`
+		Labels    []struct {
 			Name string `json:"name"`
 		} `json:"labels"`
 	} `json:"issue"`
@@ -97,6 +100,16 @@ type webhookPayload struct {
 	Sender struct {
 		Login string `json:"login"`
 	} `json:"sender"`
+}
+
+// issueBody is the issue's body and whether the delivery carries one: carried is
+// true for a string and for null (GitHub's empty body, giving a nil body), false
+// when the key is absent or holds anything else.
+func (p webhookPayload) issueBody() (body *string, carried bool) {
+	if len(p.Issue.Body) == 0 || json.Unmarshal(p.Issue.Body, &body) != nil {
+		return nil, false
+	}
+	return body, true
 }
 
 func (p webhookPayload) labelNames() []string {
@@ -302,8 +315,10 @@ func (p *ProductIssueDeliveries) planIssue(d Delivery, wp webhookPayload, link *
 	case wp.Issue.UpdatedAt != nil:
 		occurred = *wp.Issue.UpdatedAt
 	}
+	body, bodySet := wp.issueBody()
 	snap := repository.IssueSnapshot{
 		WorkItemID: id, Title: truncateRunes(wp.Issue.Title, maxIssueSubject), State: state, StateReason: reason,
+		SetDescription: bodySet, Description: body,
 		Labels: labels, Priority: issuePriorityFromLabels(labels), Category: issueCategoryFromLabels(labels),
 		UpdatedOn: wp.Issue.UpdatedAt, ClosedOn: wp.Issue.ClosedAt,
 		RecordStateEvent: wp.Action == "closed" || wp.Action == "reopened",

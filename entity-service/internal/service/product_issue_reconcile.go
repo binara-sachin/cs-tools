@@ -509,7 +509,15 @@ func issueSnapshotFromContent(workItemID string, c engineeringentity.ProjectItem
 	if c.StateReason != nil {
 		reason = strings.ToLower(*c.StateReason)
 	}
-	return newIssueSnapshot(workItemID, c.Title, c.State, reason, c.Labels, c.UpdatedAt, c.ClosedAt)
+	snap := newIssueSnapshot(workItemID, c.Title, c.State, reason, c.Labels, c.UpdatedAt, c.ClosedAt)
+	// A board item always carries its body ("" for an issue with none), so an empty
+	// one is not told apart from "not sent": only a body is written, none is cleared
+	// (a webhook clears it).
+	if c.Body != "" {
+		body := c.Body
+		snap.SetDescription, snap.Description = true, &body
+	}
+	return snap
 }
 
 func issueSnapshotFromDetail(workItemID string, d engineeringentity.IssueDetail) repository.IssueSnapshot {
@@ -517,7 +525,11 @@ func issueSnapshotFromDetail(workItemID string, d engineeringentity.IssueDetail)
 	if d.StateReason != nil {
 		reason = strings.ToLower(*d.StateReason)
 	}
-	return newIssueSnapshot(workItemID, d.Title, d.State, reason, d.Labels, d.UpdatedAt, d.ClosedAt)
+	snap := newIssueSnapshot(workItemID, d.Title, d.State, reason, d.Labels, d.UpdatedAt, d.ClosedAt)
+	if d.Body != nil && *d.Body != "" {
+		snap.SetDescription, snap.Description = true, d.Body
+	}
+	return snap
 }
 
 func newIssueSnapshot(workItemID, title, state, reason string, labels []string, updatedAt string, closedAt *string) repository.IssueSnapshot {
@@ -806,7 +818,7 @@ func (s *productIssueSync) backfillIssue(ctx context.Context, run *backfillRun, 
 		Issue: repository.GitHubIssueRef{Owner: run.owner, Repository: run.repository, Number: issue.Number, NodeID: issue.NodeID, HTMLURL: htmlURL},
 		State: state, StateReason: reason, Labels: issue.Labels,
 		CreatedOn: parseRFC3339(issue.CreatedAt), UpdatedOn: parseRFC3339(issue.UpdatedAt), ClosedOn: parseRFC3339Ptr(issue.ClosedAt),
-		Comments: comments, Board: board,
+		Comments: comments, Board: board, Description: issue.Body,
 	})
 	if err != nil {
 		s.failIssue(ctx, run, issue.Number, "registering the issue failed", err)
@@ -841,7 +853,7 @@ func (s *productIssueSync) fillKnownIssue(ctx context.Context, run *backfillRun,
 	if wait > 0 || !ok {
 		return wait, nil
 	}
-	res, err := s.repo.BackfillFill(ctx, link.WorkItemID, comments, board)
+	res, err := s.repo.BackfillFill(ctx, link.WorkItemID, comments, board, issue.Body, parseRFC3339(issue.UpdatedAt))
 	if err != nil {
 		s.failIssue(ctx, run, issue.Number, "filling the issue's gaps failed", err)
 		return 0, nil

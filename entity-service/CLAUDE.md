@@ -13315,7 +13315,7 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   system identity. Per event: `issues` opened/edited/labeled/unlabeled/closed/reopened apply the whole issue
   (subject cut to 255, `labels`, state, reason, closed date, priority and category from the labels), skipped as
   stale when older than `github_updated_on`; closed/reopened also write a status event (`CLOSED` / `REOPENED`,
-  keyed by the delivery id); the issue body is not stored (no column); `deleted` -> link `DELETED`;
+  keyed by the delivery id); the body is stored in `work_item.description` (null body clears it; an absent key leaves it; not written for a stale event); `deleted` -> link `DELETED`;
   `transferred` -> link `TRANSFERRED` + WARN (no fixture of the payload, so no re-pointing). A non-ACTIVE link
   ignores later events. `issue_comment` created/edited/deleted mirror into `comment` as a **WORK_NOTE**
   (`trg_github_outbound_comment` acts on type COMMENT only, and a product issue has no `github_*`) with
@@ -13330,6 +13330,14 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   `created` carries no project number, so it records the item only for a project node id a Status edit already
   taught this process (in-memory cache); the Status edit records the item id anyway. `InsertStatusEvent`,
   `InsertGitHubComment` and `ResolveBoardStatus` take a transaction for reconciliation and backfill to reuse.
+- **Issue body** (`work_item.description`, nothing else holds it; `GET /product-work-items/{id}` returns it as `description`
+  and `issueInfo`, parsed by `ParseProductIssueInfo`: labels case-sensitive, last occurrence wins, `undefined`/empty is null,
+  null when no footer line; separate from `ParseProductIssueFooter`). Written by: create (the body sent for an issue this call created; an adopted or resumed
+  GITHUB_CREATED issue takes the body its detail read returns, else NULL), manual link and backfill create
+  (the fetched body; an empty body is stored as NULL on every path), the `issues` webhook (all actions that carry `issue.body`), reconcile (board item body or the detail
+  read of a missing link; **only a non-empty body is written, never a clear**, so reconcile fills missing descriptions of
+  ACTIVE links but cannot empty one) and backfill of a known issue (only while it is NULL and the read is not older than the link's `github_updated_on`). A write happens only when the
+  value differs (the table is audited per column). Rows linked before this have NULL until reconcile reaches them.
 - **Read and link routes** (same gate and `internalOnly`; `service/product_issue_service.go`, all reads under the
   system identity, database only, no GitHub call on read). `GET /cases/{id}/product-work-items` lists the issues
   with an active `AFFECTS` link to a case-like work item (an untracked patch has no work item, so it is not

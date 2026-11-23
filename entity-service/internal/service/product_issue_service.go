@@ -132,6 +132,9 @@ func (s *productIssueService) Get(ctx context.Context, id string) (domain.Produc
 	one := []domain.ProductIssueSummary{d.ProductIssueSummary}
 	s.standing(one)
 	d.ProductIssueSummary = one[0]
+	if d.Description != nil {
+		d.IssueInfo = ParseProductIssueInfo(*d.Description)
+	}
 	return d, nil
 }
 
@@ -349,7 +352,7 @@ func (s *productIssueService) registerFromGitHub(ctx context.Context, req domain
 		CaseID: req.CaseID, Actor: email, Title: title,
 		Priority: issuePriorityFromLabels(detail.Labels), Category: issueCategoryFromLabels(detail.Labels),
 		OpenedByEmail: footer.OpenedBy, ABTTeam: footer.ABTTeam, PublicIssueURL: footer.PublicIssueURL,
-		Issue: ref, State: state, StateReason: stateReason, Labels: detail.Labels,
+		Issue: ref, State: state, StateReason: stateReason, Labels: detail.Labels, Description: detail.Body,
 		GitHubCreatedOn: parseRFC3339(detail.CreatedAt), GitHubUpdatedOn: parseRFC3339(detail.UpdatedAt), GitHubClosedOn: parseRFC3339Ptr(detail.ClosedAt),
 	})
 	if errors.Is(err, repository.ErrGitHubIssueAlreadyLinked) {

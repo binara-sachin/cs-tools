@@ -179,7 +179,7 @@ func (r *fakeSyncRepo) BackfillAttachCase(_ context.Context, id, caseID, _ strin
 	r.attached[id] = caseID
 	return true, nil
 }
-func (r *fakeSyncRepo) BackfillFill(_ context.Context, id string, _ []repository.GitHubCommentInput, _ *repository.BoardSync) (repository.BackfillFillResult, error) {
+func (r *fakeSyncRepo) BackfillFill(_ context.Context, id string, _ []repository.GitHubCommentInput, _ *repository.BoardSync, _ *string, _ *time.Time) (repository.BackfillFillResult, error) {
 	r.filled = append(r.filled, id)
 	return repository.BackfillFillResult{}, nil
 }

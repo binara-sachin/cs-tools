@@ -119,6 +119,8 @@ type BackfillCreateParams struct {
 	State, StateReason                                                string
 	Labels                                                            []string
 	CreatedOn, UpdatedOn, ClosedOn                                    *time.Time
+	// Description is the issue's body as read from GitHub; nil stores NULL.
+	Description *string
 
 	// Comments are every comment of the issue (WorkItemID is filled in here).
 	Comments []GitHubCommentInput
@@ -185,8 +187,12 @@ type ProductIssueReconcileRepository interface {
 	// create path writes them. It does nothing (false) when the issue got an active
 	// link meanwhile. The other rows of a product issue carry neither column.
 	BackfillAttachCase(ctx context.Context, workItemID, caseID, actor string) (bool, error)
-	// BackfillFill adds the comments and board events a known issue lacks.
-	BackfillFill(ctx context.Context, workItemID string, comments []GitHubCommentInput, board *BoardSync) (BackfillFillResult, error)
+	// BackfillFill adds the comments and board events a known issue lacks, and its
+	// description when none is stored and the read (issueUpdatedOn, nil when unknown)
+	// is not older than the link's github_updated_on: a body deleted on GitHub is
+	// NULL, and an older read must not bring the old one back. description nil or ""
+	// writes nothing.
+	BackfillFill(ctx context.Context, workItemID string, comments []GitHubCommentInput, board *BoardSync, description *string, issueUpdatedOn *time.Time) (BackfillFillResult, error)
 }
 
 type productIssueReconcileRepo struct {
@@ -324,6 +330,13 @@ func reconcileIssueInTx(ctx context.Context, tx pgx.Tx, workItemID string, s Iss
 			return false, false, fmt.Errorf("update product issue subject: %w", err)
 		}
 		changed = changed || tag.RowsAffected() > 0
+	}
+	if s.SetDescription {
+		descChanged, err := setDescriptionChanged(ctx, tx, workItemID, s.Description)
+		if err != nil {
+			return false, false, err
+		}
+		changed = changed || descChanged
 	}
 	labels := s.Labels
 	if labels == nil {
@@ -561,7 +574,7 @@ func (r *productIssueReconcileRepo) BackfillCreate(ctx context.Context, p Backfi
 		id, number, err := insertProductIssueRows(ctx, tx, productIssueRows{
 			CaseID: p.CaseID, Unmatched: p.Unmatched, Actor: p.Actor, Title: p.Title, Priority: p.Priority, Category: p.Category,
 			OpenedByEmail: p.OpenedByEmail, ABTTeam: p.ABTTeam, PublicIssueURL: p.PublicIssueURL,
-			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels,
+			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels, Description: p.Description,
 			GitHubCreatedOn: p.CreatedOn, GitHubUpdatedOn: p.UpdatedOn, GitHubClosedOn: p.ClosedOn,
 			// The footer's email is read from a user-editable body: stored for display,
 			// never resolved to a user id (as the manual link does).
@@ -640,8 +653,12 @@ func (r *productIssueReconcileRepo) BackfillAttachCase(ctx context.Context, work
 	})
 }
 
+// backfillFillActor is the updated_by of a description the backfill fills in; the
+// service's backfillActor, the name its other backfill writes carry.
+const backfillFillActor = "github-backfill"
+
 // BackfillFill implements ProductIssueReconcileRepository.
-func (r *productIssueReconcileRepo) BackfillFill(ctx context.Context, workItemID string, comments []GitHubCommentInput, board *BoardSync) (BackfillFillResult, error) {
+func (r *productIssueReconcileRepo) BackfillFill(ctx context.Context, workItemID string, comments []GitHubCommentInput, board *BoardSync, description *string, issueUpdatedOn *time.Time) (BackfillFillResult, error) {
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (BackfillFillResult, error) {
 		var out BackfillFillResult
@@ -666,6 +683,18 @@ func (r *productIssueReconcileRepo) BackfillFill(ctx context.Context, workItemID
 				return out, err
 			}
 			out.EventsWritten = events
+		}
+		// Only a missing description is filled, and only by a read not older than the
+		// link: a NULL after a webhook cleared it must stay NULL.
+		if description != nil && *description != "" {
+			if _, err := tx.Exec(ctx, `
+				UPDATE work_item wi SET description = $2::text, updated_on = NOW(), updated_by = $3
+				  FROM github_issue_link l
+				 WHERE wi.id = $1::uuid AND wi.description IS NULL AND l.work_item_id = wi.id
+				   AND ($4::timestamptz IS NULL OR l.github_updated_on IS NULL OR $4::timestamptz >= l.github_updated_on)`,
+				workItemID, *description, backfillFillActor, issueUpdatedOn); err != nil {
+				return out, fmt.Errorf("fill product issue description: %w", err)
+			}
 		}
 		return out, nil
 	})
