@@ -153,6 +153,7 @@ import { LinkedIncidentWidget } from "@features/csm-cases/components/LinkedIncid
 import { LinkedIncidentsListWidget } from "@features/csm-cases/components/LinkedIncidentsListWidget";
 import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
 import { ProductIssuesWidget } from "@features/csm-cases/components/ProductIssuesWidget";
+import { PatchesWidget } from "@features/csm-cases/components/PatchesWidget";
 import { useSearchLinkedIncidents } from "@features/csm-cases/api/useSearchLinkedIncidents";
 import { CreateGithubIssueDialog } from "@features/csm-cases/components/CreateGithubIssueDialog";
 import { isCloudSupportSubscription } from "@features/csm-projects/utils/subscriptionType";
@@ -3177,6 +3178,10 @@ export default function CsmCaseDetailPage(): JSX.Element {
               alignItems: "start",
             }}
           >
+            {/* Renders nothing unless the backend has git internals enabled. */}
+            <ProductIssuesWidget key={c.id} caseId={c.id} />
+            {/* Same visibility as the product issues widget (shares its query). */}
+            <PatchesWidget key={`patches-${c.id}`} caseId={c.id} />
             <ChildCasesWidget caseId={c.id} />
             <LinkedIncidentWidget
               caseId={c.id}
@@ -3185,8 +3190,6 @@ export default function CsmCaseDetailPage(): JSX.Element {
               linkDisabled={isClosed || !canWrite}
             />
             {canUseOperations && <LinkedIncidentsListWidget caseId={c.id} />}
-            {/* Renders nothing unless the backend has git internals enabled. */}
-            <ProductIssuesWidget key={c.id} caseId={c.id} />
             {/* Change requests are only ever raised from a service request,
                 never directly from a plain case — gate solely on
                 `isServiceRequest` rather than falling back to

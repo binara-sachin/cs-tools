@@ -18,6 +18,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ReactElement } from "react";
+import { CaseRouteOverrideProvider } from "@context/case-tabs/CaseRouteOverrideContext";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import "@testing-library/jest-dom/vitest";
 
@@ -36,6 +37,7 @@ function IssuePage() {
   return (
     <div data-testid="issue-page">
       {location.pathname}|{(location.state as { from?: string } | null)?.from}
+      <span data-testid="issue-state">{JSON.stringify(location.state)}</span>
     </div>
   );
 }
@@ -49,6 +51,7 @@ function renderWithProviders(ui: ReactElement, path = "/cases/case-1") {
       <MemoryRouter initialEntries={[path]}>
         <Routes>
           <Route path="/cases/:id" element={ui} />
+          <Route path="/somewhere-else" element={ui} />
           <Route path="/product-issues/:id" element={<IssuePage />} />
         </Routes>
       </MemoryRouter>
@@ -118,7 +121,15 @@ describe("ProductIssuesWidget", () => {
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
   });
 
-  it("renders rows with status labels, GitHub links and link state", async () => {
+  it("renders exactly the Issue, Status and Last activity columns", async () => {
+    getMock.mockResolvedValue({ items: [row()] });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    await screen.findByText("product-is#12");
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers).toEqual(["Issue", "Status", "Last activity"]);
+  });
+
+  it("renders rows with status labels, repo#number, link state and no GitHub link", async () => {
     getMock.mockResolvedValue({
       items: [
         row(),
@@ -134,9 +145,11 @@ describe("ProductIssuesWidget", () => {
         row({ id: "wi-3", number: "PI0000003", title: "Third", boardStatus: "OTHER", boardStatusRaw: "Needs triage" }),
       ],
     });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    const { container } = renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
 
     expect(await screen.findByText("Product issues (3)")).toBeInTheDocument();
+    expect(screen.getAllByText("product-is#12")).toHaveLength(2);
+    expect(screen.getByText("product-is#13")).toBeInTheDocument();
     expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
     // no board status: falls back to the GitHub state
     expect(screen.getByText("Closed")).toBeInTheDocument();
@@ -144,95 +157,68 @@ describe("ProductIssuesWidget", () => {
     // OTHER shows the raw column name
     expect(screen.getByText("Needs triage")).toBeInTheDocument();
     expect(screen.queryByText("Other")).not.toBeInTheDocument();
-
-    const link = screen.getByRole("link", { name: "PI0000001 on GitHub" });
-    expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is/issues/12");
-    expect(link).toHaveAttribute("target", "_blank");
-    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    // the title and PI number are only in the tooltip, not in the cells
+    expect(screen.queryByText("Login fails")).not.toBeInTheDocument();
+    expect(screen.queryByText("PI0000001")).not.toBeInTheDocument();
+    // no link to GitHub anywhere in the card
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(container.querySelector("a[href]")).toBeNull();
   });
 
-  it("navigates to the product issue page, remembering this view, on a row click, Enter and Space", async () => {
+  it("puts owner/repo#n, the PI number and the title in the Issue cell's tooltip", async () => {
+    getMock.mockResolvedValue({ items: [row()] });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    fireEvent.mouseOver(await screen.findByText("product-is#12"));
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(
+      "wso2/product-is#12 · PI0000001 · Login fails",
+    );
+  });
+
+  it("navigates to the product issue page, remembering this view, on a row click", async () => {
     getMock.mockResolvedValue({ items: [row()] });
     renderWithProviders(<ProductIssuesWidget caseId="case-1" />, "/cases/case-1?tab=x");
 
-    const rowEl = await screen.findByLabelText("View product issue PI0000001");
+    const rowEl = await screen.findByLabelText("Open product issue product-is#12");
     fireEvent.click(rowEl);
     expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1|/cases/case-1?tab=x");
+  });
+
+  it("uses the real router, not the case tab's override navigate, and hands the tab's state on", async () => {
+    getMock.mockResolvedValue({ items: [row()] });
+    const overrideNavigate = vi.fn();
+    renderWithProviders(
+      <CaseRouteOverrideProvider
+        value={{
+          caseId: "case-1",
+          kind: "case",
+          pathname: "/cases/case-1",
+          search: "?tab=y",
+          hash: "",
+          state: { from: "/customers/projects/p1" },
+          navigate: overrideNavigate,
+        }}
+      >
+        <ProductIssuesWidget caseId="case-1" />
+      </CaseRouteOverrideProvider>,
+      "/somewhere-else",
+    );
+    fireEvent.click(await screen.findByLabelText("Open product issue product-is#12"));
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
+    expect(JSON.parse(screen.getByTestId("issue-state").textContent ?? "")).toEqual({
+      from: "/cases/case-1?tab=y",
+      parentState: { from: "/customers/projects/p1" },
+    });
+    expect(overrideNavigate).not.toHaveBeenCalled();
   });
 
   it.each(["Enter", " "])("opens the issue with the %j key", async (key) => {
     getMock.mockResolvedValue({ items: [row()] });
     renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    fireEvent.keyDown(await screen.findByLabelText("View product issue PI0000001"), { key });
+    fireEvent.keyDown(await screen.findByLabelText("Open product issue product-is#12"), { key });
     expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
   });
 
-  describe("SLA standing", () => {
-    const sla = (over: Record<string, unknown> = {}) => ({
-      state: "OK",
-      budgetSeconds: 86400,
-      consumedSeconds: 36000,
-      remainingSeconds: 50400,
-      percentage: 41.67,
-      running: true,
-      pausedSince: null,
-      priority: "P1",
-      policyName: "Product Issue P1",
-      schedule: "CS 24x7",
-      ...over,
-    });
-
-    it.each([
-      ["OK", "OK"],
-      ["AT_RISK", "At risk"],
-      ["PAUSED", "Paused (waiting on CS)"],
-      ["MET", "Met"],
-      ["BREACHED", "Breached"],
-    ])("shows a %s chip", async (state, label) => {
-      getMock.mockResolvedValue({ items: [row({ sla: sla({ state }) })] });
-      renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-      expect(await screen.findByText(label)).toBeInTheDocument();
-      expect(screen.getByText("10h of 24h")).toBeInTheDocument();
-    });
-
-    it("shows when a paused issue started waiting on CS", async () => {
-      getMock.mockResolvedValue({
-        items: [row({ sla: sla({ state: "PAUSED", running: false, pausedSince: "2026-11-18T08:00:00Z" }) })],
-      });
-      renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-      expect(await screen.findByText(/Waiting on CS since \S/)).toBeInTheDocument();
-    });
-
-    it("notes business hours for the 12x5 schedule", async () => {
-      getMock.mockResolvedValue({ items: [row({ sla: sla({ schedule: "CS 12x5 IST" }) })] });
-      renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-      expect(await screen.findByText("10h of 24h (business hours, IST)")).toBeInTheDocument();
-    });
-
-    it("shows no numbers for state NONE", async () => {
-      getMock.mockResolvedValue({
-        items: [
-          row({
-            sla: sla({
-              state: "NONE",
-              budgetSeconds: 0,
-              consumedSeconds: 0,
-              remainingSeconds: 0,
-              percentage: 0,
-              running: false,
-              priority: null,
-              policyName: null,
-              schedule: null,
-            }),
-          }),
-        ],
-      });
-      renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-      expect(await screen.findByText("No SLA")).toBeInTheDocument();
-      expect(screen.queryByText(/ of /)).not.toBeInTheDocument();
-      expect(screen.queryByText(/Waiting on CS since/)).not.toBeInTheDocument();
-    });
-
+  describe("non-standard column hint", () => {
     it("hints at a non-standard board column", async () => {
       getMock.mockResolvedValue({
         items: [row({ boardStatus: "OTHER", boardStatusRaw: "Needs triage", nonStandardColumn: true })],

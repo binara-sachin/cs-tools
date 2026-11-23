@@ -14,8 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { CaseRouteOverrideProvider } from "@context/case-tabs/CaseRouteOverrideContext";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
@@ -66,13 +67,14 @@ function BackTarget() {
   return (
     <div data-testid="back-target">
       {location.pathname}
+      <span data-testid="back-state">{JSON.stringify(location.state)}</span>
     </div>
   );
 }
 
 function renderPage(state: unknown = { from: "/dashboard/product-issues" }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+  return { qc, ...render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[{ pathname: "/product-issues/wi-1", state }]}>
         <Routes>
@@ -81,7 +83,7 @@ function renderPage(state: unknown = { from: "/dashboard/product-issues" }) {
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
-  );
+  ) };
 }
 
 describe("ProductIssueDetailPage", () => {
@@ -180,6 +182,28 @@ describe("ProductIssueDetailPage", () => {
     expect(screen.getByText(/Open → In progress/)).toBeInTheDocument();
   });
 
+  it("shows the SLA consumption text and the non-standard column hint", async () => {
+    getMock.mockResolvedValue(
+      detail({
+        boardStatus: "OTHER",
+        boardStatusRaw: "Needs triage",
+        nonStandardColumn: true,
+        sla: {
+          state: "BREACHED",
+          budgetSeconds: 86400,
+          consumedSeconds: 90000,
+          remainingSeconds: 0,
+          percentage: 104,
+          running: true,
+        },
+      }),
+    );
+    renderPage();
+    expect(await screen.findByText("Breached")).toBeInTheDocument();
+    expect(screen.getByText("25h of 24h")).toBeInTheDocument();
+    expect(screen.getByText("Non-standard board column: Needs triage")).toBeInTheDocument();
+  });
+
   it("reports an unsent comment draft to the tab", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
@@ -191,12 +215,64 @@ describe("ProductIssueDetailPage", () => {
     expect(draftMock).toHaveBeenLastCalledWith("wi-1", false);
   });
 
+  it("stops reporting a draft once the comment box is gone (link no longer active)", async () => {
+    getMock.mockResolvedValue(detail());
+    const { qc } = renderPage();
+    fireEvent.change(await screen.findByLabelText("Comment"), { target: { value: "hello" } });
+    expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
+    getMock.mockResolvedValue(detail({ linkState: "INACCESSIBLE" }));
+    await qc.invalidateQueries();
+    await waitFor(() => expect(screen.queryByLabelText("Comment")).toBeNull());
+    expect(draftMock).toHaveBeenLastCalledWith("wi-1", false);
+  });
+
   it("Back goes to the page the user came from", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
     await screen.findByText("Login fails");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByTestId("back-target")).toHaveTextContent("/dashboard/product-issues");
+  });
+
+  it("inside a case tab: the id and Back target come from the override, Back uses the real router with parentState", async () => {
+    getMock.mockResolvedValue(detail());
+    const overrideNavigate = vi.fn();
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/cases/case-9"]}>
+          <Routes>
+            <Route
+              path="/cases/:caseId"
+              element={
+                <CaseRouteOverrideProvider
+                  value={{
+                    caseId: "wi-1",
+                    kind: "product_issue",
+                    pathname: "/product-issues/wi-1",
+                    search: "",
+                    hash: "",
+                    state: { from: "/dashboard/product-issues", parentState: { from: "/customers/projects/p1" } },
+                    navigate: overrideNavigate,
+                  }}
+                >
+                  <ProductIssueDetailPage />
+                </CaseRouteOverrideProvider>
+              }
+            />
+            <Route path="*" element={<BackTarget />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByText("Login fails");
+    expect(getMock).toHaveBeenCalledWith("/product-work-items/wi-1");
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByTestId("back-target")).toHaveTextContent("/dashboard/product-issues");
+    expect(JSON.parse(screen.getByTestId("back-state").textContent ?? "")).toEqual({
+      from: "/customers/projects/p1",
+    });
+    expect(overrideNavigate).not.toHaveBeenCalled();
   });
 
   it("Back falls back to /cases without a state", async () => {

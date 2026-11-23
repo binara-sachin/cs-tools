@@ -507,7 +507,7 @@ export default function ProductIssueDashboardPage(): JSX.Element {
   // A product issue is a tab/page of its own; Back returns to this view.
   const openIssue = (id: string): void =>
     navigate(`/product-issues/${encodeURIComponent(id)}`, {
-      state: { from: `${location.pathname}${location.search}` },
+      state: { from: `${location.pathname}${location.search}`, parentState: location.state ?? null },
     });
 
   // The window ends tomorrow in Asia/Kolkata, so it depends on the clock: a

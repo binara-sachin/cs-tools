@@ -67,9 +67,11 @@ export default function ProductIssueDetailPage(): JSX.Element {
   const routedLocationState = useLocation().state;
   const routeOverride = useCaseRouteOverride();
   const id = routeOverride?.caseId ?? routedId;
-  const navigate = routeOverride?.navigate ?? routedNavigate;
+  // Back always uses the REAL router: through the override, a Back to
+  // `/cases/X` would only call `openTab` and never change the URL. Handing
+  // `parentState` back also keeps the case's own stored Back target intact.
   const backState = (routeOverride ? routeOverride.state : routedLocationState) as
-    | { from?: string }
+    | { from?: string; parentState?: unknown }
     | undefined;
   const backTarget = backState?.from ?? DEFAULT_BACK_PATH;
 
@@ -80,13 +82,16 @@ export default function ProductIssueDetailPage(): JSX.Element {
     subject: item?.title,
   });
   const [hasDraft, setHasDraft] = useState(false);
-  useReportCaseTabDraft(id, hasDraft);
 
   const url = item?.github.htmlUrl;
   const linkNote = item ? productLinkStateLabel(item.linkState) : null;
   const conversation = item?.conversation ?? [];
   const history = item?.statusHistory ?? [];
   const { canWrite } = usePortalAccess();
+  // The comment box renders only for a writer on an ACTIVE link (same
+  // condition as `ProductIssueCommentBox`); once it unmounts its text is gone,
+  // so a stale `hasDraft` must not keep the tab's close-confirm armed.
+  useReportCaseTabDraft(id, hasDraft && canWrite && item?.linkState === "ACTIVE");
   const retry = useRetryProductIssueCommand(id ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
   const ctx: ProductIssueActionContext = {
@@ -116,7 +121,7 @@ export default function ProductIssueDetailPage(): JSX.Element {
       variant="text"
       size="small"
       startIcon={<ArrowLeft size={16} />}
-      onClick={() => navigate(backTarget)}
+      onClick={() => routedNavigate(backTarget, { state: backState?.parentState ?? undefined })}
       sx={{ alignSelf: "flex-start" }}
     >
       Back

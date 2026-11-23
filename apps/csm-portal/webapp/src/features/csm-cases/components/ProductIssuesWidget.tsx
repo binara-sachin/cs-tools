@@ -18,7 +18,6 @@ import {
   Box,
   Card,
   Chip,
-  Link,
   Skeleton,
   Table,
   TableBody,
@@ -26,6 +25,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  Tooltip,
   Typography,
   Button,
 } from "@wso2/oxygen-ui";
@@ -34,12 +34,8 @@ import type { JSX } from "react";
 import { useLocation } from "react-router";
 import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
-import { isHttpUrl } from "@utils/isHttpUrl";
 import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
-import {
-  NonStandardColumnHint,
-  ProductIssueSlaStanding,
-} from "@features/csm-cases/components/ProductIssueSlaStanding";
+import { NonStandardColumnHint } from "@features/csm-cases/components/ProductIssueSlaStanding";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
 import { useNavTransition } from "@hooks/useNavTransition";
 import {
@@ -48,7 +44,7 @@ import {
   productLinkStateLabel,
 } from "@features/csm-cases/utils/productWorkItems";
 
-const PRODUCT_ISSUES_COLUMNS = ["Issue", "Title", "Status", "SLA", "Last activity"];
+const PRODUCT_ISSUES_COLUMNS = ["Issue", "Status", "Last activity"];
 
 interface ProductIssuesWidgetProps {
   /** UUID of the case whose linked product issues are listed. */
@@ -67,15 +63,18 @@ interface ProductIssuesWidgetProps {
 export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.Element | null {
   const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useCaseProductWorkItems(caseId);
-  // Both hooks are called unconditionally; inside a case tab the override's
-  // navigate lets the isolated router open the product issue as a new tab.
-  const routedNavigate = useNavTransition();
+  // Always the REAL router: inside a case tab the override's navigate only
+  // opens a tab and never updates the URL (reload, copied links and browser
+  // Back would stay on the case). The real route goes through
+  // `CaseDetailRouteSync`, which opens the tab while the case tab stays alive.
+  // The override is read only for where this widget is "now" (from/parentState).
+  const navigate = useNavTransition();
   const routedLocation = useLocation();
   const routeOverride = useCaseRouteOverride();
-  const navigate = routeOverride?.navigate ?? routedNavigate;
   const from = `${routeOverride?.pathname ?? routedLocation.pathname}${routeOverride?.search ?? routedLocation.search}`;
+  const parentState = (routeOverride ? routeOverride.state : routedLocation.state) ?? null;
   const openIssue = (id: string): void =>
-    navigate(`/product-issues/${encodeURIComponent(id)}`, { state: { from } });
+    navigate(`/product-issues/${encodeURIComponent(id)}`, { state: { from, parentState } });
 
   if (data === null) return null;
   if (isError && (error as { status?: number } | null)?.status === 403) return null;
@@ -132,11 +131,11 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
           <Table size="small" sx={{ width: "100%" }}>
             <TableHead>
               <TableRow>
-                <TableCell sx={{ whiteSpace: "nowrap" }}>Issue</TableCell>
-                <TableCell>Title</TableCell>
-                <TableCell sx={{ whiteSpace: "nowrap" }}>Status</TableCell>
-                <TableCell sx={{ whiteSpace: "nowrap" }}>SLA</TableCell>
-                <TableCell sx={{ whiteSpace: "nowrap" }}>Last activity</TableCell>
+                {PRODUCT_ISSUES_COLUMNS.map((column) => (
+                  <TableCell key={column} sx={{ whiteSpace: "nowrap" }}>
+                    {column}
+                  </TableCell>
+                ))}
               </TableRow>
             </TableHead>
             <TableBody>
@@ -151,7 +150,7 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
               ) : (
                 items.map((item) => {
                   const linkNote = productLinkStateLabel(item.linkState);
-                  const url = item.github.htmlUrl;
+                  const { owner, repository, issueNumber } = item.github;
                   return (
                     <TableRow
                       key={item.id}
@@ -166,7 +165,7 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
                       }}
                       tabIndex={0}
                       role="button"
-                      aria-label={`View product issue ${item.number}`}
+                      aria-label={`Open product issue ${repository}#${issueNumber}`}
                       sx={{
                         cursor: "pointer",
                         "&:focus-visible": {
@@ -177,25 +176,11 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
                       }}
                     >
                       <TableCell sx={{ whiteSpace: "nowrap" }}>
-                        {url && isHttpUrl(url) ? (
-                          <Link
-                            href={url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={(e) => e.stopPropagation()}
-                            variant="body2"
-                            aria-label={`${item.number} on GitHub`}
-                          >
-                            {item.number}
-                          </Link>
-                        ) : (
-                          <Typography variant="body2">{item.number}</Typography>
-                        )}
-                      </TableCell>
-                      <TableCell sx={{ maxWidth: 0, width: "50%" }}>
-                        <Typography variant="body2" noWrap title={item.title}>
-                          {item.title}
-                        </Typography>
+                        <Tooltip title={`${owner}/${repository}#${issueNumber} · ${item.number} · ${item.title}`}>
+                          <Typography variant="body2" component="span">
+                            {repository}#{issueNumber}
+                          </Typography>
+                        </Tooltip>
                       </TableCell>
                       <TableCell sx={{ whiteSpace: "nowrap" }}>
                         <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, alignItems: "flex-start" }}>
@@ -212,9 +197,6 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
                           )}
                           <NonStandardColumnHint item={item} />
                         </Box>
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: "nowrap" }}>
-                        <ProductIssueSlaStanding sla={item.sla} />
                       </TableCell>
                       <TableCell sx={{ whiteSpace: "nowrap" }}>
                         {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
