@@ -56,6 +56,10 @@ export interface ProductIssueSla {
   priority?: string | null;
   policyName?: string | null;
   schedule?: string | null;
+  /** When the clock started; absent on an older backend. */
+  startOn?: string | null;
+  /** When the clock stopped (the issue closed); null while it is running. */
+  endOn?: string | null;
 }
 
 export interface ProductIssueSummary {

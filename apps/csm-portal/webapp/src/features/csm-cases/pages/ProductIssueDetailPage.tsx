@@ -22,10 +22,7 @@ import type {
   ProductGitHubCommand,
   ProductIssueComment,
 } from "@features/csm-cases/types/productWorkItems";
-import {
-  NonStandardColumnHint,
-  ProductIssueSlaStanding,
-} from "@features/csm-cases/components/ProductIssueSlaStanding";
+import { NonStandardColumnHint } from "@features/csm-cases/components/ProductIssueSlaStanding";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 import {
   ProductIssueActionsProvider,
@@ -36,7 +33,8 @@ import {
 import type { ProductIssueActionContext } from "@features/csm-cases/components/productIssueActionState";
 import ProductIssueOverview from "@features/csm-cases/components/ProductIssueOverview";
 import SemanticChip from "@components/SemanticChip";
-import { WorkItemSlaTable } from "@features/csm-sla/components/WorkItemSlaTable";
+import { WorkItemSlaCard } from "@features/csm-sla/components/WorkItemSlaCard";
+import { productIssueSlaToRow } from "@features/csm-sla/utils/productIssueSlaRow";
 import { ProductIssueStatusTimeline } from "@features/csm-sla/components/ProductIssueStatusTimeline";
 import { useQueryParamTabs } from "@hooks/useSectionTabs";
 import { creatorOf, hasText, productPriorityRole } from "@features/csm-cases/utils/productIssueInfo";
@@ -132,7 +130,7 @@ export default function ProductIssueDetailPage(): JSX.Element {
     | undefined;
   const backTarget = backState?.from ?? DEFAULT_BACK_PATH;
 
-  const { data: item, isLoading, isError, refetch } = useProductWorkItem(id);
+  const { data: item, isLoading, isError, isFetching, dataUpdatedAt, refetch } = useProductWorkItem(id);
   useReportCaseTabMeta(id, {
     label: item ? `${item.github.repository}#${item.github.issueNumber}` : undefined,
     internalId: item?.number,
@@ -233,6 +231,7 @@ export default function ProductIssueDetailPage(): JSX.Element {
     from: `${routeOverride ? routeOverride.pathname : routedLocation.pathname}${routeOverride ? routeOverride.search : routedLocation.search}`,
     parentState: backState,
   };
+  const slaRow = productIssueSlaToRow(item.sla);
   const descriptionAuthor = creatorOf(item) ?? "Issue description";
 
   return (
@@ -395,13 +394,18 @@ export default function ProductIssueDetailPage(): JSX.Element {
 
         {activeTab === "sla" && (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-              <Typography variant="caption" color="text.secondary">
-                SLA
-              </Typography>
-              <ProductIssueSlaStanding sla={item.sla} />
-            </Box>
-            <WorkItemSlaTable workItemId={item.id} workItemLabel="product issue" />
+            {/* The work item SLA search never returns a product issue's clock, so
+                the one row comes from the detail's own standing. */}
+            <WorkItemSlaCard
+              slas={slaRow ? [slaRow] : []}
+              count={slaRow ? 1 : 0}
+              isLoading={false}
+              isError={false}
+              isFetching={isFetching}
+              dataUpdatedAt={dataUpdatedAt}
+              onRefresh={() => void refetch()}
+              workItemLabel="product issue"
+            />
             <ProductIssueStatusTimeline history={item.statusHistory ?? []} openedAt={item.createdOn} />
           </Box>
         )}

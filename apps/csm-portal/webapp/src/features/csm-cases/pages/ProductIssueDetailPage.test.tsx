@@ -168,7 +168,7 @@ describe("ProductIssueDetailPage", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("shows the SLA standing and the status history on the SLA tab", async () => {
+  it("shows the SLA as the one row of the SLA table, and the status history under the timeline", async () => {
     getMock.mockResolvedValue(
       detail({
         sla: {
@@ -178,6 +178,9 @@ describe("ProductIssueDetailPage", () => {
           remainingSeconds: 0,
           percentage: 104,
           running: true,
+          policyName: "P2 resolution",
+          startOn: "2026-01-01T00:00:00Z",
+          endOn: null,
         },
         statusHistory: [
           { id: "s1", fromStatus: "OPEN", toStatus: "IN_PROGRESS", occurredOn: "2026-01-02T00:00:00Z", source: "WEBHOOK" },
@@ -185,36 +188,77 @@ describe("ProductIssueDetailPage", () => {
       }),
     );
     renderPage(undefined, "?tab=sla");
-    expect(await screen.findByText("Breached")).toBeInTheDocument();
-    expect(postMock).toHaveBeenCalledWith(
-      "/slas/search",
-      expect.objectContaining({ filters: { taskIds: ["wi-1"] } }),
-    );
-    expect(await screen.findByText("No SLAs on this product issue.")).toBeInTheDocument();
+    const row = await screen.findByRole("row", { name: "P2 resolution 100% elapsed" });
+    expect(within(row).getByText("P2 resolution")).toBeInTheDocument();
+    expect(within(row).getByText("Breached")).toBeInTheDocument();
+    expect(within(row).getByText("25 Hours")).toBeInTheDocument();
+    expect(within(row).getByText("104%")).toBeInTheDocument();
+    expect(screen.getByText("1 total")).toBeInTheDocument();
+    // the search endpoint never holds a product issue's clock: it is not asked
+    expect(postMock).not.toHaveBeenCalled();
+    // no standalone chip line above the table
+    expect(screen.queryByText("25h of 24h")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(screen.getByText(/Open → In progress/)).toBeInTheDocument();
   });
 
-  it("shows the SLA consumption text on the SLA tab and the non-standard column hint in the header", async () => {
+  it("shows a MET clock as a Completed row with its stop time", async () => {
     getMock.mockResolvedValue(
       detail({
-        boardStatus: "OTHER",
-        boardStatusRaw: "Needs triage",
-        nonStandardColumn: true,
         sla: {
-          state: "BREACHED",
-          budgetSeconds: 86400,
-          consumedSeconds: 90000,
-          remainingSeconds: 0,
-          percentage: 104,
-          running: true,
+          state: "MET", budgetSeconds: 86400, consumedSeconds: 3600, remainingSeconds: 82800, percentage: 4, running: false,
+          startOn: "2026-01-01T00:00:00Z", endOn: "2026-01-03T00:00:00Z",
         },
       }),
     );
     renderPage(undefined, "?tab=sla");
-    expect(await screen.findByText("Breached")).toBeInTheDocument();
-    expect(screen.getByText("25h of 24h")).toBeInTheDocument();
-    expect(screen.getByText("Non-standard board column: Needs triage")).toBeInTheDocument();
+    const row = await screen.findByRole("row", { name: "Resolution 4% elapsed" });
+    const cells = within(row).getAllByRole("cell");
+    expect(within(row).getByText("Completed")).toBeInTheDocument();
+    // Start time and Stop time are the last two columns
+    expect(cells[5]).not.toHaveTextContent("—");
+    expect(cells[6]).not.toHaveTextContent("—");
+  });
+
+  it("shows a PAUSED clock as a Paused row with no stop time", async () => {
+    getMock.mockResolvedValue(
+      detail({
+        sla: {
+          state: "PAUSED", budgetSeconds: 86400, consumedSeconds: 7200, remainingSeconds: 79200, percentage: 8, running: false,
+          pausedSince: "2026-01-02T00:00:00Z", startOn: "2026-01-01T00:00:00Z", endOn: null,
+        },
+      }),
+    );
+    renderPage(undefined, "?tab=sla");
+    const row = await screen.findByRole("row", { name: "Resolution 8% elapsed" });
+    const cells = within(row).getAllByRole("cell");
+    expect(within(row).getByText("Paused")).toBeInTheDocument();
+    expect(cells[5]).not.toHaveTextContent("—");
+    expect(cells[6]).toHaveTextContent("—");
+  });
+
+  it("shows the empty SLA state without a clock", async () => {
+    getMock.mockResolvedValue(detail({ sla: { state: "NONE", budgetSeconds: 0, consumedSeconds: 0, remainingSeconds: 0, percentage: 0, running: false } }));
+    renderPage(undefined, "?tab=sla");
+    expect(await screen.findByText("No SLAs on this product issue.")).toBeInTheDocument();
+    expect(screen.getByText("0 total")).toBeInTheDocument();
+  });
+
+  it("refreshes the SLA by refetching the product issue", async () => {
+    getMock.mockResolvedValue(detail({ sla: { state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1, running: true } }));
+    renderPage(undefined, "?tab=sla");
+    await screen.findByRole("row", { name: "Resolution 1% elapsed" });
+    const calls = getMock.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh SLAs" }));
+    await waitFor(() => expect(getMock.mock.calls.length).toBeGreaterThan(calls));
+  });
+
+  it("keeps the non-standard column hint in the header", async () => {
+    getMock.mockResolvedValue(
+      detail({ boardStatus: "OTHER", boardStatusRaw: "Needs triage", nonStandardColumn: true }),
+    );
+    renderPage();
+    expect(await screen.findByText("Non-standard board column: Needs triage")).toBeInTheDocument();
   });
 
   it("reports an unsent comment draft to the tab", async () => {
