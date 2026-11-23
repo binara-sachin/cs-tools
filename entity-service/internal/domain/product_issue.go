@@ -113,9 +113,13 @@ type ProductIssueSLA struct {
 	Percentage       float64    `json:"percentage"`
 	Running          bool       `json:"running"`
 	PausedSince      *time.Time `json:"pausedSince"`
-	Priority         *string    `json:"priority"`
-	PolicyName       *string    `json:"policyName"`
-	Schedule         *string    `json:"schedule"`
+	// StartOn is when the clock started; EndOn when it stopped (met or breached and
+	// stopped), null while it runs or is paused. Both are null when State is NONE.
+	StartOn    *time.Time `json:"startOn"`
+	EndOn      *time.Time `json:"endOn"`
+	Priority   *string    `json:"priority"`
+	PolicyName *string    `json:"policyName"`
+	Schedule   *string    `json:"schedule"`
 }
 
 // ProductIssueComment is one comment of a product issue's conversation.

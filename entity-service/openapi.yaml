@@ -34425,6 +34425,8 @@ components:
         percentage: {type: number, description: "consumed / budget * 100; above 100 once breached."}
         running: {type: boolean, description: "True only for an open, unpaused clock."}
         pausedSince: {type: string, format: date-time, nullable: true, description: "When the clock paused (waiting on CS); null otherwise."}
+        startOn: {type: string, format: date-time, nullable: true, description: "When the clock started; null when state is NONE."}
+        endOn: {type: string, format: date-time, nullable: true, description: "When the clock stopped (met, or breached and stopped); null while it runs or is paused, and when state is NONE."}
         priority: {type: string, nullable: true, description: "The issue's priority."}
         policyName: {type: string, nullable: true, description: "Null when state is NONE."}
         schedule: {type: string, nullable: true, description: "The clock's schedule, CS 24x7 or CS 12x5 IST; null when state is NONE."}

@@ -17,6 +17,8 @@
 package service
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,7 +67,7 @@ func TestProductIssueStanding(t *testing.T) {
 		pausedSince         string
 	}{
 		{"no clock", nil, "2026-11-16T10:00:00Z", "NONE", 0, 0, 0, false, ""},
-		{"cancelled is none", c247("CANCELLED", nil), "2026-11-16T10:00:00Z", "NONE", 0, 0, 0, false, ""},
+		{"cancelled is none", c247("CANCELLED", func(c *domain.ProductIssueClock) { c.EndOn = tmp("2026-11-16T05:00:00Z") }), "2026-11-16T10:00:00Z", "NONE", 0, 0, 0, false, ""},
 		{"24x7 ok", c247("IN_PROGRESS", nil), "2026-11-16T06:00:00Z", "OK", 6 * 3600, 18 * 3600, 25, true, ""},
 		{"24x7 just below 75%", c247("IN_PROGRESS", nil), "2026-11-16T17:59:59Z", "OK", 17*3600 + 59*60 + 59, 6*3600 + 1, 75, true, ""},
 		{"24x7 at 75% boundary", c247("IN_PROGRESS", nil), "2026-11-16T18:00:00Z", "AT_RISK", 18 * 3600, 6 * 3600, 75, true, ""},
@@ -124,6 +126,21 @@ func TestProductIssueStanding(t *testing.T) {
 			if got.Priority == nil || *got.Priority != "P1" {
 				t.Errorf("priority = %v", got.Priority)
 			}
+			// startOn is the clock's start, endOn its end only once stopped; both null for NONE.
+			switch {
+			case tc.state == "NONE":
+				if got.StartOn != nil || got.EndOn != nil {
+					t.Errorf("NONE carries startOn/endOn: %v %v", got.StartOn, got.EndOn)
+				}
+			default:
+				if got.StartOn == nil || !got.StartOn.Equal(tc.clock.StartOn) {
+					t.Errorf("startOn = %v, want %v", got.StartOn, tc.clock.StartOn)
+				}
+				finished := tc.clock.Stage == "ACHIEVED" || tc.clock.Stage == "COMPLETED"
+				if finished != (got.EndOn != nil) || (got.EndOn != nil && !got.EndOn.Equal(*tc.clock.EndOn)) {
+					t.Errorf("endOn = %v for stage %s", got.EndOn, tc.clock.Stage)
+				}
+			}
 			if tc.clock != nil && tc.state != "NONE" && (got.PolicyName == nil || got.Schedule == nil || got.BudgetSeconds != 24*3600) {
 				t.Errorf("policy fields = %+v", got)
 			}
@@ -137,5 +154,45 @@ func TestApplyStandingClearsClock(t *testing.T) {
 	applyStanding(items, tm("2026-11-16T00:30:00Z"))
 	if items[0].SLA.State != "NONE" || items[1].SLA.State != "OK" || items[1].Clock != nil || items[1].SLA.Percentage != 50 {
 		t.Fatalf("%+v", items)
+	}
+}
+
+func TestProductIssueStanding_StartAndEnd(t *testing.T) {
+	p := "P2"
+	clock := func(stage string) *domain.ProductIssueClock {
+		return &domain.ProductIssueClock{PolicyName: "Product Issue P2", Schedule: "CS 24x7", Stage: stage,
+			StartOn: tm("2026-11-16T00:00:00Z"), BudgetSeconds: 24 * 3600}
+	}
+	now := tm("2026-11-16T06:00:00Z")
+
+	if got := computeProductIssueSLA(clock("IN_PROGRESS"), &p, now); got.StartOn == nil || !got.StartOn.Equal(tm("2026-11-16T00:00:00Z")) || got.EndOn != nil {
+		t.Errorf("running: startOn=%v endOn=%v", got.StartOn, got.EndOn)
+	}
+	paused := clock("PAUSED")
+	paused.PausedOn = tmp("2026-11-16T05:00:00Z")
+	if got := computeProductIssueSLA(paused, &p, now); got.StartOn == nil || got.EndOn != nil {
+		t.Errorf("paused: startOn=%v endOn=%v", got.StartOn, got.EndOn)
+	}
+	met := clock("ACHIEVED")
+	met.EndOn = tmp("2026-11-16T04:00:00Z")
+	if got := computeProductIssueSLA(met, &p, now); got.State != "MET" || got.StartOn == nil || got.EndOn == nil || !got.EndOn.Equal(*met.EndOn) {
+		t.Errorf("met: %+v", got)
+	}
+	late := clock("COMPLETED")
+	late.EndOn, late.HasBreached = tmp("2026-11-17T06:00:00Z"), true
+	if got := computeProductIssueSLA(late, &p, now); got.State != "BREACHED" || got.StartOn == nil || got.EndOn == nil || !got.EndOn.Equal(*late.EndOn) {
+		t.Errorf("breached and stopped: %+v", got)
+	}
+	// A cancelled clock still carries a start and an end; the answer must drop both.
+	cancelled := clock("CANCELLED")
+	cancelled.EndOn = tmp("2026-11-16T05:00:00Z")
+	for name, c := range map[string]*domain.ProductIssueClock{"no clock": nil, "cancelled": cancelled} {
+		if got := computeProductIssueSLA(c, &p, now); got.State != "NONE" || got.StartOn != nil || got.EndOn != nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+	b, _ := json.Marshal(computeProductIssueSLA(nil, &p, now))
+	if !strings.Contains(string(b), `"startOn":null`) || !strings.Contains(string(b), `"endOn":null`) {
+		t.Errorf("NONE JSON = %s", b)
 	}
 }

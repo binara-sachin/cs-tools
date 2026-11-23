@@ -77,6 +77,12 @@ func computeProductIssueSLA(c *domain.ProductIssueClock, priority *string, now t
 	if c.Schedule != "" {
 		out.Schedule = &c.Schedule
 	}
+	start := c.StartOn
+	out.StartOn = &start
+	if finished && c.EndOn != nil {
+		end := *c.EndOn
+		out.EndOn = &end
+	}
 	if paused && c.PausedOn != nil {
 		t := *c.PausedOn
 		out.PausedSince = &t
