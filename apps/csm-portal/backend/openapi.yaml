@@ -7468,9 +7468,12 @@ paths:
     get:
       summary: Get one product issue with its conversation and status history.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Raw base64 inline images in the conversation are redacted for a caller
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Raw base64 inline images in the response (the conversation and the description) are redacted for a caller
         without the attachment download permission.
         The issue carries `sla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
+        It also carries `description` (the GitHub issue body, verbatim untrusted text or null) and `issueInfo`
+        (`product`, `updateLevel`, `wso2CaseId`, `caseNumber`, `publicGitIssue`, `abtTeam`, `openedBy`, each a string or null,
+        parsed from the body's footer; the object is null when the body has none), passed through from the entity service.
       operationId: getProductWorkItem
       security:
         - bearerAuth: []
