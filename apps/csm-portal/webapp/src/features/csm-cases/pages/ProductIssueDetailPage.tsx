@@ -14,9 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Box, Button, Chip, Divider, Link, Skeleton, Typography } from "@wso2/oxygen-ui";
-import { ArrowLeft, RefreshCw } from "@wso2/oxygen-ui-icons-react";
-import { useState, type JSX } from "react";
+import { Alert, Box, Button, Card, Chip, Skeleton, Tab, Tabs, Typography } from "@wso2/oxygen-ui";
+import { Activity, ArrowLeft, Clock, RefreshCw } from "@wso2/oxygen-ui-icons-react";
+import { useState, type JSX, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import type {
   ProductGitHubCommand,
@@ -28,15 +28,21 @@ import {
 } from "@features/csm-cases/components/ProductIssueSlaStanding";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 import {
-  type ProductIssueActionContext,
-  ProductIssueActions,
+  ProductIssueActionsProvider,
+  ProductIssueActionStatus,
   ProductIssueCommentBox,
+  ProductIssueStateMenu,
 } from "@features/csm-cases/components/ProductIssueWriteBack";
+import type { ProductIssueActionContext } from "@features/csm-cases/components/productIssueActionState";
+import ProductIssueOverview from "@features/csm-cases/components/ProductIssueOverview";
+import SemanticChip from "@components/SemanticChip";
+import { WorkItemSlaTable } from "@features/csm-sla/components/WorkItemSlaTable";
+import { ProductIssueStatusTimeline } from "@features/csm-sla/components/ProductIssueStatusTimeline";
+import { useQueryParamTabs } from "@hooks/useSectionTabs";
+import { creatorOf, hasText, productPriorityRole } from "@features/csm-cases/utils/productIssueInfo";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
 import { useRetryProductIssueCommand } from "@features/csm-cases/api/useProductIssueActions";
 import {
-  productHistorySourceLabel,
-  productHistoryStatusLabel,
   productIssueStatusColor,
   productIssueStatusLabel,
   productLinkStateLabel,
@@ -47,13 +53,63 @@ import { useReportCaseTabDraft } from "@features/case-tabs/hooks/useReportCaseTa
 import { useNavTransition } from "@hooks/useNavTransition";
 import { useNormalizedIdParam } from "@hooks/useNormalizedIdParam";
 import { formatAbsoluteForUser } from "@utils/dateTime";
-import { isHttpUrl } from "@utils/isHttpUrl";
 
 const DEFAULT_BACK_PATH = "/cases";
 
+type ProductIssueTabId = "activities" | "sla";
+const TAB_DEFS: Array<{ id: ProductIssueTabId; label: string; icon: JSX.Element }> = [
+  { id: "activities", label: "Activities", icon: <Activity size={16} /> },
+  { id: "sla", label: "SLA", icon: <Clock size={16} /> },
+];
+const TAB_IDS: readonly ProductIssueTabId[] = TAB_DEFS.map((t) => t.id);
+
+/** One entry of the conversation: the issue description or a comment. `body`
+ * is untrusted GitHub markdown, rendered as plain text only (line breaks kept,
+ * long tokens wrapped), never as HTML or through a markdown renderer. */
+function ConversationEntry({
+  author,
+  when,
+  origin,
+  body,
+  label,
+  children,
+}: {
+  author: string;
+  when?: string | null;
+  origin?: "PORTAL" | "GITHUB" | null;
+  body: string;
+  /** Marks a special entry (the issue description). */
+  label?: string;
+  children?: ReactNode;
+}): JSX.Element {
+  return (
+    <Card
+      variant="outlined"
+      sx={{ p: 1.5, display: "flex", flexDirection: "column", gap: 0.5, minWidth: 0 }}
+    >
+      <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {author}
+        </Typography>
+        {label && <Chip size="small" variant="outlined" label={label} />}
+        <Typography variant="caption" color="text.secondary">
+          {formatAbsoluteForUser(when) ?? "—"}
+          {origin ? ` · ${origin === "GITHUB" ? "GitHub" : "Portal"}` : ""}
+        </Typography>
+      </Box>
+      <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+        {body}
+      </Typography>
+      {children}
+    </Card>
+  );
+}
+
 /**
- * One product issue as a page (and as an in-app tab, see `CaseDetailRouteSync`):
- * its status, the conversation and the status history. Comment bodies are
+ * One product issue as a page (and as an in-app tab, see `CaseDetailRouteSync`),
+ * laid out like the support case page: header, Overview card, then Activities
+ * (the description and the conversation) and SLA (the SLA table and the status
+ * timeline) tabs kept in `?tab=`. The description and comment bodies are
  * untrusted GitHub markdown, so they are rendered as plain text (line breaks
  * kept via `white-space: pre-wrap`) — never as HTML and never through a
  * markdown renderer.
@@ -64,7 +120,8 @@ export default function ProductIssueDetailPage(): JSX.Element {
   // `CsmChangeRequestDetailPage`).
   const routedId = useNormalizedIdParam("id");
   const routedNavigate = useNavTransition();
-  const routedLocationState = useLocation().state;
+  const routedLocation = useLocation();
+  const routedLocationState = routedLocation.state;
   const routeOverride = useCaseRouteOverride();
   const id = routeOverride?.caseId ?? routedId;
   // Back always uses the REAL router: through the override, a Back to
@@ -82,11 +139,10 @@ export default function ProductIssueDetailPage(): JSX.Element {
     subject: item?.title,
   });
   const [hasDraft, setHasDraft] = useState(false);
+  const { activeTab, setActiveTab } = useQueryParamTabs<ProductIssueTabId>(TAB_IDS, "activities");
 
-  const url = item?.github.htmlUrl;
   const linkNote = item ? productLinkStateLabel(item.linkState) : null;
   const conversation = item?.conversation ?? [];
-  const history = item?.statusHistory ?? [];
   const { canWrite } = usePortalAccess();
   // The comment box renders only for a writer on an ACTIVE link (same
   // condition as `ProductIssueCommentBox`); once it unmounts its text is gone,
@@ -171,172 +227,185 @@ export default function ProductIssueDetailPage(): JSX.Element {
     );
   }
 
+  // Back from the linked case returns to this page, with this page's own Back
+  // target kept as the parent state (the same `{ from, parentState }` shape).
+  const caseLinkState = {
+    from: `${routeOverride ? routeOverride.pathname : routedLocation.pathname}${routeOverride ? routeOverride.search : routedLocation.search}`,
+    parentState: backState,
+  };
+  const descriptionAuthor = creatorOf(item) ?? "Issue description";
+
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      {BackButton}
-      <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
-        <Box sx={{ display: "flex", alignItems: "baseline", gap: 1.5, flexWrap: "wrap" }}>
-          <Typography variant="h5" component="h1">
-            {item.title}
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            {item.number}
-          </Typography>
+    <ProductIssueActionsProvider item={item} ctx={ctx}>
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
+        {BackButton}
+
+        <Box
+          sx={{
+            display: "flex",
+            gap: 2,
+            alignItems: "flex-start",
+            flexWrap: { xs: "wrap", md: "nowrap" },
+            justifyContent: "space-between",
+          }}
+        >
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 1, flex: 1, minWidth: 0 }}>
+            <Typography
+              variant="h6"
+              sx={{ fontFamily: "monospace", fontWeight: 700, letterSpacing: 0.2, lineHeight: 1.2 }}
+            >
+              <Box component="span" sx={{ color: "text.secondary" }}>
+                {item.number}
+              </Box>
+              <Box component="span" sx={{ color: "text.disabled", mx: 0.25 }}>
+                /
+              </Box>
+              <Box component="span" sx={{ color: "text.primary" }}>
+                {item.github.repository}#{item.github.issueNumber}
+              </Box>
+            </Typography>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+              <Chip size="small" variant="outlined" label="Product Issue" sx={{ fontWeight: 600 }} />
+              {item.priority && (
+                <SemanticChip role={productPriorityRole(item.priority)} label={item.priority} bold />
+              )}
+              <SemanticChip role={productIssueStatusColor(item)} label={productIssueStatusLabel(item)} />
+              {item.category && <Chip size="small" variant="outlined" label={item.category} />}
+              {linkNote && (
+                <Typography variant="caption" color="text.secondary">
+                  {linkNote}
+                </Typography>
+              )}
+            </Box>
+            <NonStandardColumnHint item={item} />
+            <Typography variant="h5" component="h1" sx={{ overflowWrap: "anywhere" }}>
+              {item.title}
+            </Typography>
+          </Box>
+          <Box sx={{ flexShrink: 0, alignSelf: { xs: "stretch", md: "flex-start" } }}>
+            <ProductIssueStateMenu item={item} />
+          </Box>
         </Box>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          <Chip
-            size="small"
-            variant="outlined"
-            color={productIssueStatusColor(item)}
-            label={productIssueStatusLabel(item)}
-          />
-          {linkNote && (
+
+        <ProductIssueActionStatus />
+        {/* Outside the tab panels: Change state works from every tab. */}
+        {actionError && (
+          <Alert severity="error" role="alert">
+            {actionError}
+          </Alert>
+        )}
+
+        <ProductIssueOverview item={item} caseLinkState={caseLinkState} />
+
+        <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
+          <Tabs
+            value={activeTab}
+            onChange={(_, v) => setActiveTab(v as ProductIssueTabId)}
+            variant="scrollable"
+            scrollButtons="auto"
+          >
+            {TAB_DEFS.map((t) => (
+              <Tab
+                key={t.id}
+                value={t.id}
+                icon={t.icon}
+                iconPosition="start"
+                label={t.label}
+                sx={{ minHeight: 44, textTransform: "none" }}
+              />
+            ))}
+          </Tabs>
+        </Box>
+
+        {/* Kept mounted while another tab shows, so a half-written comment
+            survives a tab switch (and the tab's draft flag stays true). */}
+        <Box
+          role="tabpanel"
+          hidden={activeTab !== "activities"}
+          sx={{ display: activeTab === "activities" ? "flex" : "none", flexDirection: "column", gap: 1.5 }}
+        >
+          {hasText(item.description) && (
+            <ConversationEntry
+              author={descriptionAuthor}
+              when={item.createdOn}
+              origin="GITHUB"
+              body={item.description}
+              label="Issue description"
+            />
+          )}
+          {item.conversationTruncated && (
             <Typography variant="caption" color="text.secondary">
-              {linkNote}
+              Older comments are not shown.
             </Typography>
           )}
-          {url && isHttpUrl(url) && (
-            <Link
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              variant="body2"
-              aria-label={`${item.number} on GitHub`}
-            >
-              {item.github.owner}/{item.github.repository}#{item.github.issueNumber}
-            </Link>
+          {conversation.length === 0 && !hasText(item.description) && (
+            <Typography variant="body2" color="text.secondary">
+              No comments yet.
+            </Typography>
           )}
-          {item.priority && <Chip size="small" variant="outlined" label={item.priority} />}
-          {item.category && <Chip size="small" variant="outlined" label={item.category} />}
-        </Box>
-        <NonStandardColumnHint item={item} />
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          <Typography variant="caption" color="text.secondary">
-            SLA
-          </Typography>
-          <ProductIssueSlaStanding sla={item.sla} />
-        </Box>
-      </Box>
-
-      <Divider />
-
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-              <Typography variant="subtitle2">Conversation</Typography>
-              {item.conversationTruncated && (
-                <Typography variant="caption" color="text.secondary">
-                  Older comments are not shown.
-                </Typography>
-              )}
-              {conversation.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
-                  No comments yet.
-                </Typography>
-              ) : (
-                conversation.map((comment) => {
-                  const delivery = deliveryOf(comment);
-                  return (
-                  <Box
-                    key={comment.id}
-                    sx={{
-                      border: 1,
-                      borderColor: "divider",
-                      borderRadius: 1,
-                      p: 1.5,
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 0.5,
-                    }}
-                  >
-                    <Box sx={{ display: "flex", gap: 1, alignItems: "baseline", flexWrap: "wrap" }}>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {comment.author}
-                      </Typography>
+          {conversation.map((comment) => {
+            const delivery = deliveryOf(comment);
+            return (
+              <ConversationEntry
+                key={comment.id}
+                author={comment.author}
+                when={comment.createdOn}
+                origin={comment.origin}
+                body={comment.body}
+              >
+                {delivery.status === "PENDING" && (
+                  <Chip size="small" variant="outlined" label="Pending" sx={{ alignSelf: "flex-start" }} />
+                )}
+                {delivery.status === "CANCELLED" && (
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                    <Chip size="small" variant="outlined" color="warning" label="Not sent" />
+                    {delivery.command?.lastError && (
                       <Typography variant="caption" color="text.secondary">
-                        {formatAbsoluteForUser(comment.createdOn) ?? "—"}
-                        {comment.origin ? ` · ${comment.origin === "GITHUB" ? "GitHub" : "Portal"}` : ""}
+                        {delivery.command.lastError}
                       </Typography>
-                    </Box>
-                    <Typography
-                      variant="body2"
-                      sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
-                    >
-                      {comment.body}
-                    </Typography>
-                    {delivery.status === "PENDING" && (
-                      <Chip size="small" variant="outlined" label="Pending" sx={{ alignSelf: "flex-start" }} />
-                    )}
-                    {delivery.status === "CANCELLED" && (
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                        <Chip size="small" variant="outlined" color="warning" label="Not sent" />
-                        {delivery.command?.lastError && (
-                          <Typography variant="caption" color="text.secondary">
-                            {delivery.command.lastError}
-                          </Typography>
-                        )}
-                      </Box>
-                    )}
-                    {delivery.status === "FAILED" && (
-                      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                        <Chip size="small" variant="outlined" color="error" label="Failed" />
-                        {delivery.command?.lastError && (
-                          <Typography variant="caption" color="error">
-                            {delivery.command.lastError}
-                          </Typography>
-                        )}
-                        {canWrite && delivery.command && (
-                          <Button
-                            size="small"
-                            variant="outlined"
-                            disabled={retry.isPending}
-                            onClick={() => ctx.retry((delivery.command as ProductGitHubCommand).id)}
-                            sx={{ textTransform: "none" }}
-                          >
-                            Retry
-                          </Button>
-                        )}
-                      </Box>
                     )}
                   </Box>
-                  );
-                })
-              )}
-              {actionError && (
-                <Typography variant="body2" color="error" role="alert">
-                  {actionError}
-                </Typography>
-              )}
-              <ProductIssueCommentBox item={item} ctx={ctx} onDraftChange={setHasDraft} />
-              <ProductIssueActions item={item} ctx={ctx} />
-            </Box>
-
-
-      <Divider />
-
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
-              <Typography variant="subtitle2">Status history</Typography>
-              {history.length === 0 ? (
-                <Typography variant="body2" color="text.secondary">
-                  No status changes recorded.
-                </Typography>
-              ) : (
-                <Box component="ul" sx={{ m: 0, pl: 2.5, display: "flex", flexDirection: "column", gap: 0.5 }}>
-                  {history.map((ev) => (
-                    <Typography component="li" variant="body2" key={ev.id}>
-                      {ev.fromStatus ? productHistoryStatusLabel(ev.fromStatus) : "—"}
-                      {" → "}
-                      {productHistoryStatusLabel(ev.toStatus)}
-                      <Typography component="span" variant="caption" color="text.secondary">
-                        {" · "}
-                        {formatAbsoluteForUser(ev.occurredOn) ?? "—"}
-                        {" · "}
-                        {productHistorySourceLabel(ev.source)}
-                        {ev.actor ? ` · ${ev.actor}` : ""}
+                )}
+                {delivery.status === "FAILED" && (
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                    <Chip size="small" variant="outlined" color="error" label="Failed" />
+                    {delivery.command?.lastError && (
+                      <Typography variant="caption" color="error">
+                        {delivery.command.lastError}
                       </Typography>
-                    </Typography>
-                  ))}
-                </Box>
-              )}
+                    )}
+                    {canWrite && delivery.command && (
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={retry.isPending}
+                        onClick={() => ctx.retry((delivery.command as ProductGitHubCommand).id)}
+                        sx={{ textTransform: "none" }}
+                      >
+                        Retry
+                      </Button>
+                    )}
+                  </Box>
+                )}
+              </ConversationEntry>
+            );
+          })}
+          <ProductIssueCommentBox item={item} ctx={ctx} onDraftChange={setHasDraft} />
+        </Box>
+
+        {activeTab === "sla" && (
+          <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+              <Typography variant="caption" color="text.secondary">
+                SLA
+              </Typography>
+              <ProductIssueSlaStanding sla={item.sla} />
             </Box>
-    </Box>
+            <WorkItemSlaTable workItemId={item.id} workItemLabel="product issue" />
+            <ProductIssueStatusTimeline history={item.statusHistory ?? []} openedAt={item.createdOn} />
+          </Box>
+        )}
+      </Box>
+    </ProductIssueActionsProvider>
   );
 }

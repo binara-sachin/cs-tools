@@ -31,8 +31,8 @@ export interface SlaTrackSegment {
   widthPct: number;
 }
 
-export interface SlaTrackMarker {
-  event: SlaTimelineEvent;
+export interface SlaTrackMarker<E extends SlaTimelineEvent = SlaTimelineEvent> {
+  event: E;
   /** Centre, as a percentage of the plot's width. */
   leftPct: number;
   /** 0 sits on the track; 1, 3, ... stack above it and 2, 4, ... below it. */
@@ -44,11 +44,11 @@ export interface SlaTrackTick {
   label: string;
 }
 
-export interface SlaTrackLayout {
+export interface SlaTrackLayout<E extends SlaTimelineEvent = SlaTimelineEvent> {
   /** Plot width, in pixels, at which every gap below is guaranteed. */
   baseWidthPx: number;
   segments: SlaTrackSegment[];
-  markers: SlaTrackMarker[];
+  markers: SlaTrackMarker<E>[];
   ticks: SlaTrackTick[];
   /** Highest lane in use, so the caller can size the plot. */
   maxLane: number;
@@ -69,9 +69,9 @@ function timeOf(at: string): number | null {
   return parseBackendTimestamp(at)?.getTime() ?? null;
 }
 
-export interface SlaTrackInput {
+export interface SlaTrackInput<E extends SlaTimelineEvent = SlaTimelineEvent> {
   /** Oldest first, as `buildSlaImpactTimeline` returns them. */
-  events: SlaTimelineEvent[];
+  events: E[];
   /** When the case was opened; falls back to the first event. */
   openedAt?: string;
   /** The case's current state, used for the track colour when no state event exists. */
@@ -89,10 +89,12 @@ export interface SlaTrackInput {
  * track, and only as a last resort is a marker nudged sideways. Percentages are
  * returned, so a plot wider than `baseWidthPx` only ever adds room.
  */
-export function layoutSlaTrack(input: SlaTrackInput): SlaTrackLayout {
+export function layoutSlaTrack<E extends SlaTimelineEvent = SlaTimelineEvent>(
+  input: SlaTrackInput<E>,
+): SlaTrackLayout<E> {
   const timed = input.events
     .map((event) => ({ event, ms: timeOf(event.at) }))
-    .filter((e): e is { event: SlaTimelineEvent; ms: number } => e.ms !== null);
+    .filter((e): e is { event: E; ms: number } => e.ms !== null);
 
   const opened = input.openedAt ? timeOf(input.openedAt) : null;
   const startMs = Math.min(opened ?? Infinity, timed[0]?.ms ?? Infinity, input.nowMs);
@@ -136,7 +138,7 @@ export function layoutSlaTrack(input: SlaTrackInput): SlaTrackLayout {
 
   // Markers: lane 0 unless it is crowded.
   const lastX: number[] = Array.from({ length: MAX_LANE + 1 }, () => -Infinity);
-  const markers: SlaTrackMarker[] = [];
+  const markers: SlaTrackMarker<E>[] = [];
   let maxLane = 0;
   for (const { event, ms } of timed) {
     let x = (pct(ms) / 100) * baseWidthPx;

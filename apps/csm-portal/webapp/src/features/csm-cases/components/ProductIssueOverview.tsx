@@ -1,0 +1,164 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import { Box, Link, Typography } from "@wso2/oxygen-ui";
+import { useState, type JSX } from "react";
+import OverviewCard, {
+  OverviewCell as Cell,
+  OverviewLink as LinkText,
+} from "@features/csm-cases/components/OverviewCard";
+import type { ProductIssueDetail } from "@features/csm-cases/types/productWorkItems";
+import { creatorOf, hasText, splitProductLabel } from "@features/csm-cases/utils/productIssueInfo";
+import { productIssueStatusLabel } from "@features/csm-cases/utils/productWorkItems";
+import { formatAbsoluteForUser } from "@utils/dateTime";
+import { isHttpUrl } from "@utils/isHttpUrl";
+
+const DASH = "—";
+
+function text(value: string | null | undefined): string {
+  return value?.trim() ? value : DASH;
+}
+
+interface ProductIssueOverviewProps {
+  item: ProductIssueDetail;
+  /** Router state for the linked case's own Back button: it returns here. */
+  caseLinkState: unknown;
+}
+
+/**
+ * The product issue's facts band, the same collapsible Overview card as the
+ * case page's. Every value comes from untrusted GitHub text or the backend and
+ * is rendered as plain text; a missing value (an older backend sends no
+ * `issueInfo`) shows a dash.
+ */
+export default function ProductIssueOverview({
+  item,
+  caseLinkState,
+}: ProductIssueOverviewProps): JSX.Element {
+  const [collapsed, setCollapsed] = useState(false);
+  const info = item.issueInfo;
+  const { product, version } = splitProductLabel(info?.product);
+  const repo = `${item.github.owner}/${item.github.repository}#${item.github.issueNumber}`;
+  const url = item.github.htmlUrl;
+  const createdBy = creatorOf(item);
+  const abtTeam = hasText(item.abtTeam) ? item.abtTeam : info?.abtTeam;
+  const collapsedSummary = [
+    `${item.github.repository}#${item.github.issueNumber}`,
+    product,
+    productIssueStatusLabel(item),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  return (
+    <OverviewCard
+      collapsed={collapsed}
+      onToggleCollapsed={() => setCollapsed((v) => !v)}
+      collapsedSummary={collapsedSummary}
+      toggleLabel={collapsed ? "Show product issue details" : "Hide product issue details"}
+    >
+      {!collapsed && (
+        <Box
+          sx={{
+            px: 2,
+            pb: 2,
+            pt: 0.5,
+            borderTop: 1,
+            borderColor: "divider",
+            display: "grid",
+            gridTemplateColumns: {
+              xs: "repeat(2, minmax(0, 1fr))",
+              sm: "repeat(3, minmax(0, 1fr))",
+              md: "repeat(4, minmax(0, 1fr))",
+            },
+            gap: 2,
+          }}
+        >
+          <Cell label="Product">
+            <Typography variant="body2" noWrap>
+              {text(product)}
+            </Typography>
+          </Cell>
+          <Cell label="Product version">
+            <Typography variant="body2" noWrap>
+              {text(version)}
+            </Typography>
+          </Cell>
+          <Cell label="Update level">
+            <Typography variant="body2" noWrap>
+              {text(info?.updateLevel)}
+            </Typography>
+          </Cell>
+          <Cell label="Repo">
+            {url && isHttpUrl(url) ? (
+              <Link
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                variant="body2"
+                noWrap
+                sx={{ display: "block" }}
+                aria-label={`${item.number} on GitHub`}
+              >
+                {repo}
+              </Link>
+            ) : (
+              <Typography variant="body2" noWrap>
+                {repo}
+              </Typography>
+            )}
+          </Cell>
+          <Cell label="Created by">
+            <Typography variant="body2" noWrap>
+              {text(createdBy)}
+            </Typography>
+          </Cell>
+          <Cell label="Created on">
+            <Typography variant="body2" noWrap>
+              {formatAbsoluteForUser(item.createdOn) ?? DASH}
+            </Typography>
+          </Cell>
+          <Cell label="Linked case">
+            {item.case ? (
+              <LinkText to={`/cases/${item.case.id}`} state={caseLinkState}>
+                {item.case.number}
+              </LinkText>
+            ) : (
+              <Typography variant="body2" noWrap>
+                {DASH}
+              </Typography>
+            )}
+          </Cell>
+          <Cell label="ABT team">
+            <Typography variant="body2" noWrap>
+              {text(abtTeam)}
+            </Typography>
+          </Cell>
+          <Cell label="Category">
+            <Typography variant="body2" noWrap>
+              {text(item.category)}
+            </Typography>
+          </Cell>
+          <Cell label="Last synced">
+            <Typography variant="body2" noWrap>
+              {formatAbsoluteForUser(item.lastSyncedOn) ?? DASH}
+            </Typography>
+          </Cell>
+        </Box>
+      )}
+    </OverviewCard>
+  );
+}

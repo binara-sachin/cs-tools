@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CaseRouteOverrideProvider } from "@context/case-tabs/CaseRouteOverrideContext";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
@@ -72,11 +72,17 @@ function BackTarget() {
   );
 }
 
-function renderPage(state: unknown = { from: "/dashboard/product-issues" }) {
+function SearchProbe() {
+  const location = useLocation();
+  return <div data-testid="search">{location.search}</div>;
+}
+
+function renderPage(state: unknown = { from: "/dashboard/product-issues" }, search = "") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return { qc, ...render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[{ pathname: "/product-issues/wi-1", state }]}>
+      <MemoryRouter initialEntries={[{ pathname: "/product-issues/wi-1", search, state }]}>
+        <SearchProbe />
         <Routes>
           <Route path="/product-issues/:id" element={<ProductIssueDetailPage />} />
           <Route path="*" element={<BackTarget />} />
@@ -92,6 +98,7 @@ describe("ProductIssueDetailPage", () => {
     postMock.mockReset();
     metaMock.mockReset();
     draftMock.mockReset();
+    postMock.mockResolvedValue({ slas: [], total: 0 });
   });
 
   it("shows a loading skeleton first", () => {
@@ -161,7 +168,7 @@ describe("ProductIssueDetailPage", () => {
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("shows the SLA standing and the status history", async () => {
+  it("shows the SLA standing and the status history on the SLA tab", async () => {
     getMock.mockResolvedValue(
       detail({
         sla: {
@@ -177,12 +184,18 @@ describe("ProductIssueDetailPage", () => {
         ],
       }),
     );
-    renderPage();
+    renderPage(undefined, "?tab=sla");
     expect(await screen.findByText("Breached")).toBeInTheDocument();
+    expect(postMock).toHaveBeenCalledWith(
+      "/slas/search",
+      expect.objectContaining({ filters: { taskIds: ["wi-1"] } }),
+    );
+    expect(await screen.findByText("No SLAs on this product issue.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(screen.getByText(/Open → In progress/)).toBeInTheDocument();
   });
 
-  it("shows the SLA consumption text and the non-standard column hint", async () => {
+  it("shows the SLA consumption text on the SLA tab and the non-standard column hint in the header", async () => {
     getMock.mockResolvedValue(
       detail({
         boardStatus: "OTHER",
@@ -198,7 +211,7 @@ describe("ProductIssueDetailPage", () => {
         },
       }),
     );
-    renderPage();
+    renderPage(undefined, "?tab=sla");
     expect(await screen.findByText("Breached")).toBeInTheDocument();
     expect(screen.getByText("25h of 24h")).toBeInTheDocument();
     expect(screen.getByText("Non-standard board column: Needs triage")).toBeInTheDocument();
@@ -281,5 +294,352 @@ describe("ProductIssueDetailPage", () => {
     await screen.findByText("Login fails");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(await screen.findByTestId("back-target")).toHaveTextContent("/cases");
+  });
+  describe("header", () => {
+    it("shows the id line, chips and title in the case page's order", async () => {
+      getMock.mockResolvedValue(
+        detail({ priority: "P1", category: "Type/Incident", boardStatus: "WAITING_ON_PRODUCT_TEAM" }),
+      );
+      renderPage();
+      const title = await screen.findByRole("heading", { name: "Login fails" });
+      const idLine = screen.getByText("product-is#12").closest("h6") as HTMLElement;
+      expect(idLine).toHaveTextContent("PI0000001/product-is#12");
+      expect(screen.getByText("Product Issue")).toBeInTheDocument();
+      expect(screen.getByText("P1")).toBeInTheDocument();
+      expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
+      // the category chip, and the Overview's Category cell
+      expect(screen.getAllByText("Type/Incident")).toHaveLength(2);
+      // id line above chips above the title
+      expect(idLine.compareDocumentPosition(screen.getByText("Product Issue")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getByText("P1").compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("notes a link that is no longer active", async () => {
+      getMock.mockResolvedValue(detail({ linkState: "DELETED" }));
+      renderPage();
+      expect(await screen.findByText("Deleted on GitHub")).toBeInTheDocument();
+    });
+  });
+
+  describe("overview", () => {
+    const issueInfo = {
+      product: "wso2is-6.1.0",
+      updateLevel: "U12",
+      wso2CaseId: "WSO2-1",
+      caseNumber: "CS0001",
+      publicGitIssue: null,
+      abtTeam: "ABT-Info",
+      openedBy: "gh-alice",
+    };
+
+    function cell(label: string): HTMLElement {
+      return screen.getByText(label).parentElement as HTMLElement;
+    }
+
+    it("fills the cells from issueInfo and the item, splitting product and version", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          issueInfo,
+          category: "Type/Incident",
+          openedByEmail: "alice@example.com",
+          createdOn: "2026-01-01T00:00:00Z",
+          lastSyncedOn: "2026-01-03T00:00:00Z",
+          case: { id: "case-9", number: "CS0009" },
+        }),
+      );
+      renderPage();
+      await screen.findByText("Login fails");
+      expect(cell("Product")).toHaveTextContent("wso2is");
+      expect(cell("Product version")).toHaveTextContent("6.1.0");
+      expect(cell("Update level")).toHaveTextContent("U12");
+      expect(cell("Repo")).toHaveTextContent("wso2/product-is#12");
+      expect(cell("Created by")).toHaveTextContent("alice@example.com");
+      expect(cell("ABT team")).toHaveTextContent("ABT-Info");
+      expect(cell("Category")).toHaveTextContent("Type/Incident");
+      expect(cell("Created on")).not.toHaveTextContent("—");
+      expect(cell("Last synced")).not.toHaveTextContent("—");
+      const link = within(cell("Linked case")).getByRole("link", { name: "CS0009" });
+      expect(link).toHaveAttribute("href", "/cases/case-9");
+    });
+
+    it("falls back to issueInfo for created-by and ABT team", async () => {
+      getMock.mockResolvedValue(detail({ issueInfo }));
+      renderPage();
+      await screen.findByText("Login fails");
+      expect(cell("Created by")).toHaveTextContent("gh-alice");
+      expect(cell("ABT team")).toHaveTextContent("ABT-Info");
+    });
+
+    it("takes a product label without a version as all product", async () => {
+      getMock.mockResolvedValue(detail({ issueInfo: { ...issueInfo, product: "wso2is" } }));
+      renderPage();
+      await screen.findByText("Login fails");
+      expect(cell("Product")).toHaveTextContent("wso2is");
+      expect(cell("Product version")).toHaveTextContent("—");
+    });
+
+    it("shows dashes when issueInfo and the optional fields are absent (older backend)", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      await screen.findByText("Login fails");
+      for (const label of [
+        "Product",
+        "Product version",
+        "Update level",
+        "Created by",
+        "Created on",
+        "Linked case",
+        "ABT team",
+        "Category",
+        "Last synced",
+      ]) {
+        expect(cell(label)).toHaveTextContent("—");
+      }
+    });
+
+    it("collapses and expands", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      await screen.findByText("Login fails");
+      fireEvent.click(screen.getByRole("button", { name: "Hide product issue details" }));
+      expect(screen.queryByText("Update level")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show product issue details" }));
+      expect(screen.getByText("Update level")).toBeInTheDocument();
+    });
+
+    it("opens the linked case through the real router with Back returning here", async () => {
+      getMock.mockResolvedValue(detail({ case: { id: "case-9", number: "CS0009" } }));
+      renderPage({ from: "/dashboard/product-issues" }, "?tab=sla");
+      await screen.findByText("Login fails");
+      fireEvent.click(screen.getByRole("link", { name: "CS0009" }));
+      expect(await screen.findByTestId("back-target")).toHaveTextContent("/cases/case-9");
+      expect(JSON.parse(screen.getByTestId("back-state").textContent ?? "")).toEqual({
+        from: "/product-issues/wi-1?tab=sla",
+        parentState: { from: "/dashboard/product-issues" },
+      });
+    });
+  });
+
+  describe("description", () => {
+    it("is the first entry of Activities, before the comments, as literal text", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          description: "<b>x</b> **bold**\nsecond line",
+          issueInfo: { product: null, updateLevel: null, wso2CaseId: null, caseNumber: null, publicGitIssue: null, abtTeam: null, openedBy: "gh-alice" },
+          createdOn: "2026-01-01T00:00:00Z",
+          conversation: [
+            { id: "c1", author: "bob", body: "a comment", createdOn: "2026-01-02T00:00:00Z", origin: "GITHUB" },
+          ],
+        }),
+      );
+      renderPage();
+      const body = await screen.findByText(/second line/);
+      expect(body.textContent).toBe("<b>x</b> **bold**\nsecond line");
+      expect(body).toHaveStyle({ whiteSpace: "pre-wrap" });
+      expect(document.querySelector("b")).toBeNull();
+      const entry = body.parentElement as HTMLElement;
+      expect(within(entry).getByText("Issue description")).toBeInTheDocument();
+      expect(within(entry).getByText("gh-alice")).toBeInTheDocument();
+      expect(
+        body.compareDocumentPosition(screen.getByText("a comment")) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    it("is labelled with the opener's email when issueInfo has no opener", async () => {
+      getMock.mockResolvedValue(detail({ description: "text", openedByEmail: "alice@example.com" }));
+      renderPage();
+      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      expect(within(entry).getByText("alice@example.com")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["absent", {}],
+      ["null", { description: null }],
+      ["blank", { description: "  \n " }],
+    ])("is hidden when %s", async (_name, over) => {
+      getMock.mockResolvedValue(detail(over));
+      renderPage();
+      await screen.findByText("Login fails");
+      expect(screen.queryByText("Issue description")).toBeNull();
+      expect(screen.getByText("No comments yet.")).toBeInTheDocument();
+    });
+  });
+
+  describe("tabs", () => {
+    it("starts on Activities and switches to SLA and back through ?tab=", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      await screen.findByText("Login fails");
+      expect(screen.getByRole("tab", { name: "Activities" })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByLabelText("Comment")).toBeInTheDocument();
+      expect(screen.queryByLabelText("Status timeline")).toBeNull();
+
+      fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
+      expect(await screen.findByLabelText("Status timeline")).toBeInTheDocument();
+      expect(screen.getByTestId("search")).toHaveTextContent("tab=sla");
+      expect(screen.getByLabelText("Comment")).not.toBeVisible();
+
+      fireEvent.click(screen.getByRole("tab", { name: "Activities" }));
+      await waitFor(() => expect(screen.getByLabelText("Comment")).toBeVisible());
+      expect(screen.getByTestId("search")).toHaveTextContent("tab=activities");
+    });
+
+    it("opens on the tab named in the URL and ignores an unknown one", async () => {
+      getMock.mockResolvedValue(detail());
+      const first = renderPage(undefined, "?tab=sla");
+      expect(await screen.findByLabelText("Status timeline")).toBeInTheDocument();
+      first.unmount();
+      renderPage(undefined, "?tab=nope");
+      expect(await screen.findByLabelText("Comment")).toBeInTheDocument();
+    });
+
+    it("inside a case tab, a tab switch goes through the override and stays in that tab", async () => {
+      getMock.mockResolvedValue(detail());
+      const overrideNavigate = vi.fn();
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={["/cases/case-9"]}>
+            <Routes>
+              <Route
+                path="/cases/:caseId"
+                element={
+                  <CaseRouteOverrideProvider
+                    value={{
+                      caseId: "wi-1",
+                      kind: "product_issue",
+                      pathname: "/product-issues/wi-1",
+                      search: "",
+                      hash: "",
+                      state: { from: "/dashboard/product-issues" },
+                      navigate: overrideNavigate,
+                    }}
+                  >
+                    <ProductIssueDetailPage />
+                  </CaseRouteOverrideProvider>
+                }
+              />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      await screen.findByText("Login fails");
+      fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
+      expect(overrideNavigate).toHaveBeenCalledWith(
+        { pathname: "/product-issues/wi-1", search: "?tab=sla", hash: "" },
+        expect.objectContaining({ state: { from: "/dashboard/product-issues" } }),
+      );
+    });
+  });
+
+  describe("across tabs", () => {
+    it("keeps a half-written comment, and the draft flag, through a tab switch", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      fireEvent.change(await screen.findByLabelText("Comment"), { target: { value: "half written" } });
+      expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
+
+      fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
+      expect(await screen.findByLabelText("Status timeline")).toBeInTheDocument();
+      expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
+
+      fireEvent.click(screen.getByRole("tab", { name: "Activities" }));
+      await waitFor(() => expect(screen.getByLabelText("Comment")).toBeVisible());
+      expect(screen.getByLabelText("Comment")).toHaveValue("half written");
+      expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
+    });
+
+    it("shows a failed state change on the SLA tab too", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockImplementation((url: string) =>
+        url.endsWith("/board-status")
+          ? Promise.reject(new Error("Move refused."))
+          : Promise.resolve({ slas: [], total: 0 }),
+      );
+      renderPage(undefined, "?tab=sla");
+      await screen.findByLabelText("Status timeline");
+      fireEvent.click(screen.getByRole("button", { name: "Change state" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: /^Waiting on Product Team/ }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Move refused.");
+      expect(alert).toBeVisible();
+    });
+  });
+
+  describe("creator", () => {
+    const info = (openedBy: string | null) => ({
+      product: null, updateLevel: null, wso2CaseId: null, caseNumber: null, publicGitIssue: null, abtTeam: null, openedBy,
+    });
+
+    it("uses the same rule for the description author and Created by: email, else opener, blank falls through", async () => {
+      getMock.mockResolvedValue(
+        detail({ description: "text", openedByEmail: "", issueInfo: info("gh-alice") }),
+      );
+      renderPage();
+      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      expect(within(entry).getByText("gh-alice")).toBeInTheDocument();
+      expect(screen.getByText("Created by").parentElement).toHaveTextContent("gh-alice");
+    });
+
+    it("prefers the email over the opener in both places", async () => {
+      getMock.mockResolvedValue(
+        detail({ description: "text", openedByEmail: "alice@example.com", issueInfo: info("gh-alice") }),
+      );
+      renderPage();
+      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      expect(within(entry).getByText("alice@example.com")).toBeInTheDocument();
+      expect(screen.getByText("Created by").parentElement).toHaveTextContent("alice@example.com");
+    });
+
+    it("falls back to the description label and a dash when neither is usable", async () => {
+      getMock.mockResolvedValue(detail({ description: "text", openedByEmail: " ", issueInfo: info("") }));
+      renderPage();
+      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      expect(within(entry).getAllByText("Issue description").length).toBeGreaterThan(0);
+      expect(screen.getByText("Created by").parentElement).toHaveTextContent("—");
+    });
+  });
+
+  describe("status timeline", () => {
+    const history = [
+      { id: "s1", fromStatus: "OPEN", toStatus: "WAITING_ON_CS", waitsOn: "CS", occurredOn: "2026-01-02T00:00:00Z", actor: "alice", source: "WEBHOOK" },
+      { id: "s2", fromStatus: "WAITING_ON_CS", toStatus: "WAITING_ON_PRODUCT_TEAM", waitsOn: "PRODUCT_TEAM", occurredOn: "2026-01-04T00:00:00Z", actor: "bob", source: "PORTAL" },
+      { id: "s3", fromStatus: "WAITING_ON_PRODUCT_TEAM", toStatus: "CLOSED", waitsOn: "NOBODY", occurredOn: "2026-01-06T00:00:00Z", source: "RECONCILE" },
+    ];
+
+    it("renders a marker per event with its details in the tooltip", async () => {
+      getMock.mockResolvedValue(detail({ createdOn: "2026-01-01T00:00:00Z", statusHistory: history }));
+      renderPage(undefined, "?tab=sla");
+      const group = await screen.findByRole("group", { name: "Status changes, oldest to newest" });
+      const markers = within(group).getAllByRole("button");
+      expect(markers).toHaveLength(3);
+      expect(markers[0]).toHaveAccessibleName(/Open → Waiting on CS, .*GitHub webhook, alice/);
+
+      fireEvent.mouseOver(markers[1]);
+      const tip = await screen.findByRole("tooltip");
+      expect(tip).toHaveTextContent("Waiting on CS → Waiting on product team");
+      expect(tip).toHaveTextContent("Product team side");
+      expect(tip).toHaveTextContent("Portal · bob");
+      expect(tip).toHaveTextContent(/2026/);
+    });
+
+    it("lists the three sides in the legend and keeps the plain list under Show details", async () => {
+      getMock.mockResolvedValue(detail({ statusHistory: history }));
+      renderPage(undefined, "?tab=sla");
+      const card = await screen.findByLabelText("Status timeline");
+      for (const label of ["Product team side", "CS side", "Closed"]) {
+        expect(within(card).getByText(label)).toBeInTheDocument();
+      }
+      expect(within(card).queryByRole("list")).toBeNull();
+      fireEvent.click(within(card).getByRole("button", { name: "Show details" }));
+      expect(within(card).getAllByRole("listitem")).toHaveLength(3);
+      expect(within(card).getByText(/Waiting on product team → Closed/)).toBeInTheDocument();
+    });
+
+    it("says so when there are no status changes", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage(undefined, "?tab=sla");
+      expect(await screen.findByText("No status changes recorded.")).toBeInTheDocument();
+    });
   });
 });

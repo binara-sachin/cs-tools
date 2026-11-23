@@ -21,75 +21,30 @@ import {
   DialogActions,
   DialogContent,
   DialogTitle,
+  ListItemText,
+  Menu,
+  MenuItem,
   TextField,
   Typography,
 } from "@wso2/oxygen-ui";
-import { useEffect, useRef, useState, type JSX } from "react";
+import { CheckCircle, ChevronDown, Clock } from "@wso2/oxygen-ui-icons-react";
+import { useState, type JSX, type ReactNode } from "react";
+import { useAddProductIssueComment } from "@features/csm-cases/api/useProductIssueActions";
 import {
-  useAddProductIssueComment,
-  useCloseProductIssue,
-  useMoveProductIssueToProductTeam,
-} from "@features/csm-cases/api/useProductIssueActions";
+  ProductIssueActionStateContext,
+  useComposedKey,
+  useProductIssueActionContext,
+  useProductIssueActionState,
+  type ProductIssueActionContext,
+} from "@features/csm-cases/components/productIssueActionState";
 import type {
   ProductGitHubCommand,
   ProductIssueDetail,
 } from "@features/csm-cases/types/productWorkItems";
-import {
-  AWAITING_GITHUB_GRACE_MS,
-  isAwaitingGithub,
-  newRequestId,
-  requestWasAnswered,
-} from "@features/csm-cases/utils/productWorkItems";
+import { requestWasAnswered } from "@features/csm-cases/utils/productWorkItems";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 
 const MAX_COMMENT_CHARS = 60000;
-
-/** What the dialog shares with the write-back controls: one error slot (the
- * last action's error replaces the previous one) and one retry. */
-export interface ProductIssueActionContext {
-  setActionError: (message: string | null) => void;
-  retry: (commandId: string) => void;
-  retrying: boolean;
-}
-
-function hasPending(item: ProductIssueDetail, kind: ProductGitHubCommand["kind"]): boolean {
-  return (item.commands ?? []).some((c) => c.kind === kind && c.status === "PENDING");
-}
-
-function lastFailed(
-  item: ProductIssueDetail,
-  kind: ProductGitHubCommand["kind"],
-): ProductGitHubCommand | undefined {
-  const newest = (item.commands ?? []).find((c) => c.kind === kind);
-  return newest?.status === "FAILED" ? newest : undefined;
-}
-
-function awaiting(
-  item: ProductIssueDetail,
-  kind: ProductGitHubCommand["kind"],
-  now: number,
-): boolean {
-  return (item.commands ?? []).some((c) => c.kind === kind && isAwaitingGithub(c, now));
-}
-
-/** One idempotency key per composed action. Kept only while the request got no
- * answer (network failure), so a true retry dedupes; dropped after success and
- * after any answer from the server. */
-function useComposedKey(): {
-  keyFor: (input: string) => string;
-  clear: () => void;
-} {
-  const ref = useRef<{ input: string; key: string } | null>(null);
-  return {
-    keyFor: (input) => {
-      if (ref.current?.input !== input) ref.current = { input, key: newRequestId() };
-      return ref.current.key;
-    },
-    clear: () => {
-      ref.current = null;
-    },
-  };
-}
 
 /** Comment box under the conversation. */
 export function ProductIssueCommentBox({
@@ -163,157 +118,95 @@ export function ProductIssueCommentBox({
   );
 }
 
-/** "Back to product team" and "Close issue", with pending and failed states. */
-export function ProductIssueActions({
+/** Shares one write-back state (see `useProductIssueActionState`) between the
+ * header's "Change state" menu and the pending / failed rows elsewhere. */
+export function ProductIssueActionsProvider({
   item,
   ctx,
+  children,
 }: {
   item: ProductIssueDetail;
   ctx: ProductIssueActionContext;
-}): JSX.Element | null {
-  const { canWrite } = usePortalAccess();
-  const [confirmOpen, setConfirmOpen] = useState(false);
-  // Refreshed whenever the commands change and when the waiting window ends.
-  const [now, setNow] = useState(() => Date.now());
-  const move = useMoveProductIssueToProductTeam(item.id);
-  const close = useCloseProductIssue(item.id);
-  const moveKey = useComposedKey();
-  const closeKey = useComposedKey();
-
-  const active = item.linkState === "ACTIVE";
-  const movePending = hasPending(item, "SET_BOARD_STATUS");
-  const closePending = hasPending(item, "SET_STATE");
-  const moveAwaiting = awaiting(item, "SET_BOARD_STATUS", now);
-  const closeAwaiting = awaiting(item, "SET_STATE", now);
-  const moveFailed = lastFailed(item, "SET_BOARD_STATUS");
-  const closeFailed = lastFailed(item, "SET_STATE");
-  const busy = move.isPending || close.isPending || ctx.retrying;
-
-  const canMove =
-    canWrite && active && item.boardStatus === "WAITING_ON_CS" && !movePending && !moveAwaiting;
-  const canClose =
-    canWrite && active && item.github.state === "OPEN" && !closePending && !closeAwaiting;
-
-  // Re-render when the "waiting for GitHub" window ends, so the button returns
-  // if the webhook never came (polling has stopped by then).
-  const commands = item.commands;
-  useEffect(() => {
-    const at = Date.now();
-    const expiries = (commands ?? [])
-      .filter((c) => isAwaitingGithub(c, at))
-      .map((c) => Date.parse(c.deliveredOn as string) + AWAITING_GITHUB_GRACE_MS - at);
-    const delay = expiries.length > 0 ? Math.min(...expiries) + 50 : 0;
-    const t = setTimeout(() => setNow(Date.now()), delay);
-    return () => clearTimeout(t);
-  }, [commands]);
-
-  // Forget a stale confirmation once Close is no longer available.
-  if (confirmOpen && !canClose) setConfirmOpen(false);
-
-  const showAwaiting = moveAwaiting || closeAwaiting;
-  if (
-    !canWrite ||
-    (!canMove && !canClose && !movePending && !closePending && !showAwaiting && !moveFailed && !closeFailed)
-  ) {
-    return null;
-  }
-
-  const doMove = (): void => {
-    ctx.setActionError(null);
-    move.mutate(
-      { idempotencyKey: moveKey.keyFor("move") },
-      {
-        onSuccess: () => moveKey.clear(),
-        onError: (e) => {
-          if (requestWasAnswered(e)) moveKey.clear();
-          ctx.setActionError(e.message);
-        },
-      },
-    );
-  };
-  const doClose = (): void => {
-    ctx.setActionError(null);
-    close.mutate(
-      { idempotencyKey: closeKey.keyFor("close") },
-      {
-        onSuccess: () => {
-          closeKey.clear();
-          setConfirmOpen(false);
-        },
-        onError: (e) => {
-          if (requestWasAnswered(e)) closeKey.clear();
-          ctx.setActionError(e.message);
-          setConfirmOpen(false);
-        },
-      },
-    );
-  };
-
-  const failedRow = (label: string, cmd: ProductGitHubCommand): JSX.Element => (
-    <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-      <Typography variant="body2" color="error">
-        {label} failed{cmd.lastError ? `: ${cmd.lastError}` : ""}
-      </Typography>
-      <Button
-        size="small"
-        variant="outlined"
-        disabled={busy}
-        onClick={() => ctx.retry(cmd.id)}
-        sx={{ textTransform: "none" }}
-      >
-        Retry
-      </Button>
-    </Box>
+  children: ReactNode;
+}): JSX.Element {
+  const state = useProductIssueActionState(item, ctx);
+  return (
+    <ProductIssueActionStateContext.Provider value={state}>
+      {children}
+    </ProductIssueActionStateContext.Provider>
   );
+}
+
+const STATE_ACTION_ICON = {
+  move: <Clock size={16} />,
+  close: <CheckCircle size={16} />,
+};
+
+/** "Change state" dropdown, styled like the case's: "Waiting on Product Team"
+ * and "Close" (which opens a confirmation). A disabled item says why. Renders
+ * nothing for a user who cannot write. */
+export function ProductIssueStateMenu({ item }: { item: ProductIssueDetail }): JSX.Element | null {
+  const state = useProductIssueActionContext();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  if (!state || !state.canWrite) return null;
+  const { confirm } = state;
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-      <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", alignItems: "center" }}>
-        {canMove && (
-          <Button
-            size="small"
-            variant="outlined"
-            disabled={busy}
-            onClick={doMove}
-            sx={{ textTransform: "none" }}
+    <>
+      <Button
+        size="small"
+        variant="contained"
+        color="primary"
+        endIcon={<ChevronDown size={16} />}
+        onClick={(e) => setAnchor(e.currentTarget)}
+      >
+        Change state
+      </Button>
+      <Menu
+        anchorEl={anchor}
+        open={!!anchor}
+        onClose={() => setAnchor(null)}
+        // Disabled items stay reachable with the arrow keys, so their reason
+        // can be read by keyboard and screen-reader users too.
+        slotProps={{ list: { disabledItemsFocusable: true } }}
+      >
+        {state.actions.map((a) => (
+          <MenuItem
+            key={a.key}
+            disabled={!!a.disabledReason}
+            onClick={() => {
+              if (a.disabledReason) return;
+              setAnchor(null);
+              a.run();
+            }}
+            // MUI fades a disabled item to 38%; the reason must stay readable, so
+            // the item keeps full opacity and only the icon and label are muted.
+            sx={{ gap: 1.25, minHeight: 36, "&.Mui-disabled": { opacity: 1 } }}
           >
-            Back to product team
-          </Button>
-        )}
-        {canClose && (
-          <Button
-            size="small"
-            variant="outlined"
-            color="error"
-            disabled={busy}
-            onClick={() => setConfirmOpen(true)}
-            sx={{ textTransform: "none" }}
-          >
-            Close issue
-          </Button>
-        )}
-        {movePending && (
-          <Typography variant="body2" color="text.secondary">
-            Move to WOW pending
-          </Typography>
-        )}
-        {closePending && (
-          <Typography variant="body2" color="text.secondary">
-            Close pending
-          </Typography>
-        )}
-        {showAwaiting && (
-          <Typography variant="body2" color="text.secondary">
-            Waiting for GitHub to confirm
-          </Typography>
-        )}
-      </Box>
-      {moveFailed && failedRow("Move to WOW", moveFailed)}
-      {closeFailed && failedRow("Close", closeFailed)}
+            <Box
+              sx={{
+                color: a.key === "close" ? "warning.main" : "primary.main",
+                display: "flex",
+                opacity: a.disabledReason ? 0.4 : 1,
+              }}
+            >
+              {STATE_ACTION_ICON[a.key]}
+            </Box>
+            <ListItemText
+              primary={a.label}
+              secondary={a.disabledReason ?? undefined}
+              slotProps={{
+                primary: a.disabledReason ? { sx: { color: "text.disabled" } } : undefined,
+                secondary: { variant: "caption", sx: { color: "text.secondary" } },
+              }}
+            />
+          </MenuItem>
+        ))}
+      </Menu>
 
       <Dialog
-        open={confirmOpen && canClose}
-        onClose={() => !close.isPending && setConfirmOpen(false)}
+        open={confirm.open}
+        onClose={confirm.onCancel}
         aria-labelledby="close-product-issue-title"
       >
         <DialogTitle id="close-product-issue-title">Close issue</DialogTitle>
@@ -325,8 +218,8 @@ export function ProductIssueActions({
         <DialogActions>
           <Button
             autoFocus
-            onClick={() => setConfirmOpen(false)}
-            disabled={close.isPending}
+            onClick={confirm.onCancel}
+            disabled={confirm.pending}
             sx={{ textTransform: "none" }}
           >
             Cancel
@@ -334,14 +227,71 @@ export function ProductIssueActions({
           <Button
             variant="contained"
             color="error"
-            onClick={doClose}
-            disabled={close.isPending}
+            onClick={confirm.onConfirm}
+            disabled={confirm.pending}
             sx={{ textTransform: "none" }}
           >
             Close issue
           </Button>
         </DialogActions>
       </Dialog>
+    </>
+  );
+}
+
+function FailedRow({
+  label,
+  cmd,
+}: {
+  label: string;
+  cmd: ProductGitHubCommand;
+}): JSX.Element | null {
+  const state = useProductIssueActionContext();
+  if (!state) return null;
+  return (
+    <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+      <Typography variant="body2" color="error">
+        {label} failed{cmd.lastError ? `: ${cmd.lastError}` : ""}
+      </Typography>
+      <Button
+        size="small"
+        variant="outlined"
+        disabled={state.busy}
+        onClick={() => state.retry(cmd.id)}
+        sx={{ textTransform: "none" }}
+      >
+        Retry
+      </Button>
+    </Box>
+  );
+}
+
+/** Pending, "waiting for GitHub" and failed (with Retry) rows of the state
+ * changes. Renders nothing for a non-writer or when there is nothing to say. */
+export function ProductIssueActionStatus(): JSX.Element | null {
+  const state = useProductIssueActionContext();
+  if (!state || !state.canWrite) return null;
+  const { movePending, closePending, showAwaiting, moveFailed, closeFailed } = state;
+  if (!movePending && !closePending && !showAwaiting && !moveFailed && !closeFailed) return null;
+  return (
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 0.5 }}>
+      {movePending && (
+        <Typography variant="body2" color="text.secondary">
+          Move to WOW pending
+        </Typography>
+      )}
+      {closePending && (
+        <Typography variant="body2" color="text.secondary">
+          Close pending
+        </Typography>
+      )}
+      {showAwaiting && (
+        <Typography variant="body2" color="text.secondary">
+          Waiting for GitHub to confirm
+        </Typography>
+      )}
+      {moveFailed && <FailedRow label="Move to WOW" cmd={moveFailed} />}
+      {closeFailed && <FailedRow label="Close" cmd={closeFailed} />}
     </Box>
   );
 }

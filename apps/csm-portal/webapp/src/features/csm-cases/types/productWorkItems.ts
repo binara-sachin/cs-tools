@@ -153,7 +153,24 @@ export interface ProductIssueStatusEvent {
   rawStatus?: string | null;
 }
 
+/** Facts parsed from the GitHub issue body by entity-service; every field is
+ * null when the body did not carry it. Untrusted text, render as plain text. */
+export interface ProductIssueInfo {
+  /** Combined product and version label, e.g. `wso2is-6.1.0`. */
+  product: string | null;
+  updateLevel: string | null;
+  wso2CaseId: string | null;
+  caseNumber: string | null;
+  publicGitIssue: string | null;
+  abtTeam: string | null;
+  openedBy: string | null;
+}
+
 export interface ProductIssueDetail extends ProductIssueSummary {
+  /** The GitHub issue body. Untrusted plain text (markdown source), never rendered as HTML. */
+  description?: string | null;
+  /** Absent on an older backend. */
+  issueInfo?: ProductIssueInfo | null;
   openedByEmail?: string | null;
   abtTeam?: string | null;
   publicIssueUrl?: string | null;

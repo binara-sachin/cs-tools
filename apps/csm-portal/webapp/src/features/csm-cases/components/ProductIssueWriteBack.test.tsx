@@ -81,6 +81,33 @@ async function loaded() {
   await screen.findByText("Login fails");
 }
 
+const MOVE = /^Waiting on Product Team/;
+const CLOSE = /^Close\b/;
+
+function openMenu() {
+  fireEvent.click(screen.getByRole("button", { name: "Change state" }));
+}
+
+/** The "Change state" menu item, opening the menu first when it is closed. */
+function stateItem(name: RegExp) {
+  if (!screen.queryByRole("menu")) openMenu();
+  return screen.getByRole("menuitem", { name });
+}
+
+function pressItem(name: RegExp) {
+  fireEvent.click(stateItem(name));
+}
+
+function expectEnabled(name: RegExp) {
+  expect(stateItem(name)).not.toHaveAttribute("aria-disabled", "true");
+}
+
+function expectDisabled(name: RegExp, reason: string) {
+  const el = stateItem(name);
+  expect(el).toHaveAttribute("aria-disabled", "true");
+  expect(el).toHaveTextContent(reason);
+}
+
 function keyOf(call: unknown[]): string | undefined {
   return (call[2] as { headers?: Record<string, string> } | undefined)?.headers?.["Idempotency-Key"];
 }
@@ -96,62 +123,92 @@ describe("product issue write-back", () => {
     vi.useRealTimers();
   });
 
-  describe("button visibility", () => {
-    it("shows both buttons for an open WOC issue with an active link", async () => {
+  describe("Change state menu", () => {
+    it("offers both state changes, enabled, for an open WOC issue with an active link", async () => {
       getMock.mockResolvedValue(detail());
       renderDialog();
       await loaded();
-      expect(screen.getByRole("button", { name: "Back to product team" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Close issue" })).toBeInTheDocument();
+      expectEnabled(MOVE);
+      expectEnabled(CLOSE);
     });
 
-    it("hides Back to product team unless the board status is WAITING_ON_CS", async () => {
+    it("disables Waiting on Product Team unless the board status is WAITING_ON_CS", async () => {
       getMock.mockResolvedValue(detail({ boardStatus: "IN_PROGRESS" }));
       renderDialog();
       await loaded();
-      expect(screen.queryByRole("button", { name: "Back to product team" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Close issue" })).toBeInTheDocument();
+      expectDisabled(MOVE, "Only when waiting on CS");
+      expectEnabled(CLOSE);
     });
 
-    it("hides both buttons and the comment box when the link is not active", async () => {
+    it("disables both items and hides the comment box when the link is not active", async () => {
       getMock.mockResolvedValue(detail({ linkState: "INACCESSIBLE" }));
       renderDialog();
       await loaded();
-      expect(screen.queryByRole("button", { name: "Back to product team" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Close issue" })).toBeNull();
+      expectDisabled(MOVE, "The GitHub link is no longer active");
+      expectDisabled(CLOSE, "The GitHub link is no longer active");
       expect(screen.queryByLabelText("Comment")).toBeNull();
     });
 
-    it("hides Close issue when the GitHub issue is already closed", async () => {
+    it("disables Close when the GitHub issue is already closed", async () => {
       getMock.mockResolvedValue(
         detail({ github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "CLOSED" } }),
       );
       renderDialog();
       await loaded();
-      expect(screen.queryByRole("button", { name: "Close issue" })).toBeNull();
+      expectDisabled(CLOSE, "Already closed");
     });
 
-    it("replaces Back to product team with 'Move to WOW pending' while a move is pending", async () => {
+    it("shows 'Move to WOW pending' and disables the move while a move is pending", async () => {
       getMock.mockResolvedValue(detail({ commands: [cmd()] }));
       renderDialog();
       await loaded();
       expect(screen.getByText("Move to WOW pending")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Back to product team" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Close issue" })).toBeInTheDocument();
+      expectDisabled(MOVE, "A move is already pending");
+      expectEnabled(CLOSE);
     });
 
-    it("replaces Close issue with 'Close pending' while a close is pending", async () => {
+    it("shows 'Close pending' and disables Close while a close is pending", async () => {
       getMock.mockResolvedValue(detail({ commands: [cmd({ id: "c2", kind: "SET_STATE" })] }));
       renderDialog();
       await loaded();
       expect(screen.getByText("Close pending")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Close issue" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Back to product team" })).toBeInTheDocument();
+      expectDisabled(CLOSE, "A close is already pending");
+      expectEnabled(MOVE);
+    });
+  });
+
+  describe("keyboard and busy state", () => {
+    it("reaches a disabled item with ArrowDown, and its reason stays readable", async () => {
+      getMock.mockResolvedValue(
+        detail({ github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "CLOSED" } }),
+      );
+      renderDialog();
+      await loaded();
+      openMenu();
+      const move = screen.getByRole("menuitem", { name: MOVE });
+      await waitFor(() => expect(move).toHaveFocus());
+      fireEvent.keyDown(move, { key: "ArrowDown" });
+      const close = screen.getByRole("menuitem", { name: CLOSE });
+      expect(close).toHaveAttribute("aria-disabled", "true");
+      expect(close).toHaveFocus();
+      expect(close).toHaveStyle({ opacity: "1" });
+    });
+
+    it("keeps the Change state button enabled while a request is in flight and disables the items instead", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockReturnValue(new Promise(() => {}));
+      renderDialog();
+      await loaded();
+      pressItem(MOVE);
+      await waitFor(() => expectDisabled(MOVE, "Another change is in progress"));
+      expectDisabled(CLOSE, "Another change is in progress");
+      // (aria-hidden while the menu is open, hence `hidden: true`)
+      expect(screen.getByRole("button", { name: "Change state", hidden: true })).not.toBeDisabled();
     });
   });
 
   describe("permission", () => {
-    it("hides the comment box, both buttons and every Retry without write access", async () => {
+    it("hides the comment box, the Change state menu and every Retry without write access", async () => {
       accessMock.mockReturnValue({ canWrite: false });
       getMock.mockResolvedValue(
         detail({
@@ -168,21 +225,20 @@ describe("product issue write-back", () => {
       await loaded();
       expect(screen.getByText("Failed")).toBeInTheDocument();
       expect(screen.queryByLabelText("Comment")).toBeNull();
-      expect(screen.queryByRole("button", { name: "Back to product team" })).toBeNull();
-      expect(screen.queryByRole("button", { name: "Close issue" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Change state" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
   });
 
   describe("awaiting GitHub after delivery", () => {
-    it("hides the move button and shows a waiting note for 2 minutes after delivery, then restores it", async () => {
+    it("disables the move and shows a waiting note for 2 minutes after delivery, then restores it", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const deliveredOn = new Date(Date.now() - 60_000).toISOString();
       getMock.mockResolvedValue(detail({ commands: [cmd({ status: "DELIVERED", deliveredOn })] }));
       renderDialog();
       await loaded();
       expect(screen.getByText("Waiting for GitHub to confirm")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Back to product team" })).toBeNull();
+      expectDisabled(MOVE, "Waiting for GitHub");
       const n = getMock.mock.calls.length;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5100);
@@ -192,7 +248,7 @@ describe("product issue write-back", () => {
         await vi.advanceTimersByTimeAsync(61_000);
       });
       expect(screen.queryByText("Waiting for GitHub to confirm")).toBeNull();
-      expect(screen.getByRole("button", { name: "Back to product team" })).toBeInTheDocument();
+      expectEnabled(MOVE);
       const settled = getMock.mock.calls.length;
       await act(async () => {
         await vi.advanceTimersByTimeAsync(20_000);
@@ -206,10 +262,10 @@ describe("product issue write-back", () => {
       renderDialog();
       await loaded();
       expect(screen.queryByText("Waiting for GitHub to confirm")).toBeNull();
-      expect(screen.getByRole("button", { name: "Back to product team" })).toBeInTheDocument();
+      expectEnabled(MOVE);
     });
 
-    it("hides Close issue while a delivered close awaits confirmation", async () => {
+    it("disables Close while a delivered close awaits confirmation", async () => {
       const deliveredOn = new Date(Date.now() - 5_000).toISOString();
       getMock.mockResolvedValue(
         detail({ commands: [cmd({ id: "c5", kind: "SET_STATE", status: "DELIVERED", deliveredOn })] }),
@@ -217,7 +273,7 @@ describe("product issue write-back", () => {
       renderDialog();
       await loaded();
       expect(screen.getByText("Waiting for GitHub to confirm")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Close issue" })).toBeNull();
+      expectDisabled(CLOSE, "Waiting for GitHub");
     });
   });
 
@@ -245,7 +301,7 @@ describe("product issue write-back", () => {
         .mockRejectedValueOnce(new Error("Comment refused."));
       renderDialog();
       await loaded();
-      fireEvent.click(screen.getByRole("button", { name: "Back to product team" }));
+      pressItem(MOVE);
       expect(await screen.findByText("Move refused.")).toBeInTheDocument();
       fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "hi" } });
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -266,16 +322,40 @@ describe("product issue write-back", () => {
       renderDialog();
       await loaded();
       const click = async (n: number) => {
-        fireEvent.click(screen.getByRole("button", { name: "Back to product team" }));
+        pressItem(MOVE);
         await waitFor(() => expect(postMock).toHaveBeenCalledTimes(n));
-        await waitFor(() =>
-          expect(screen.getByRole("button", { name: "Back to product team" })).not.toBeDisabled(),
-        );
+        await waitFor(() => expectEnabled(MOVE));
       };
       await click(1);
       await click(2);
       await click(3);
       const [k1, k2, k3] = postMock.mock.calls.map(keyOf);
+      expect(k2).toBe(k1);
+      expect(k3).not.toBe(k2);
+    });
+
+    it("keeps the Close key after a network failure and drops it after a server answer", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock
+        .mockRejectedValueOnce(new Error("Failed to fetch"))
+        .mockRejectedValueOnce(answered("nope"))
+        .mockRejectedValueOnce(answered("nope again"));
+      renderDialog();
+      await loaded();
+      const close = async (n: number) => {
+        pressItem(CLOSE);
+        const confirm = await screen.findByText(/Close wso2\/product-is#12 on GitHub\?/);
+        const dlg = confirm.closest('[role="dialog"]') as HTMLElement;
+        fireEvent.click(within(dlg).getByRole("button", { name: "Close issue" }));
+        await waitFor(() => expect(postMock).toHaveBeenCalledTimes(n));
+        await waitFor(() => expect(screen.queryByText(/on GitHub\?/)).toBeNull());
+        await waitFor(() => expectEnabled(CLOSE));
+      };
+      await close(1);
+      await close(2);
+      await close(3);
+      const [k1, k2, k3] = postMock.mock.calls.map(keyOf);
+      expect(k1).toBeTruthy();
       expect(k2).toBe(k1);
       expect(k3).not.toBe(k2);
     });
@@ -296,7 +376,7 @@ describe("product issue write-back", () => {
       getMock.mockResolvedValue(detail());
       const { qc } = renderDialog();
       await loaded();
-      fireEvent.click(screen.getByRole("button", { name: "Close issue" }));
+      pressItem(CLOSE);
       const dlg = await screen.findByRole("dialog", { name: "Close issue" });
       expect(within(dlg).getByRole("button", { name: "Cancel" })).toHaveFocus();
       await act(async () => {
@@ -514,7 +594,7 @@ describe("product issue write-back", () => {
       const { qc } = renderDialog();
       const invalidate = vi.spyOn(qc, "invalidateQueries");
       await loaded();
-      fireEvent.click(screen.getByRole("button", { name: "Back to product team" }));
+      pressItem(MOVE);
       await waitFor(() =>
         expect(postMock).toHaveBeenCalledWith(
           "/product-work-items/wi-1/board-status",
@@ -534,7 +614,7 @@ describe("product issue write-back", () => {
       postMock.mockResolvedValue({ command: cmd({ id: "c9", kind: "SET_STATE" }) });
       renderDialog();
       await loaded();
-      fireEvent.click(screen.getByRole("button", { name: "Close issue" }));
+      pressItem(CLOSE);
       expect(postMock).not.toHaveBeenCalled();
       const confirm = await screen.findByText(/Close wso2\/product-is#12 on GitHub\?/);
       const dlg = confirm.closest('[role="dialog"]') as HTMLElement;
@@ -552,7 +632,7 @@ describe("product issue write-back", () => {
       getMock.mockResolvedValue(detail());
       renderDialog();
       await loaded();
-      fireEvent.click(screen.getByRole("button", { name: "Close issue" }));
+      pressItem(CLOSE);
       fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
       expect(postMock).not.toHaveBeenCalled();
     });
@@ -562,7 +642,7 @@ describe("product issue write-back", () => {
       postMock.mockRejectedValue(new Error("Issue is not waiting on CS."));
       renderDialog();
       await loaded();
-      fireEvent.click(screen.getByRole("button", { name: "Back to product team" }));
+      pressItem(MOVE);
       expect(await screen.findByText("Issue is not waiting on CS.")).toBeInTheDocument();
     });
   });
