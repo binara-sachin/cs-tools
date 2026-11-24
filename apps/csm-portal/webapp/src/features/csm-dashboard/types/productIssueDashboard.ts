@@ -81,6 +81,8 @@ export interface ProductIssueDashboardItem {
   openedOn: string;
   wocSince?: string | null;
   case?: { id: string; number: string } | null;
+  /** Every case the issue is linked to; absent on an older backend. */
+  linkedCases?: { id: string; number: string }[];
   openedByEmail?: string | null;
   sla: ProductIssueSla;
 }

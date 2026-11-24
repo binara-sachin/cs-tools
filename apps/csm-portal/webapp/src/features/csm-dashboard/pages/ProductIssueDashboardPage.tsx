@@ -61,6 +61,7 @@ import { ProductIssueSlaChip } from "@features/csm-cases/components/ProductIssue
 import type { ProductBoardStatus } from "@features/csm-cases/types/productWorkItems";
 import { productIssueStatusColor, productIssueStatusLabel } from "@features/csm-cases/utils/productWorkItems";
 import { formatBackendTimestampForDisplay } from "@utils/dateTime";
+import MoreLinkedCasesHint from "@features/csm-cases/components/MoreLinkedCasesHint";
 
 /** The literal the dashboard route reads as "issues with no product". */
 const UNMAPPED = "Unmapped";
@@ -196,14 +197,17 @@ function IssueList({ items, emptyMessage, showWocSince, onOpenIssue }: IssueList
                 {showWocSince && <TableCell>{formatDay(item.wocSince)}</TableCell>}
                 <TableCell>
                   {item.case ? (
-                    <Link
-                      component={RouterLink}
-                      to={`/cases/${item.case.id}`}
-                      state={{ from: location.pathname }}
-                      variant="body2"
-                    >
-                      {item.case.number}
-                    </Link>
+                    <>
+                      <Link
+                        component={RouterLink}
+                        to={`/cases/${item.case.id}`}
+                        state={{ from: location.pathname }}
+                        variant="body2"
+                      >
+                        {item.case.number}
+                      </Link>
+                      <MoreLinkedCasesHint linkedCases={item.linkedCases} />
+                    </>
                   ) : (
                     <Typography variant="body2" color="text.secondary">
                       Unmatched

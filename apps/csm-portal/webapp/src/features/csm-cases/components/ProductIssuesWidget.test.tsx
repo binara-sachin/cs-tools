@@ -23,11 +23,13 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import "@testing-library/jest-dom/vitest";
 
 const getMock = vi.fn();
+const postMock = vi.fn();
+const deleteMock = vi.fn();
 
 // The real client reads runtime config at module load (same approach as
 // LinkedIncidentsListWidget.test.tsx).
 vi.mock("@api/backend/client", () => ({
-  useBackendApi: () => ({ get: getMock }),
+  useBackendApi: () => ({ get: getMock, post: postMock, delete: deleteMock }),
 }));
 
 import { ProductIssuesWidget } from "@features/csm-cases/components/ProductIssuesWidget";
@@ -121,12 +123,12 @@ describe("ProductIssuesWidget", () => {
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
   });
 
-  it("renders exactly the Issue, Status and Last activity columns", async () => {
+  it("renders the Issue, Status and Last activity columns and a hidden Actions column", async () => {
     getMock.mockResolvedValue({ items: [row()] });
     renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
     await screen.findByText("product-is#12");
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers).toEqual(["Issue", "Status", "Last activity"]);
+    expect(headers).toEqual(["Issue", "Status", "Last activity", "Actions"]);
   });
 
   it("renders rows with status labels, repo#number, link state and no GitHub link", async () => {
@@ -178,7 +180,7 @@ describe("ProductIssuesWidget", () => {
     getMock.mockResolvedValue({ items: [row()] });
     renderWithProviders(<ProductIssuesWidget caseId="case-1" />, "/cases/case-1?tab=x");
 
-    const rowEl = await screen.findByLabelText("Open product issue product-is#12");
+    const rowEl = (await screen.findByText("product-is#12")).closest("tr") as HTMLElement;
     fireEvent.click(rowEl);
     expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1|/cases/case-1?tab=x");
   });
@@ -202,7 +204,7 @@ describe("ProductIssuesWidget", () => {
       </CaseRouteOverrideProvider>,
       "/somewhere-else",
     );
-    fireEvent.click(await screen.findByLabelText("Open product issue product-is#12"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open product issue product-is#12" }));
     expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
     expect(JSON.parse(screen.getByTestId("issue-state").textContent ?? "")).toEqual({
       from: "/cases/case-1?tab=y",
@@ -211,11 +213,20 @@ describe("ProductIssuesWidget", () => {
     expect(overrideNavigate).not.toHaveBeenCalled();
   });
 
-  it.each(["Enter", " "])("opens the issue with the %j key", async (key) => {
+  it("offers a focusable native control that opens the issue; the row itself is not a button", async () => {
     getMock.mockResolvedValue({ items: [row()] });
     renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    fireEvent.keyDown(await screen.findByLabelText("Open product issue product-is#12"), { key });
+    const control = await screen.findByRole("button", { name: "Open product issue product-is#12" });
+    expect(control.tagName).toBe("BUTTON");
+    expect(control).not.toHaveAttribute("tabindex", "-1");
+    control.focus();
+    expect(control).toHaveFocus();
+    // A native button turns Enter / Space into a click.
+    fireEvent.click(control);
     expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
+    const tr = control.closest("tr") as HTMLElement;
+    expect(tr).not.toHaveAttribute("role");
+    expect(tr).not.toHaveAttribute("tabindex");
   });
 
   describe("non-standard column hint", () => {
@@ -226,5 +237,83 @@ describe("ProductIssuesWidget", () => {
       renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
       expect(await screen.findByText("Non-standard board column: Needs triage")).toBeInTheDocument();
     });
+  });
+});
+
+describe("ProductIssuesWidget — linking and unlinking", () => {
+  beforeEach(() => {
+    getMock.mockReset();
+    postMock.mockReset();
+    deleteMock.mockReset();
+  });
+
+  const originating = {
+    id: "case-1",
+    number: "CS0000001",
+    linkSource: "CREATION",
+    originating: true,
+  };
+  const manual = { id: "case-1", number: "CS0000001", linkSource: "MANUAL", originating: false };
+
+  it("shows the link button only with canWrite", async () => {
+    getMock.mockResolvedValue({ items: [row()] });
+    const { unmount } = renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    await screen.findByText("product-is#12");
+    expect(screen.queryByRole("button", { name: "Link existing issue" })).not.toBeInTheDocument();
+    unmount();
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    expect(await screen.findByRole("button", { name: "Link existing issue" })).toBeInTheDocument();
+  });
+
+  it("offers the link button in the empty state too", async () => {
+    getMock.mockResolvedValue({ items: [] });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    await screen.findByText("No product issues linked to this case.");
+    expect(screen.getAllByRole("button", { name: "Link existing issue" })).toHaveLength(2);
+  });
+
+  it("marks the originating row 'Raised here' with no unlink button, even without canWrite", async () => {
+    getMock.mockResolvedValue({ items: [row({ linkedCases: [originating] })] });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    expect(await screen.findByText("Raised here")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Unlink from this case" })).not.toBeInTheDocument();
+  });
+
+  it("treats a CREATION link as originating on an older backend", async () => {
+    getMock.mockResolvedValue({
+      items: [row({ case: { id: "case-1", number: "CS0000001" }, linkSource: "CREATION" })],
+    });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    expect(await screen.findByText("Raised here")).toBeInTheDocument();
+  });
+
+  it("shows no unlink button without canWrite", async () => {
+    getMock.mockResolvedValue({ items: [row({ linkedCases: [manual] })] });
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    await screen.findByText("product-is#12");
+    expect(screen.queryByRole("button", { name: "Unlink from this case" })).not.toBeInTheDocument();
+  });
+
+  it("unlink does not open the row, and confirming sends DELETE", async () => {
+    getMock.mockResolvedValue({ items: [row({ linkedCases: [manual] })] });
+    deleteMock.mockResolvedValue(undefined);
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink from this case" }));
+    expect(screen.queryByTestId("issue-page")).not.toBeInTheDocument();
+    expect(await screen.findByText("Unlink product issue?")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Unlink" }));
+    await waitFor(() =>
+      expect(deleteMock).toHaveBeenCalledWith("/cases/case-1/product-work-items/wi-1/link"),
+    );
+    expect(screen.queryByTestId("issue-page")).not.toBeInTheDocument();
+  });
+
+  it("shows the server message when the unlink fails", async () => {
+    getMock.mockResolvedValue({ items: [row({ linkedCases: [manual] })] });
+    deleteMock.mockRejectedValue(new Error("The originating case cannot be unlinked."));
+    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink from this case" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Unlink" }));
+    expect(await screen.findByText("The originating case cannot be unlinked.")).toBeInTheDocument();
   });
 });

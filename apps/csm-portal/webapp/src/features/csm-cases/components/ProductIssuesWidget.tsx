@@ -28,13 +28,26 @@ import {
   Tooltip,
   Typography,
   Button,
+  Alert,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Link,
 } from "@wso2/oxygen-ui";
-import { GitBranch, RefreshCw } from "@wso2/oxygen-ui-icons-react";
-import type { JSX } from "react";
+import { GitBranch, Link as LinkIcon, RefreshCw, Unlink } from "@wso2/oxygen-ui-icons-react";
+import { useRef, useState, type JSX } from "react";
 import { useLocation } from "react-router";
 import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
+import LinkProductIssueDialog from "@features/csm-cases/components/LinkProductIssueDialog";
+import {
+  productIssueLinkErrorMessage,
+  useUnlinkProductIssue,
+} from "@features/csm-cases/api/useProductIssueLinks";
+import type { ProductIssueSummary } from "@features/csm-cases/types/productWorkItems";
 import { NonStandardColumnHint } from "@features/csm-cases/components/ProductIssueSlaStanding";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
 import { useNavTransition } from "@hooks/useNavTransition";
@@ -44,11 +57,100 @@ import {
   productLinkStateLabel,
 } from "@features/csm-cases/utils/productWorkItems";
 
+const visuallyHidden = {
+  position: "absolute",
+  width: 1,
+  height: 1,
+  overflow: "hidden",
+  clip: "rect(0 0 0 0)",
+  whiteSpace: "nowrap",
+} as const;
+
 const PRODUCT_ISSUES_COLUMNS = ["Issue", "Status", "Last activity"];
+const COLUMN_COUNT = PRODUCT_ISSUES_COLUMNS.length + 1;
+
+/** Confirm dialog; its own component so the mutation exists only while it is open. */
+function UnlinkProductIssueDialog({
+  caseId,
+  item,
+  onClose,
+}: {
+  caseId: string;
+  item: ProductIssueSummary;
+  onClose: () => void;
+}): JSX.Element {
+  const unlink = useUnlinkProductIssue(caseId);
+  const inFlight = useRef(false);
+  const submit = (): void => {
+    if (unlink.isPending || inFlight.current) return;
+    inFlight.current = true;
+    unlink.mutate(
+      { workItemId: item.id },
+      {
+        onSuccess: onClose,
+        onSettled: () => {
+          inFlight.current = false;
+        },
+      },
+    );
+  };
+  return (
+    <Dialog open onClose={unlink.isPending ? undefined : onClose} maxWidth="xs" fullWidth>
+      <DialogTitle>Unlink product issue?</DialogTitle>
+      <DialogContent>
+        <Typography variant="body2">
+          {`Unlink ${item.github.repository}#${item.github.issueNumber} from this case? A work note is added to the case. Nothing is posted on GitHub.`}
+        </Typography>
+        {unlink.isError && (
+          <Alert severity="error" sx={{ mt: 1.5 }}>
+            {productIssueLinkErrorMessage(unlink.error, "Could not unlink the product issue. Try again.")}
+          </Alert>
+        )}
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose} disabled={unlink.isPending}>
+          Cancel
+        </Button>
+        <Button
+          color="error"
+          variant="contained"
+          loading={unlink.isPending}
+          onClick={submit}
+        >
+          Unlink
+        </Button>
+      </DialogActions>
+    </Dialog>
+  );
+}
+
+function LinkExistingButton({ onClick }: { onClick: () => void }): JSX.Element {
+  return (
+    <Button
+      size="small"
+      variant="outlined"
+      startIcon={<LinkIcon size={14} />}
+      onClick={onClick}
+      sx={{ textTransform: "none" }}
+    >
+      Link existing issue
+    </Button>
+  );
+}
 
 interface ProductIssuesWidgetProps {
   /** UUID of the case whose linked product issues are listed. */
   caseId: string;
+  /** Show the link / unlink controls (caller: write permission and case not closed). */
+  canWrite?: boolean;
+  caseNumber?: string;
+  productName?: string;
+}
+
+/** Whether this case is the issue's originating case (older backends send no `linkedCases`). */
+function isOriginatingHere(item: ProductIssueSummary, caseId: string): boolean {
+  if (item.linkedCases) return item.linkedCases.some((c) => c.id === caseId && c.originating);
+  return item.case?.id === caseId && item.linkSource === "CREATION";
 }
 
 /**
@@ -60,7 +162,12 @@ interface ProductIssuesWidgetProps {
  * error — so the case page is unchanged. A 403 (not an internal caller) is
  * treated the same way; any other failure shows an error state.
  */
-export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.Element | null {
+export function ProductIssuesWidget({
+  caseId,
+  canWrite = false,
+  caseNumber,
+  productName,
+}: ProductIssuesWidgetProps): JSX.Element | null {
   const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useCaseProductWorkItems(caseId);
   // Always the REAL router: inside a case tab the override's navigate only
@@ -75,6 +182,9 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
   const parentState = (routeOverride ? routeOverride.state : routedLocation.state) ?? null;
   const openIssue = (id: string): void =>
     navigate(`/product-issues/${encodeURIComponent(id)}`, { state: { from, parentState } });
+
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [unlinkTarget, setUnlinkTarget] = useState<ProductIssueSummary | null>(null);
 
   if (data === null) return null;
   if (isError && (error as { status?: number } | null)?.status === 403) return null;
@@ -98,12 +208,15 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
             Product issues{items.length > 0 ? ` (${items.length})` : ""}
           </Typography>
         </Box>
-        <RefreshButton
-          onRefresh={() => void refetch()}
-          isFetching={isFetching}
-          updatedAt={dataUpdatedAt}
-          label="Refresh product issues"
-        />
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          {canWrite && <LinkExistingButton onClick={() => setLinkOpen(true)} />}
+          <RefreshButton
+            onRefresh={() => void refetch()}
+            isFetching={isFetching}
+            updatedAt={dataUpdatedAt}
+            label="Refresh product issues"
+          />
+        </Box>
       </Box>
 
       {isLoading ? (
@@ -136,50 +249,53 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
                     {column}
                   </TableCell>
                 ))}
+                <TableCell sx={{ width: 1 }}>
+                  <Box component="span" sx={visuallyHidden}>
+                    Actions
+                  </Box>
+                </TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
               {items.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={PRODUCT_ISSUES_COLUMNS.length} align="center">
+                  <TableCell colSpan={COLUMN_COUNT} align="center">
                     <Typography variant="body2" color="text.secondary">
                       No product issues linked to this case.
                     </Typography>
+                    {canWrite && (
+                      <Box sx={{ mt: 1 }}>
+                        <LinkExistingButton onClick={() => setLinkOpen(true)} />
+                      </Box>
+                    )}
                   </TableCell>
                 </TableRow>
               ) : (
                 items.map((item) => {
                   const linkNote = productLinkStateLabel(item.linkState);
                   const { owner, repository, issueNumber } = item.github;
+                  const originatingHere = isOriginatingHere(item, caseId);
                   return (
                     <TableRow
                       key={item.id}
                       hover
                       onClick={() => openIssue(item.id)}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          openIssue(item.id);
-                        }
-                      }}
-                      tabIndex={0}
-                      role="button"
-                      aria-label={`Open product issue ${repository}#${issueNumber}`}
-                      sx={{
-                        cursor: "pointer",
-                        "&:focus-visible": {
-                          outline: "2px solid",
-                          outlineColor: "primary.main",
-                          outlineOffset: -2,
-                        },
-                      }}
+                      sx={{ cursor: "pointer" }}
                     >
                       <TableCell sx={{ whiteSpace: "nowrap" }}>
                         <Tooltip title={`${owner}/${repository}#${issueNumber} · ${item.number} · ${item.title}`}>
-                          <Typography variant="body2" component="span">
+                          <Link
+                            component="button"
+                            type="button"
+                            variant="body2"
+                            aria-label={`Open product issue ${repository}#${issueNumber}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openIssue(item.id);
+                            }}
+                          >
                             {repository}#{issueNumber}
-                          </Typography>
+                          </Link>
                         </Tooltip>
                       </TableCell>
                       <TableCell sx={{ whiteSpace: "nowrap" }}>
@@ -201,6 +317,27 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
                       <TableCell sx={{ whiteSpace: "nowrap" }}>
                         {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
                       </TableCell>
+                      <TableCell sx={{ whiteSpace: "nowrap" }} align="right">
+                        {originatingHere ? (
+                          <Chip size="small" variant="outlined" label="Raised here" />
+                        ) : (
+                          canWrite && (
+                            <Tooltip title="Unlink from this case">
+                              <IconButton
+                                size="small"
+                                aria-label="Unlink from this case"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setUnlinkTarget(item);
+                                }}
+                                onKeyDown={(e) => e.stopPropagation()}
+                              >
+                                <Unlink size={14} />
+                              </IconButton>
+                            </Tooltip>
+                          )
+                        )}
+                      </TableCell>
                     </TableRow>
                   );
                 })
@@ -208,6 +345,22 @@ export function ProductIssuesWidget({ caseId }: ProductIssuesWidgetProps): JSX.E
             </TableBody>
           </Table>
         </TableContainer>
+      )}
+      {linkOpen && (
+        <LinkProductIssueDialog
+          caseId={caseId}
+          caseNumber={caseNumber}
+          productName={productName}
+          onClose={() => setLinkOpen(false)}
+        />
+      )}
+
+      {unlinkTarget && (
+        <UnlinkProductIssueDialog
+          caseId={caseId}
+          item={unlinkTarget}
+          onClose={() => setUnlinkTarget(null)}
+        />
       )}
     </Card>
   );

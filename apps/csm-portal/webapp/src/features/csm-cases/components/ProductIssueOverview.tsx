@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Box, Link, Typography } from "@wso2/oxygen-ui";
+import { Box, Chip, Link, Typography } from "@wso2/oxygen-ui";
 import { useState, type JSX } from "react";
 import OverviewCard, {
   OverviewCell as Cell,
@@ -54,6 +54,13 @@ export default function ProductIssueOverview({
   const repo = `${item.github.owner}/${item.github.repository}#${item.github.issueNumber}`;
   const url = item.github.htmlUrl;
   const createdBy = creatorOf(item);
+  // Every active link, originating first; an older backend sends only `case`.
+  const linkedCases: { id: string; number: string; originating: boolean }[] =
+    item.linkedCases && item.linkedCases.length > 0
+      ? [...item.linkedCases].sort((a, b) => Number(b.originating) - Number(a.originating))
+      : item.case
+        ? [{ ...item.case, originating: item.linkSource === "CREATION" }]
+        : [];
   const abtTeam = hasText(item.abtTeam) ? item.abtTeam : info?.abtTeam;
   const collapsedSummary = [
     `${item.github.repository}#${item.github.issueNumber}`,
@@ -131,11 +138,18 @@ export default function ProductIssueOverview({
               {formatAbsoluteForUser(item.createdOn) ?? DASH}
             </Typography>
           </Cell>
-          <Cell label="Linked case">
-            {item.case ? (
-              <LinkText to={`/cases/${item.case.id}`} state={caseLinkState}>
-                {item.case.number}
-              </LinkText>
+          <Cell label={`Linked cases (${linkedCases.length})`}>
+            {linkedCases.length > 0 ? (
+              <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", columnGap: 1.5, rowGap: 0.5 }}>
+                {linkedCases.map((c) => (
+                  <Box key={c.id} sx={{ display: "inline-flex", alignItems: "center", gap: 0.5 }}>
+                    <LinkText to={`/cases/${c.id}`} state={caseLinkState}>
+                      {c.number}
+                    </LinkText>
+                    {c.originating && <Chip size="small" variant="outlined" label="Raised from" />}
+                  </Box>
+                ))}
+              </Box>
             ) : (
               <Typography variant="body2" noWrap>
                 {DASH}

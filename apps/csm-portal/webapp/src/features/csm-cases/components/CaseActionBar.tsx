@@ -267,7 +267,7 @@ interface SecondaryItem {
  *   - Open in ServiceNow → this platform replaces ServiceNow; no back-link
  *   - Escalate to lead → withdrawn, no backend flow planned yet
  */
-function buildSecondaryItems(caseDetail: CsmCaseDetail): SecondaryItem[] {
+function buildSecondaryItems(caseDetail: CsmCaseDetail, showLinkGitIssue: boolean): SecondaryItem[] {
   const items: SecondaryItem[] = [];
 
   // Pause / resume the work sub-state. Offered only for an in-progress case
@@ -381,6 +381,17 @@ function buildSecondaryItems(caseDetail: CsmCaseDetail): SecondaryItem[] {
           ? "Git issues can only be raised while the case is Open, Work in progress, Waiting on WSO2, or Reopened."
           : undefined,
     },
+    ...(showLinkGitIssue
+      ? [
+          {
+            key: "link_git_issue",
+            label: "Link existing Git issue…",
+            icon: <LinkIcon size={16} />,
+            disabled: caseClosed,
+            tooltip: caseClosed ? "This case is closed — it's read-only." : undefined,
+          } satisfies SecondaryItem,
+        ]
+      : []),
     {
       key: "request_update",
       label: "Request update…",
@@ -498,6 +509,8 @@ interface CaseActionBarProps {
    * case that actually has one, just not loaded yet.
    */
   commentsLoading?: boolean;
+  /** Offer "Link existing Git issue…" (the product issues feature is on for this case). */
+  showLinkGitIssue?: boolean;
 }
 
 /**
@@ -543,6 +556,7 @@ export default function CaseActionBar({
   onAcknowledge,
   isAcknowledging = false,
   commentsLoading = false,
+  showLinkGitIssue = false,
 }: CaseActionBarProps): JSX.Element {
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [stateMenuAnchor, setStateMenuAnchor] = useState<HTMLElement | null>(null);
@@ -556,7 +570,7 @@ export default function CaseActionBar({
     .sort((a, b) => orderRank(a) - orderRank(b))
     .map((target) => buttonFor(target, caseDetail));
   const primary = lifecycle;
-  const secondary = buildSecondaryItems(caseDetail);
+  const secondary = buildSecondaryItems(caseDetail, showLinkGitIssue);
 
   const runPrimary = (p: PrimaryButton): void => {
     if (blockedReason(p)) return;

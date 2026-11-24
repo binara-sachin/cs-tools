@@ -402,7 +402,7 @@ describe("ProductIssueDetailPage", () => {
       expect(cell("Category")).toHaveTextContent("Type/Incident");
       expect(cell("Created on")).not.toHaveTextContent("—");
       expect(cell("Last synced")).not.toHaveTextContent("—");
-      const link = within(cell("Linked case")).getByRole("link", { name: "CS0009" });
+      const link = within(cell("Linked cases (1)")).getByRole("link", { name: "CS0009" });
       expect(link).toHaveAttribute("href", "/cases/case-9");
     });
 
@@ -432,7 +432,7 @@ describe("ProductIssueDetailPage", () => {
         "Update level",
         "Created by",
         "Created on",
-        "Linked case",
+        "Linked cases (0)",
         "ABT team",
         "Category",
         "Last synced",

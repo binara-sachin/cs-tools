@@ -89,6 +89,7 @@ import { vulnerabilityPriorityColor } from "@features/csm-security-center/utils/
 import ProductVulnerabilityPreviewDrawer from "@features/csm-security-center/components/ProductVulnerabilityPreviewDrawer";
 import type { BeProductVulnerabilityView } from "@api/backend/types";
 import type { BeCallRequestView } from "@api/backend/types";
+import MoreLinkedCasesHint from "@features/csm-cases/components/MoreLinkedCasesHint";
 
 /** Raw item shape a dashboard widget's `/search` response resolves to —
  * matches `WidgetItem` in `widgetResourceConfig.ts` (kept loose there since
@@ -907,6 +908,7 @@ function ProductIssueWidgetList({ items, isLoading }: WidgetListRendererProps): 
             <ProductIssueSlaChip key="sla" sla={issue.sla} />,
             <Typography key="case" variant="body2" noWrap>
               {issue.case?.number ?? "Unmatched"}
+              <MoreLinkedCasesHint linkedCases={issue.linkedCases} />
             </Typography>,
             <Typography key="activity" variant="caption" color="text.secondary" noWrap>
               {formatDate(issue.lastActivityOn)}

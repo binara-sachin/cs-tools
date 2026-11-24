@@ -62,6 +62,15 @@ export interface ProductIssueSla {
   endOn?: string | null;
 }
 
+/** One active case link of a product issue; the originating case comes first. */
+export interface ProductIssueLinkedCase {
+  id: string;
+  number: string;
+  linkSource: "CREATION" | "MANUAL" | "BACKFILL";
+  linkedOn?: string | null;
+  originating: boolean;
+}
+
 export interface ProductIssueSummary {
   id: string;
   number: string;
@@ -74,6 +83,10 @@ export interface ProductIssueSummary {
   case?: { id: string; number: string } | null;
   linkSource?: "CREATION" | "MANUAL" | "BACKFILL" | null;
   linkedOn?: string | null;
+  /** Every active case link, originating first. Absent on an older backend. */
+  linkedCases?: ProductIssueLinkedCase[];
+  /** True when the issue is resolved or closed (cannot be linked any more). */
+  resolvedOrClosed?: boolean;
   lastActivityOn?: string | null;
   linkState: ProductLinkState;
   sla?: ProductIssueSla | null;
@@ -91,6 +104,10 @@ export type ProductIssueSearchSort = "created" | "pausedSince" | "slaPercentage"
 /** Body of `POST /product-work-items/search`. */
 export interface ProductIssueSearchRequest {
   filters: {
+    query?: string;
+    owner?: string;
+    repository?: string;
+    caseId?: string;
     boardStatuses?: ProductBoardStatus[];
     mine?: boolean;
     sort?: ProductIssueSearchSort;

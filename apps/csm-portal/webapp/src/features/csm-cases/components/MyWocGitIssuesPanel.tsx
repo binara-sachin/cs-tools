@@ -40,6 +40,7 @@ import {
   NonStandardColumnHint,
   ProductIssueSlaChip,
 } from "@features/csm-cases/components/ProductIssueSlaStanding";
+import MoreLinkedCasesHint from "@features/csm-cases/components/MoreLinkedCasesHint";
 
 const COLUMNS = ["Issue", "Title", "Case", "Waiting since", "SLA", "Last activity"];
 
@@ -137,6 +138,7 @@ export function MyWocGitIssuesPanel(): JSX.Element | null {
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
                       {item.case ? (
+                        <>
                         <Link
                           component={RouterLink}
                           to={`/cases/${encodeURIComponent(item.case.id)}`}
@@ -145,6 +147,8 @@ export function MyWocGitIssuesPanel(): JSX.Element | null {
                         >
                           {item.case.number}
                         </Link>
+                        <MoreLinkedCasesHint linkedCases={item.linkedCases} />
+                        </>
                       ) : (
                         "—"
                       )}

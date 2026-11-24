@@ -1,0 +1,68 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import { render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { describe, expect, it } from "vitest";
+import "@testing-library/jest-dom/vitest";
+import ProductIssueOverview from "@features/csm-cases/components/ProductIssueOverview";
+import type { ProductIssueDetail } from "@features/csm-cases/types/productWorkItems";
+
+const base: ProductIssueDetail = {
+  id: "wi-1",
+  number: "PI0000001",
+  title: "Login fails",
+  github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "OPEN" },
+  linkState: "ACTIVE",
+};
+
+function renderOverview(item: ProductIssueDetail) {
+  return render(
+    <MemoryRouter>
+      <ProductIssueOverview item={item} caseLinkState={null} />
+    </MemoryRouter>,
+  );
+}
+
+describe("ProductIssueOverview linked cases", () => {
+  it("lists every linked case and marks the originating one", () => {
+    renderOverview({
+      ...base,
+      linkedCases: [
+        { id: "c1", number: "CS0000001", linkSource: "CREATION", originating: true },
+        { id: "c2", number: "CS0000002", linkSource: "MANUAL", originating: false },
+        { id: "c3", number: "CS0000003", linkSource: "MANUAL", originating: false },
+      ],
+    });
+    expect(screen.getByText("Linked cases (3)")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "CS0000001" })).toHaveAttribute("href", "/cases/c1");
+    expect(screen.getByRole("link", { name: "CS0000003" })).toHaveAttribute("href", "/cases/c3");
+    expect(screen.getAllByText("Raised from")).toHaveLength(1);
+    const first = screen.getByRole("link", { name: "CS0000001" }).parentElement as HTMLElement;
+    expect(first).toHaveTextContent("Raised from");
+  });
+
+  it("falls back to the single case on an older backend", () => {
+    renderOverview({ ...base, case: { id: "c1", number: "CS0000001" }, linkSource: "CREATION" });
+    expect(screen.getByText("Linked cases (1)")).toBeInTheDocument();
+    expect(screen.getByText("Raised from")).toBeInTheDocument();
+  });
+
+  it("shows a dash when there are none", () => {
+    renderOverview(base);
+    expect(screen.getByText("Linked cases (0)")).toBeInTheDocument();
+  });
+});

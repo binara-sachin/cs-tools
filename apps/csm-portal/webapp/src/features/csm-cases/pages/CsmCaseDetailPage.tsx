@@ -99,6 +99,7 @@ import CsmCaseCommentInput, {
 import { canDeleteAttachment } from "@features/csm-cases/utils/canDeleteAttachment";
 import { commentUploadProgress } from "@features/csm-cases/utils/commentUploadProgress";
 import { sendCommentWithAttachments } from "@features/csm-cases/utils/sendCommentWithAttachments";
+import LinkProductIssueDialog from "@features/csm-cases/components/LinkProductIssueDialog";
 import CaseActionBar, {
   canAcknowledge,
 } from "@features/csm-cases/components/CaseActionBar";
@@ -841,6 +842,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
   // Inline error shown inside the Git-issue dialog (e.g. the SN routing 422 /
   // state 409). Cleared when the dialog opens or a submit is retried.
   const [githubIssueError, setGithubIssueError] = useState<string | null>(null);
+  const [linkGitIssueOpen, setLinkGitIssueOpen] = useState(false);
   // Set on a successful submit so the dialog can show its own "created" view
   // with a clickable link instead of closing itself immediately.
   const [githubIssueResult, setGithubIssueResult] =
@@ -854,6 +856,8 @@ export default function CsmCaseDetailPage(): JSX.Element {
   const productWorkItems = useCaseProductWorkItems(data?.id);
   const serverManagesIssueTags =
     productWorkItems.isSuccess && productWorkItems.data != null;
+  // "Link existing Git issue…" is offered only while the feature is on for this case.
+  const productIssuesFeatureOn = serverManagesIssueTags && canWrite;
   // One Idempotency-Key per open of the dialog, reused by every submit.
   const githubIssueKey = useOpenIdempotencyKey(githubIssueOpen);
   const postTimeCard = usePostTimeCard();
@@ -1626,6 +1630,13 @@ export default function CsmCaseDetailPage(): JSX.Element {
       if (action.secondary === "raise_git_issue") {
         setGithubIssueError(null);
         setGithubIssueOpen(true);
+        return;
+      }
+
+      // Link an existing product issue to this case. Offered only while the
+      // product issues feature is on (CaseActionBar's `showLinkGitIssue`).
+      if (action.secondary === "link_git_issue") {
+        setLinkGitIssueOpen(true);
         return;
       }
 
@@ -2676,6 +2687,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
               onAcknowledge={onAcknowledge}
               isAcknowledging={isAcknowledging}
               commentsLoading={isCommentsLoading}
+              showLinkGitIssue={productIssuesFeatureOn}
             />
           </Box>
         )}
@@ -3179,7 +3191,13 @@ export default function CsmCaseDetailPage(): JSX.Element {
             }}
           >
             {/* Renders nothing unless the backend has git internals enabled. */}
-            <ProductIssuesWidget key={c.id} caseId={c.id} />
+            <ProductIssuesWidget
+              key={c.id}
+              caseId={c.id}
+              canWrite={canWrite && !isClosed}
+              caseNumber={c.caseNumber}
+              productName={c.productCatalogueName || c.product}
+            />
             {/* Same visibility as the product issues widget (shares its query). */}
             <PatchesWidget key={`patches-${c.id}`} caseId={c.id} />
             <ChildCasesWidget caseId={c.id} />
@@ -3619,6 +3637,15 @@ export default function CsmCaseDetailPage(): JSX.Element {
               },
             });
           }}
+        />
+      )}
+
+      {linkGitIssueOpen && (
+        <LinkProductIssueDialog
+          caseId={c.id}
+          caseNumber={c.caseNumber}
+          productName={c.productCatalogueName || c.product}
+          onClose={() => setLinkGitIssueOpen(false)}
         />
       )}
 
