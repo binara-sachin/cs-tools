@@ -256,8 +256,16 @@ func (m *mockProductWorkItemClient) SearchProductWorkItems(_ context.Context, b 
 func (m *mockProductWorkItemClient) GetProductIssueDashboard(_ context.Context, q url.Values) ([]byte, error) {
 	return m.rec("dashboard " + q.Encode())
 }
-func (m *mockProductWorkItemClient) LinkCaseProductWorkItem(_ context.Context, c string, b []byte) ([]byte, error) {
-	return m.rec("link " + c + " " + string(b))
+func (m *mockProductWorkItemClient) LinkCaseProductWorkItem(_ context.Context, c string, b []byte) (int, []byte, error) {
+	resp, err := m.rec("link " + c + " " + string(b))
+	if err != nil {
+		return 0, nil, err
+	}
+	st := m.status
+	if st == 0 {
+		st = http.StatusOK
+	}
+	return st, resp, nil
 }
 func (m *mockProductWorkItemClient) act(kind, id, extra string, b []byte, key string) (int, []byte, error) {
 	m.calls = append(m.calls, kind+" "+id+extra+" "+string(b)+" key="+key)
@@ -403,6 +411,38 @@ func TestProductWorkItemProxies(t *testing.T) {
 			w = do(rt, NewProductWorkItemHandler(m), true, rt.paths, rt.body)
 			assertStatus(t, w, 403)
 			assertErrorMessage(t, w, ErrMsgForbidden)
+		}
+	})
+
+	t.Run("link passes the upstream 201 and 200 through", func(t *testing.T) {
+		for _, st := range []int{http.StatusCreated, http.StatusOK} {
+			m := &mockProductWorkItemClient{status: st, resp: []byte(`{"id":"x"}`)}
+			w := do(routes[3], NewProductWorkItemHandler(m), true, routes[3].paths, routes[3].body)
+			assertStatus(t, w, st)
+			if w.Body.String() != `{"id":"x"}` {
+				t.Errorf("status %d: body = %q", st, w.Body.String())
+			}
+		}
+	})
+
+	t.Run("link and unlink pass the multi-case 409 reasons through", func(t *testing.T) {
+		cases := []struct {
+			route int
+			msg   string
+			code  string
+		}{
+			{3, "The issue is resolved.", "issue_resolved"},
+			{4, "The case this issue was raised from cannot be unlinked.", "originating_link"},
+		}
+		for _, tc := range cases {
+			rt := routes[tc.route]
+			env := `{"message":"` + tc.msg + `","errorCode":"` + tc.code + `"}`
+			m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: 409, Body: env}}
+			w := do(rt, NewProductWorkItemHandler(m), true, rt.paths, rt.body)
+			assertStatus(t, w, 409)
+			if b := decodeJSON[map[string]string](t, w); b["message"] != tc.msg || b["errorCode"] != tc.code {
+				t.Errorf("%s: 409 body = %v", rt.name, b)
+			}
 		}
 	})
 

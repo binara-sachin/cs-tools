@@ -67,7 +67,7 @@ func TestProductWorkItemClientMethods(t *testing.T) {
 		{"list", func() ([]byte, error) { return c.ListCaseProductWorkItems(ctx, caseID) }, "GET", "/cases/" + caseID + "/product-work-items", ""},
 		{"get", func() ([]byte, error) { return c.GetProductWorkItem(ctx, itemID) }, "GET", "/product-work-items/" + itemID, ""},
 		{"search", func() ([]byte, error) { return c.SearchProductWorkItems(ctx, []byte(body)) }, "POST", "/product-work-items/search", body},
-		{"link", func() ([]byte, error) { return c.LinkCaseProductWorkItem(ctx, caseID, []byte(body)) }, "POST", "/cases/" + caseID + "/product-work-items/links", body},
+		{"link", func() ([]byte, error) { _, b, err := c.LinkCaseProductWorkItem(ctx, caseID, []byte(body)); return b, err }, "POST", "/cases/" + caseID + "/product-work-items/links", body},
 		{"unlink", func() ([]byte, error) { return c.UnlinkCaseProductWorkItem(ctx, caseID, itemID) }, "DELETE", "/cases/" + caseID + "/product-work-items/" + itemID + "/link", ""},
 	}
 	for _, tc := range tests {
@@ -97,6 +97,11 @@ func TestProductWorkItemClientMethods(t *testing.T) {
 			status, respBody = http.StatusCreated, `{"c":1}`
 			if out, err := tc.call(); err != nil || string(out) != `{"c":1}` {
 				t.Errorf("201: %q, %v", out, err)
+			}
+			if tc.name == "link" {
+				if st, _, err := c.LinkCaseProductWorkItem(ctx, caseID, []byte(body)); err != nil || st != http.StatusCreated {
+					t.Errorf("link status = %d, %v; want 201", st, err)
+				}
 			}
 			status, respBody = http.StatusNoContent, ``
 			if out, err := tc.call(); err != nil || len(out) != 0 {

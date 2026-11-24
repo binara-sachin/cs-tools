@@ -866,9 +866,10 @@ func (c *CustomerEntityClient) GetProductIssueDashboard(ctx context.Context, que
 }
 
 // LinkCaseProductWorkItem calls POST /cases/{id}/product-work-items/links on the
-// entity service. Response is returned as raw JSON.
-func (c *CustomerEntityClient) LinkCaseProductWorkItem(ctx context.Context, caseID string, body []byte) ([]byte, error) {
-	return c.do(ctx, http.MethodPost, fmt.Sprintf("/cases/%s/product-work-items/links", url.PathEscape(caseID)), body)
+// entity service. It returns the upstream success status (201 when a link was
+// created, 200 when the case was already linked) with the raw JSON body.
+func (c *CustomerEntityClient) LinkCaseProductWorkItem(ctx context.Context, caseID string, body []byte) (int, []byte, error) {
+	return c.doStatus(ctx, http.MethodPost, fmt.Sprintf("/cases/%s/product-work-items/links", url.PathEscape(caseID)), body, "")
 }
 
 // UnlinkCaseProductWorkItem calls DELETE /cases/{id}/product-work-items/{workItemId}/link

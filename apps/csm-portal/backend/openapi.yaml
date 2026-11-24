@@ -7259,6 +7259,7 @@ paths:
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Untracked patches (Type/Patch issues) are not listed.
         Every issue carries `sla` (always present) and `nonStandardColumn`. `sla` has `state` (`NONE` no clock: no priority or not measured, numbers 0 and `pausedSince`, `policyName`, `schedule` null; `OK`; `AT_RISK` at 75% or more consumed; `PAUSED` waiting on CS, the clock is paused; `MET`; `BREACHED`), `budgetSeconds`, `consumedSeconds`, `remainingSeconds`, `percentage`, `running`, `pausedSince`, `priority`, `policyName` and `schedule`. `nonStandardColumn` is true when the issue sits in a board column outside the standard set (`boardStatus` OTHER, the column name in `boardStatusRaw`).
+        Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link.
       operationId: listCaseProductWorkItems
       security:
         - bearerAuth: []
@@ -7319,8 +7320,8 @@ paths:
       summary: Link a product issue to a case.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body gives exactly one of `workItemId`, or `owner`, `repository` and
-        `issueNumber`. Answers 200 for a created or an already existing link. A 409 carries
-        `errorCode` `already_linked` or `request_in_progress` with the reason in `message`.
+        `issueNumber`. An issue may be linked to many cases. Answers 201 when a link was created (a work note on the case is written and one GitHub comment naming the case number is queued) and 200 when the case was already linked (nothing is written). A 409 carries
+        `errorCode` `case_closed`, `issue_resolved`, `link_inactive` or `request_in_progress` with the reason in `message`. A patch issue, a pull request or an unmapped repository is a 400 with the reason in `message`.
       operationId: linkCaseProductWorkItem
       security:
         - bearerAuth: []
@@ -7340,13 +7341,19 @@ paths:
               $ref: '#/components/schemas/ProductWorkItemPassthrough'
       responses:
         "200":
-          description: The product issue summary.
+          description: The case was already linked. The product issue summary.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductWorkItemPassthrough'
+        "201":
+          description: A link was created. The product issue summary.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProductWorkItemPassthrough'
         "400":
-          description: Bad request.
+          description: Bad request, or the issue cannot be linked (a patch issue, a pull request, or a repository not in the product mapping); the reason is in `message`.
           content:
             application/json:
               schema:
@@ -7398,8 +7405,8 @@ paths:
     delete:
       summary: Unlink a product issue from a case.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The product issue then appears among the unmatched issues of
-        POST /product-work-items/search.
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The link of the case the issue was raised from is refused with 409 `errorCode` `originating_link`. Otherwise a work note is written on the case and nothing is posted to GitHub. The product issue appears among the unmatched issues of
+        POST /product-work-items/search only when no active link remains.
       operationId: unlinkCaseProductWorkItem
       security:
         - bearerAuth: []
@@ -7474,6 +7481,7 @@ paths:
         It also carries `description` (the GitHub issue body, verbatim untrusted text or null) and `issueInfo`
         (`product`, `updateLevel`, `wso2CaseId`, `caseNumber`, `publicGitIssue`, `abtTeam`, `openedBy`, each a string or null,
         parsed from the body's footer; the object is null when the body has none), passed through from the entity service.
+        Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link.
       operationId: getProductWorkItem
       security:
         - bearerAuth: []
@@ -7537,6 +7545,7 @@ paths:
         service validates them.
 
         Filters (under `filters`, with `pagination` `limit` and `offset`): `boardStatuses` (array of normalised board statuses, for example `["WAITING_ON_CS"]`); `mine` (boolean: issues the signed-in user opened, or whose case is assigned to them; `true` without a resolvable user is a 400); `sort` (`created`, the default and newest first; `pausedSince`, oldest pause first and the default when `mine` is true; `slaPercentage`, highest first). Each returned issue carries `sla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
+        Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link. Each issue is returned once whatever its number of linked cases, and the `caseId` filter matches any linked case.
       operationId: searchProductWorkItems
       security:
         - bearerAuth: []
@@ -7596,7 +7605,7 @@ paths:
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). Needs the `cs_lead` or `admin` role (`cs_lead` grants nothing else, not even viewing); anyone else gets 403. The entity service re-checks that the caller is internal.
 
-        Forwards only `from`, `to`, `bucket` and `products` to the entity service and returns its aggregate as is: totals, a per-bucket trend, per-product counts, waiting-on-CS ageing, cases blocked by open product issues, and the breached open issues. Counts are over the filtered products; the open and waiting counts are as of the time of the call, while the opened, resolved and SLA outcome counts and the trend use the period. Not cached.
+        Forwards only `from`, `to`, `bucket` and `products` to the entity service and returns its aggregate as is: totals, a per-bucket trend, per-product counts, waiting-on-CS ageing, cases blocked by open product issues (every linked case of an issue is listed), and the breached open issues. Each item carries `linkedCases` (`[{id, number}]`), and each issue is counted once whatever its number of linked cases. Counts are over the filtered products; the open and waiting counts are as of the time of the call, while the opened, resolved and SLA outcome counts and the trend use the period. Not cached.
       operationId: getProductIssueDashboard
       security:
         - bearerAuth: []

@@ -201,7 +201,7 @@ type productWorkItemClient interface {
 	GetProductWorkItem(ctx context.Context, id string) ([]byte, error)
 	SearchProductWorkItems(ctx context.Context, body []byte) ([]byte, error)
 	GetProductIssueDashboard(ctx context.Context, query url.Values) ([]byte, error)
-	LinkCaseProductWorkItem(ctx context.Context, caseID string, body []byte) ([]byte, error)
+	LinkCaseProductWorkItem(ctx context.Context, caseID string, body []byte) (int, []byte, error)
 	UnlinkCaseProductWorkItem(ctx context.Context, caseID, workItemID string) ([]byte, error)
 	CommentProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	SetProductWorkItemBoardStatus(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
@@ -358,10 +358,11 @@ func (h *ProductWorkItemHandler) GetProductIssueDashboard(w http.ResponseWriter,
 }
 
 // LinkCaseProductWorkItem handles POST /cases/{id}/product-work-items/links.
-// The entity service answers 201 (registered or newly linked) or 200 (already
-// linked to this case); the entity client does not expose the status, so this
-// handler answers 200 for both. Its 409 reasons (already_linked,
-// request_in_progress) reach the caller.
+// An issue may be linked to many cases. The entity service answers 201 when it
+// created a link and 200 when the case was already linked; this handler
+// passes that distinction on (201, otherwise 200). Its 409 reasons
+// (case_closed, issue_resolved, link_inactive, request_in_progress) and the
+// 400 for a patch issue reach the caller with their reason.
 func (h *ProductWorkItemHandler) LinkCaseProductWorkItem(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserInfoFromContext(r.Context())
 	if user == nil {
@@ -377,13 +378,17 @@ func (h *ProductWorkItemHandler) LinkCaseProductWorkItem(w http.ResponseWriter, 
 	if !ok {
 		return
 	}
-	result, err := h.entity.LinkCaseProductWorkItem(r.Context(), caseID, body)
+	status, result, err := h.entity.LinkCaseProductWorkItem(r.Context(), caseID, body)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "entity LinkCaseProductWorkItem failed", "userID", user.UserID, "caseID", caseID, "err", err)
 		mapUpstreamErrorEnvelope(w, err, "Failed to link product issue.")
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	code := http.StatusOK
+	if status == http.StatusCreated {
+		code = http.StatusCreated
+	}
+	writeJSON(w, code, result)
 }
 
 // UnlinkCaseProductWorkItem handles DELETE /cases/{id}/product-work-items/{workItemId}/link.
