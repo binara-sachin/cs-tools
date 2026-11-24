@@ -33,12 +33,29 @@ import (
 // maxProductIssueConversation caps the comments GetDetail returns (the latest).
 const maxProductIssueConversation = 200
 
+// productIssueOriginLinkJoinFor is the lateral join that picks the originating
+// active AFFECTS link of the product issue wiAlias names, as alias l: the CREATION
+// link, else the earliest active one. Every reader of the originating case uses
+// it, so the ordering rule lives here only.
+func productIssueOriginLinkJoinFor(wiAlias string) string {
+	return strings.ReplaceAll(`
+	  LEFT JOIN LATERAL (
+	      SELECT ol.id, ol.to_id, ol.source, ol.created_on
+	        FROM work_item_link ol
+	       WHERE ol.from_id = WI.id AND ol.kind = 'AFFECTS' AND ol.is_active
+	       ORDER BY (ol.source = 'CREATION') DESC, ol.created_on, ol.id
+	       LIMIT 1) l ON TRUE`, "WI.", wiAlias+".")
+}
+
+// productIssueOriginLinkJoin is productIssueOriginLinkJoinFor the work_item alias wi.
+var productIssueOriginLinkJoin = productIssueOriginLinkJoinFor("wi")
+
 // ProductIssueSelectSQL selects the columns of one ProductIssueSummary row, one
-// row per PRODUCT_ISSUE work item with its active AFFECTS link (if any). It
-// ends before WHERE, so every reader adds its own conditions. Exported so the
-// integration test can run it under a customer session and see that row-level
-// security hides every row.
-const ProductIssueSelectSQL = `
+// row per PRODUCT_ISSUE work item; l is its originating active AFFECTS link (if
+// any), the others are read by attachLinkedCases. It ends before WHERE, so every
+// reader adds its own conditions. Exported so the integration test can run it
+// under a customer session and see that row-level security hides every row.
+var ProductIssueSelectSQL = `
 	SELECT wi.id::TEXT, wi.number, wi.subject,
 	       g.owner, g.repository, g.issue_number, g.html_url, g.github_state, g.state_reason, g.labels,
 	       g.board_status, g.board_status_raw, pi.priority, pi.category,
@@ -46,11 +63,11 @@ const ProductIssueSelectSQL = `
 	       GREATEST(g.github_updated_on,
 	                (SELECT MAX(c.created_on) FROM comment c WHERE c.work_item_id = wi.id AND c.deleted_at IS NULL),
 	                (SELECT MAX(e.occurred_at) FROM work_item_status_event e WHERE e.work_item_id = wi.id)),
-	       g.link_state
+	       g.link_state,
+	       NOT ` + productIssueEffectiveOpenSQL("wi", "g") + `
 	  FROM work_item wi
 	  JOIN product_issue pi ON pi.id = wi.id
-	  JOIN github_issue_link g ON g.work_item_id = wi.id
-	  LEFT JOIN work_item_link l ON l.from_id = wi.id AND l.kind = 'AFFECTS' AND l.is_active
+	  JOIN github_issue_link g ON g.work_item_id = wi.id` + productIssueOriginLinkJoin + `
 	  LEFT JOIN work_item cs ON cs.id = l.to_id`
 
 func scanProductIssueSummary(row pgx.Row) (domain.ProductIssueSummary, error) {
@@ -60,10 +77,11 @@ func scanProductIssueSummary(row pgx.Row) (domain.ProductIssueSummary, error) {
 	err := row.Scan(&s.ID, &s.Number, &s.Title,
 		&s.GitHub.Owner, &s.GitHub.Repository, &s.GitHub.IssueNumber, &s.GitHub.HTMLURL, &s.GitHub.State, &s.GitHub.StateReason, &labels,
 		&s.BoardStatus, &s.BoardStatusRaw, &s.Priority, &s.Category,
-		&caseID, &caseNumber, &s.LinkSource, &s.LinkedOn, &s.LastActivityOn, &s.LinkState)
+		&caseID, &caseNumber, &s.LinkSource, &s.LinkedOn, &s.LastActivityOn, &s.LinkState, &s.ResolvedOrClosed)
 	if err != nil {
 		return s, err
 	}
+	s.LinkedCases = []domain.ProductIssueLinkedCase{}
 	s.GitHub.Labels = []string{}
 	if len(labels) > 0 {
 		if err := json.Unmarshal(labels, &s.GitHub.Labels); err != nil {
@@ -75,6 +93,46 @@ func scanProductIssueSummary(row pgx.Row) (domain.ProductIssueSummary, error) {
 		s.Case = &domain.ProductIssueCaseRef{ID: *caseID, Number: stringOrEmpty(caseNumber)}
 	}
 	return s, nil
+}
+
+// attachLinkedCases fills LinkedCases of every item with one query: the active
+// AFFECTS links, the originating one (source CREATION) first, then by link time.
+func attachLinkedCases(ctx context.Context, db *Scoped, items []domain.ProductIssueSummary) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]string, len(items))
+	index := make(map[string]int, len(items))
+	for i := range items {
+		ids[i] = items[i].ID
+		index[items[i].ID] = i
+		if items[i].LinkedCases == nil {
+			items[i].LinkedCases = []domain.ProductIssueLinkedCase{}
+		}
+	}
+	rows, err := db.Query(ctx, `
+		SELECT l.from_id::TEXT, l.to_id::TEXT, cs.number, l.source, l.created_on
+		  FROM work_item_link l JOIN work_item cs ON cs.id = l.to_id
+		 WHERE l.from_id = ANY($1::uuid[]) AND l.kind = 'AFFECTS' AND l.is_active
+		 ORDER BY l.from_id, (l.source = 'CREATION') DESC, l.created_on, l.id`, ids)
+	if err != nil {
+		return fmt.Errorf("list linked cases of product issues: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var fromID string
+		var c domain.ProductIssueLinkedCase
+		var number *string
+		if err := rows.Scan(&fromID, &c.ID, &number, &c.LinkSource, &c.LinkedOn); err != nil {
+			return fmt.Errorf("scan linked case: %w", err)
+		}
+		c.Number = stringOrEmpty(number)
+		c.Originating = c.LinkSource == "CREATION"
+		if i, ok := index[fromID]; ok {
+			items[i].LinkedCases = append(items[i].LinkedCases, c)
+		}
+	}
+	return rows.Err()
 }
 
 // ManualRegisterParams are the arguments of RegisterManualProductIssue.
@@ -111,19 +169,42 @@ type ProductIssueRepository interface {
 	// GITHUB_CREATED, not yet COMPLETED or FAILED) claims the GitHub issue: it is
 	// mid-registration, and a manual link must not register it first.
 	IssueBeingCreated(ctx context.Context, owner, repository string, number int) (bool, error)
-	// LinkExisting links a product issue to a case with source MANUAL. created is
-	// false when it already had the active link to this case. 404 when the work
-	// item is not a product issue; 409 already_linked when it is linked to another
-	// case. It rests on the unique index, so concurrent calls cannot both link.
-	LinkExisting(ctx context.Context, workItemID, caseID, actor string) (created bool, err error)
+	// LinkExisting links a product issue to a case with source MANUAL and returns
+	// the id of the active link to that case; created is false when the case
+	// already had one (nothing is written). 404 when the work item is not a
+	// product issue. An issue may be linked to many cases; it rests on the
+	// one-active-link-per-pair unique index, so concurrent calls cannot both insert.
+	LinkExisting(ctx context.Context, workItemID, caseID, actor string) (linkID string, created bool, err error)
+	// ActiveLinkID returns the id of the active AFFECTS link of the product issue to
+	// the case, "" when there is none.
+	ActiveLinkID(ctx context.Context, workItemID, caseID string) (string, error)
+	// LinkTarget reads what a link to a case checks about a product issue; 404
+	// unless the work item is a product issue.
+	LinkTarget(ctx context.Context, workItemID string) (ProductIssueLinkTarget, error)
 	// RegisterManualProductIssue writes a product issue, its GitHub link and a MANUAL
 	// case link in one transaction. ErrGitHubIssueAlreadyLinked when the issue got a
 	// link first.
 	RegisterManualProductIssue(ctx context.Context, p ManualRegisterParams) (workItemID string, err error)
 	// Unlink deactivates the active AFFECTS link of the product issue to the case;
-	// false when there was none.
+	// false when there was none. ErrOriginatingCaseLink (nothing changed) for the
+	// link the issue was raised with (source CREATION).
 	Unlink(ctx context.Context, caseID, workItemID, actor string) (bool, error)
 }
+
+// ProductIssueLinkTarget is what a link to a case checks about a product issue.
+type ProductIssueLinkTarget struct {
+	WorkItemID, Number string // Number = the PI number
+	Owner, Repository  string
+	IssueNumber        int
+	HTMLURL            *string
+	LinkState          string
+	Labels             []string
+	ResolvedOrClosed   bool
+}
+
+// ErrOriginatingCaseLink is Unlink's answer for the link the issue was raised
+// with (source CREATION): it is never removed.
+var ErrOriginatingCaseLink = errors.New("the originating case link cannot be removed")
 
 type productIssueRepo struct {
 	db    *Scoped
@@ -142,7 +223,7 @@ func (r *productIssueRepo) LoadCase(ctx context.Context, caseID string) (Product
 func (r *productIssueRepo) ListForCase(ctx context.Context, caseID string) ([]domain.ProductIssueSummary, error) {
 	ctx = WithSystemIdentity(ctx)
 	rows, err := r.db.Query(ctx, ProductIssueSelectSQL+`
-	 WHERE wi.type = 'PRODUCT_ISSUE' AND l.to_id = $1::uuid
+	 WHERE wi.type = 'PRODUCT_ISSUE' AND EXISTS (SELECT 1 FROM work_item_link fl WHERE fl.from_id = wi.id AND fl.to_id = $1::uuid AND fl.kind = 'AFFECTS' AND fl.is_active)
 	 ORDER BY wi.created_on DESC, wi.id DESC`, caseID)
 	if err != nil {
 		return nil, fmt.Errorf("list product issues of case: %w", err)
@@ -160,6 +241,9 @@ func (r *productIssueRepo) ListForCase(ctx context.Context, caseID string) ([]do
 		return nil, err
 	}
 	rows.Close()
+	if err := attachLinkedCases(ctx, r.db, out); err != nil {
+		return nil, err
+	}
 	return out, attachProductIssueClocks(ctx, r.db, out)
 }
 
@@ -176,6 +260,9 @@ func (r *productIssueRepo) GetSummary(ctx context.Context, id string) (domain.Pr
 		return s, fmt.Errorf("get product issue: %w", err)
 	}
 	one := []domain.ProductIssueSummary{s}
+	if err := attachLinkedCases(ctx, r.db, one); err != nil {
+		return s, err
+	}
 	if err := attachProductIssueClocks(ctx, r.db, one); err != nil {
 		return s, err
 	}
@@ -277,7 +364,7 @@ func (r *productIssueRepo) Search(ctx context.Context, f domain.SearchProductIss
 		conds = append(conds, strings.ReplaceAll(cond, "$$", fmt.Sprintf("$%d", len(args))))
 	}
 	if f.CaseID != "" {
-		add("l.to_id = $$::uuid", f.CaseID)
+		add("EXISTS (SELECT 1 FROM work_item_link fl WHERE fl.from_id = wi.id AND fl.to_id = $$::uuid AND fl.kind = 'AFFECTS' AND fl.is_active)", f.CaseID)
 	}
 	if f.Unmatched {
 		conds = append(conds, "l.id IS NULL")
@@ -320,7 +407,7 @@ func (r *productIssueRepo) Search(ctx context.Context, f domain.SearchProductIss
 		SELECT count(*) FROM work_item wi
 		  JOIN product_issue pi ON pi.id = wi.id
 		  JOIN github_issue_link g ON g.work_item_id = wi.id
-		  LEFT JOIN work_item_link l ON l.from_id = wi.id AND l.kind = 'AFFECTS' AND l.is_active`+where, args...).Scan(&total); err != nil {
+		  `+productIssueOriginLinkJoin+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count product issues: %w", err)
 	}
 	pageArgs := append(append([]any{}, args...), p.Limit, p.Offset)
@@ -358,6 +445,9 @@ func (r *productIssueRepo) Search(ctx context.Context, f domain.SearchProductIss
 		return nil, 0, err
 	}
 	rows.Close()
+	if err := attachLinkedCases(ctx, r.db, out); err != nil {
+		return nil, 0, err
+	}
 	if err := attachProductIssueClocks(ctx, r.db, out); err != nil {
 		return nil, 0, err
 	}
@@ -424,19 +514,24 @@ func (r *productIssueRepo) IssueBeingCreated(ctx context.Context, owner, reposit
 	return claimed, nil
 }
 
-func (r *productIssueRepo) LinkExisting(ctx context.Context, workItemID, caseID, actor string) (bool, error) {
+type linkExistingResult struct {
+	id      string
+	created bool
+}
+
+func (r *productIssueRepo) LinkExisting(ctx context.Context, workItemID, caseID, actor string) (string, bool, error) {
 	ctx = WithSystemIdentity(ctx)
 	if !validate.IsUUID(workItemID) {
-		return false, &apierror.NotFoundError{Msg: "product issue not found"}
+		return "", false, &apierror.NotFoundError{Msg: "product issue not found"}
 	}
-	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (bool, error) {
+	res, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (linkExistingResult, error) {
 		var one int
 		err := tx.QueryRow(ctx, `SELECT 1 FROM work_item wi JOIN product_issue pi ON pi.id = wi.id WHERE wi.id = $1::uuid AND wi.type = 'PRODUCT_ISSUE'`, workItemID).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, &apierror.NotFoundError{Msg: "product issue not found"}
+			return linkExistingResult{}, &apierror.NotFoundError{Msg: "product issue not found"}
 		}
 		if err != nil {
-			return false, fmt.Errorf("check product issue: %w", err)
+			return linkExistingResult{}, fmt.Errorf("check product issue: %w", err)
 		}
 		// Two passes: the active link can vanish (an unlink) between the insert
 		// finding it taken and the read; the second insert then succeeds.
@@ -445,32 +540,76 @@ func (r *productIssueRepo) LinkExisting(ctx context.Context, workItemID, caseID,
 			err = tx.QueryRow(ctx, `
 				INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
 				VALUES ($1::uuid, $2::uuid, 'AFFECTS', 'MANUAL', $3, $3)
-				ON CONFLICT (from_id) WHERE kind = 'AFFECTS' AND is_active DO NOTHING
+				ON CONFLICT (from_id, to_id) WHERE kind = 'AFFECTS' AND is_active DO NOTHING
 				RETURNING id::TEXT`, workItemID, caseID, actor).Scan(&linkID)
 			if err == nil {
-				return true, nil
+				return linkExistingResult{id: linkID, created: true}, nil
 			}
 			if !errors.Is(err, pgx.ErrNoRows) {
-				return false, fmt.Errorf("insert work item link: %w", err)
+				return linkExistingResult{}, fmt.Errorf("insert work item link: %w", err)
 			}
-			var toID, toNumber string
 			err = tx.QueryRow(ctx, `
-				SELECT l.to_id::TEXT, cs.number FROM work_item_link l JOIN work_item cs ON cs.id = l.to_id
-				 WHERE l.from_id = $1::uuid AND l.kind = 'AFFECTS' AND l.is_active`, workItemID).Scan(&toID, &toNumber)
+				SELECT id::TEXT FROM work_item_link
+				 WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND is_active`, workItemID, caseID).Scan(&linkID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
 			if err != nil {
-				return false, fmt.Errorf("read active link: %w", err)
+				return linkExistingResult{}, fmt.Errorf("read active link: %w", err)
 			}
-			if toID == caseID {
-				return false, nil
-			}
-			return false, &apierror.ConflictError{
-				Msg: "This product issue is already linked to case " + toNumber + ".", Code: apierror.CodeAlreadyLinked}
+			return linkExistingResult{id: linkID}, nil
 		}
-		return false, fmt.Errorf("link product issue: the active link kept changing")
+		return linkExistingResult{}, fmt.Errorf("link product issue: the active link kept changing")
 	})
+	return res.id, res.created, err
+}
+
+func (r *productIssueRepo) ActiveLinkID(ctx context.Context, workItemID, caseID string) (string, error) {
+	ctx = WithSystemIdentity(ctx)
+	if !validate.IsUUID(workItemID) || !validate.IsUUID(caseID) {
+		return "", nil
+	}
+	var id string
+	err := r.db.QueryRow(ctx, `
+		SELECT id::TEXT FROM work_item_link
+		 WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND is_active`, workItemID, caseID).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read active link: %w", err)
+	}
+	return id, nil
+}
+
+func (r *productIssueRepo) LinkTarget(ctx context.Context, workItemID string) (ProductIssueLinkTarget, error) {
+	ctx = WithSystemIdentity(ctx)
+	var t ProductIssueLinkTarget
+	if !validate.IsUUID(workItemID) {
+		return t, &apierror.NotFoundError{Msg: "product issue not found"}
+	}
+	var labels []byte
+	err := r.db.QueryRow(ctx, `
+		SELECT wi.id::TEXT, wi.number, g.owner, g.repository, g.issue_number, g.html_url, g.link_state, g.labels,
+		       NOT `+productIssueEffectiveOpenSQL("wi", "g")+`
+		  FROM work_item wi
+		  JOIN product_issue pi ON pi.id = wi.id
+		  JOIN github_issue_link g ON g.work_item_id = wi.id
+		 WHERE wi.id = $1::uuid AND wi.type = 'PRODUCT_ISSUE'`, workItemID).Scan(
+		&t.WorkItemID, &t.Number, &t.Owner, &t.Repository, &t.IssueNumber, &t.HTMLURL, &t.LinkState, &labels, &t.ResolvedOrClosed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return t, &apierror.NotFoundError{Msg: "product issue not found"}
+	}
+	if err != nil {
+		return t, fmt.Errorf("read product issue link target: %w", err)
+	}
+	t.Labels = []string{}
+	if len(labels) > 0 {
+		if err := json.Unmarshal(labels, &t.Labels); err != nil {
+			return t, fmt.Errorf("decode labels: %w", err)
+		}
+	}
+	return t, nil
 }
 
 func (r *productIssueRepo) RegisterManualProductIssue(ctx context.Context, p ManualRegisterParams) (string, error) {
@@ -499,9 +638,22 @@ func (r *productIssueRepo) Unlink(ctx context.Context, caseID, workItemID, actor
 	}
 	tag, err := r.db.Exec(ctx, `
 		UPDATE work_item_link SET is_active = false, updated_on = NOW(), updated_by = $3
-		 WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND is_active`, workItemID, caseID, actor)
+		 WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND is_active AND source <> 'CREATION'`, workItemID, caseID, actor)
 	if err != nil {
 		return false, fmt.Errorf("unlink product issue: %w", err)
 	}
-	return tag.RowsAffected() > 0, nil
+	if tag.RowsAffected() > 0 {
+		return true, nil
+	}
+	var originating bool
+	if err := r.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM work_item_link
+		                WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND is_active AND source = 'CREATION')`,
+		workItemID, caseID).Scan(&originating); err != nil {
+		return false, fmt.Errorf("check originating link: %w", err)
+	}
+	if originating {
+		return false, ErrOriginatingCaseLink
+	}
+	return false, nil
 }

@@ -116,12 +116,22 @@ func TestProductIssueIntegration(t *testing.T) {
 		t.Fatalf("by id again: created=%v err=%v", created, err)
 	}
 
-	// --- linked elsewhere: 409 naming the case; a case is not a product issue ---
-	_, _, err = link(pwiCase2ID, domain.LinkProductIssueRequest{WorkItemID: a.ID})
-	var ce *apierror.ConflictError
-	if !errors.As(err, &ce) || ce.Code != apierror.CodeAlreadyLinked || !strings.Contains(ce.Msg, "PWI-CASE-1") {
-		t.Fatalf("other case: %v", err)
+	// --- linked elsewhere: a second case links too, and both links are active ---
+	second, created2, err := link(pwiCase2ID, domain.LinkProductIssueRequest{WorkItemID: a.ID})
+	if err != nil || !created2 || second.ID != a.ID {
+		t.Fatalf("other case: created=%v err=%v", created2, err)
 	}
+	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid AND kind = 'AFFECTS' AND is_active`, a.ID); n != 2 {
+		t.Errorf("active links = %d, want 2", n)
+	}
+	if len(second.LinkedCases) != 2 {
+		t.Errorf("linkedCases = %+v, want both cases", second.LinkedCases)
+	}
+	// The rest of this test reads the issue linked to its first case only.
+	if err := svc.Unlink(c, pwiCase2ID, a.ID); err != nil {
+		t.Fatalf("unlink the second case: %v", err)
+	}
+	var ce *apierror.ConflictError
 	var nfe *apierror.NotFoundError
 	if _, _, err := link(pwiCase2ID, domain.LinkProductIssueRequest{WorkItemID: pwiCaseID}); !errors.As(err, &nfe) {
 		t.Errorf("a case id as workItemId: %v", err)
@@ -277,8 +287,8 @@ func TestProductIssueIntegration(t *testing.T) {
 	if err := svc.Unlink(c, pwiCase2ID, a.ID); !errors.As(err, &nfe) {
 		t.Errorf("unlink from a case it was never linked to: %v", err)
 	}
-	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid AND NOT is_active`, a.ID); n != 1 {
-		t.Errorf("inactive links = %d, want the row kept", n)
+	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid AND NOT is_active`, a.ID); n != 2 {
+		t.Errorf("inactive links = %d, want both rows kept (the first and the second case)", n)
 	}
 	if l, _ := svc.ListForCase(c, pwiCaseID); len(l.Items) != 0 {
 		t.Errorf("case list after unlink: %d", len(l.Items))
@@ -299,14 +309,14 @@ func TestProductIssueIntegration(t *testing.T) {
 	if r := search(domain.SearchProductIssuesFilters{Unmatched: true}, domain.Pagination{}); r.Total != 0 {
 		t.Errorf("unmatched after relink: %d", r.Total)
 	}
-	// Relinking to the first case after all is refused while the second holds it.
-	if _, _, err := link(pwiCaseID, domain.LinkProductIssueRequest{WorkItemID: a.ID}); !errors.As(err, &ce) || !strings.Contains(ce.Msg, "PWI-CASE-2") {
-		t.Errorf("relink while linked: %v", err)
+	// Relinking to the first case after all is allowed while the second holds it.
+	if _, created, err := link(pwiCaseID, domain.LinkProductIssueRequest{WorkItemID: a.ID}); err != nil || !created {
+		t.Errorf("relink while linked to another case: created=%v err=%v", created, err)
 	}
 
 	// --- a closed case takes no link ---
 	seed(`UPDATE "case" SET state = 'CLOSED' WHERE id = $1::uuid`, pwiCaseID)
-	if _, _, err := link(pwiCaseID, ref(302)); !errors.As(err, &ce) || ce.Code != "" {
+	if _, _, err := link(pwiCaseID, ref(302)); !errors.As(err, &ce) || ce.Code != apierror.CodeCaseClosed {
 		t.Errorf("closed case: %v", err)
 	}
 

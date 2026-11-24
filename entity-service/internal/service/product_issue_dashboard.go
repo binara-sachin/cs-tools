@@ -330,6 +330,10 @@ func (d dashIssue) item() domain.ProductIssueDashboardItem {
 	if d.row.Case != nil {
 		it.Case = &domain.ProductIssueCaseRef{ID: d.row.Case.ID, Number: d.row.Case.Number}
 	}
+	it.LinkedCases = make([]domain.ProductIssueCaseRef, 0, len(d.row.Cases))
+	for _, c := range d.row.Cases {
+		it.LinkedCases = append(it.LinkedCases, domain.ProductIssueCaseRef{ID: c.ID, Number: c.Number})
+	}
 	return it
 }
 
@@ -451,15 +455,19 @@ func BuildProductIssueDashboard(in ProductIssueDashboardInput) domain.ProductIss
 		case piWaitsProduct:
 			t.WaitingOnProductTeam++
 			p.WaitingOnProductTeam++
-			if d.row.Case != nil && d.row.Case.Open {
-				b := blockedByCase[d.row.Case.ID]
+			for i := range d.row.Cases {
+				c := &d.row.Cases[i]
+				if !c.Open {
+					continue
+				}
+				b := blockedByCase[c.ID]
 				if b == nil {
-					b = &blocked{caseRef: d.row.Case}
-					blockedByCase[d.row.Case.ID] = b
-					blockedOrder = append(blockedOrder, d.row.Case.ID)
+					b = &blocked{caseRef: c}
+					blockedByCase[c.ID] = b
+					blockedOrder = append(blockedOrder, c.ID)
 				}
 				b.issues = append(b.issues, d)
-				g.cases[d.row.Case.ID] = true
+				g.cases[c.ID] = true
 			}
 		}
 		if d.wocSince != nil {

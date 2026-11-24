@@ -42,10 +42,16 @@ const (
 	msgLinkPatchRefused     = "Patch issues are not tracked as product issues."
 	msgLinkPullRequest      = "A pull request cannot be linked to a case."
 	msgLinkCaseClosed       = "A closed case cannot be linked to a product issue."
+	msgLinkIssueResolved    = "This product issue is resolved or closed. Only an open issue can be linked to another case."
+	msgUnlinkOriginating    = "This case is the one the product issue was raised from; that link cannot be removed."
+	msgLinkInactiveIssue    = "The GitHub issue is no longer linked to this product issue."
 	msgLinkBeingCreated     = "This GitHub issue is being registered from a case right now. Please retry shortly."
 	maxWorkItemSubjectChars = 255
 	// productLinkDetailTimeout bounds the GitHub read made to register an issue.
 	productLinkDetailTimeout = 30 * time.Second
+	// productLinkEffectsTimeout bounds the work note and GitHub comment a link or
+	// unlink writes after it commits.
+	productLinkEffectsTimeout = 30 * time.Second
 )
 
 // ProductIssueService reads product issues and links them to cases. Every method
@@ -56,10 +62,12 @@ type ProductIssueService interface {
 	Get(ctx context.Context, id string) (domain.ProductIssueDetail, error)
 	Search(ctx context.Context, req domain.SearchProductIssuesRequest) (domain.SearchProductIssuesResponse, error)
 	// Link links a product issue to the case, registering it from GitHub first when
-	// it is given by repository and issue number and is not known yet. created is
-	// false when the issue already had this link.
+	// it is given by repository and issue number and is not known yet. An issue may
+	// be linked to many cases; it must be open. created is false when the case
+	// already had an active link to the issue: a no-op that writes nothing.
 	Link(ctx context.Context, req domain.LinkProductIssueRequest) (summary domain.ProductIssueSummary, created bool, err error)
-	// Unlink deactivates the link; 404 when there is no active one.
+	// Unlink deactivates the link; 404 when there is no active one, 409
+	// originating_link for the link the issue was raised with (the originating case's).
 	Unlink(ctx context.Context, caseID, workItemID string) error
 }
 
@@ -68,12 +76,25 @@ type productIssueEngineering interface {
 	GetIssueDetail(ctx context.Context, org, owner, repo string, number int) (engineeringentity.IssueDetail, error)
 }
 
+// productIssueLinkCases is the slice of CaseService the link's work notes use.
+type productIssueLinkCases interface {
+	CreateCaseCommentAs(ctx context.Context, req domain.CreateCaseCommentRequest, actorEmail string) (domain.CreateCaseCommentResponse, error)
+}
+
+// productIssueLinkCommands queues the link's GitHub comment through the write-back queue.
+type productIssueLinkCommands interface {
+	InsertPortalComment(ctx context.Context, in repository.PortalCommentInput) (repository.PortalCommentResult, error)
+	UserDisplayName(ctx context.Context, email string) (string, error)
+}
+
 type productIssueService struct {
-	eng     productIssueEngineering
-	repo    repository.ProductIssueRepository
-	access  AccessService
-	tagRule ProductIssueCaseTagRule // nil: s_dip is not maintained (WithProductIssueCaseTagRule)
-	now     func() time.Time        // the SLA standing's "now"; time.Now when nil
+	eng      productIssueEngineering
+	repo     repository.ProductIssueRepository
+	access   AccessService
+	tagRule  ProductIssueCaseTagRule  // nil: s_dip is not maintained (WithProductIssueCaseTagRule)
+	cases    productIssueLinkCases    // nil: no work notes (WithProductIssueLinkEffects)
+	commands productIssueLinkCommands // nil: no GitHub comment (WithProductIssueLinkEffects)
+	now      func() time.Time         // the SLA standing's "now"; time.Now when nil
 }
 
 func (s *productIssueService) clockNow() time.Time {
@@ -201,13 +222,134 @@ func (s *productIssueService) Unlink(ctx context.Context, caseID, workItemID str
 		return &apierror.ValidationError{Msg: "A signed-in user is required to unlink a product issue."}
 	}
 	ok, err := s.repo.Unlink(ctx, caseID, workItemID, email)
+	if errors.Is(err, repository.ErrOriginatingCaseLink) {
+		return &apierror.ConflictError{Msg: msgUnlinkOriginating, Code: apierror.CodeOriginatingLink}
+	}
 	if err != nil {
 		return err
 	}
 	if !ok {
 		return &apierror.NotFoundError{Msg: "no active link between this product issue and the case"}
 	}
+	// The note's text needs the issue; a failed read only skips the note.
+	if sum, serr := s.repo.GetSummary(ctx, workItemID); serr != nil {
+		slog.ErrorContext(ctx, "product issue unlink: reading the issue for the case note failed", "caseId", caseID, "workItemId", workItemID, "err", serr)
+	} else {
+		s.unlinkEffects(ctx, caseID, sum, email)
+	}
 	applyCaseTagRule(ctx, s.tagRule, caseID)
+	return nil
+}
+
+// linkedIssue is what the link's side effects say about the issue.
+type linkedIssue struct {
+	workItemID, number string // number = the PI number
+	owner, repository  string
+	issueNumber        int
+	htmlURL            *string
+}
+
+func (i linkedIssue) ref() string {
+	return fmt.Sprintf("%s/%s#%d", i.owner, i.repository, i.issueNumber)
+}
+
+func issueFromSummary(sum domain.ProductIssueSummary) linkedIssue {
+	return linkedIssue{workItemID: sum.ID, number: sum.Number, owner: sum.GitHub.Owner,
+		repository: sum.GitHub.Repository, issueNumber: sum.GitHub.IssueNumber, htmlURL: sum.GitHub.HTMLURL}
+}
+
+// effectsContext is the context of the best-effort writes after a commit: it
+// outlives the request, bounded by productLinkEffectsTimeout.
+func (s *productIssueService) effectsContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), productLinkEffectsTimeout)
+}
+
+// userName is the cleaned display name of the user, the email when unknown.
+func (s *productIssueService) userName(ctx context.Context, email string) string {
+	if s.commands == nil {
+		return email
+	}
+	n, err := s.commands.UserDisplayName(ctx, email)
+	if err != nil {
+		slog.WarnContext(ctx, "product issue link: reading the user's name failed; using the email", "err", err)
+	}
+	if n = cleanDisplayName(n); n != "" {
+		return n
+	}
+	return email
+}
+
+// linkEffects writes what a new link leaves behind, after it committed: a work
+// note on the case and a comment on the GitHub issue. Best effort: every failure
+// is logged and never fails the request.
+func (s *productIssueService) linkEffects(ctx context.Context, kase repository.ProductWorkItemCase, issue linkedIssue, linkID, email string) {
+	if s.cases == nil && s.commands == nil {
+		return
+	}
+	ctx, cancel := s.effectsContext(ctx)
+	defer cancel()
+	name := s.userName(ctx, email)
+	if s.cases != nil {
+		content := fmt.Sprintf("Linked to product issue %s (%s) by %s", issue.ref(), issue.number, name)
+		if issue.htmlURL != nil && *issue.htmlURL != "" {
+			content += ": " + *issue.htmlURL
+		}
+		if _, err := s.cases.CreateCaseCommentAs(ctx, domain.CreateCaseCommentRequest{
+			CaseID: kase.ID, Type: domain.CommentTypeWorkNote, Content: content,
+		}, email); err != nil {
+			slog.ErrorContext(ctx, "product issue link: the case work note could not be written", "caseId", kase.ID, "workItemId", issue.workItemID, "err", err)
+		}
+	}
+	if s.commands == nil {
+		return
+	}
+	if kase.Number == "" {
+		slog.WarnContext(ctx, "product issue link: the case has no number; no GitHub comment is queued", "caseId", kase.ID, "workItemId", issue.workItemID)
+		return
+	}
+	// Only the case number goes to GitHub: no account or customer data.
+	text := fmt.Sprintf("Also affects WSO2 case %s (linked by %s).", kase.Number, name)
+	if _, err := s.commands.InsertPortalComment(ctx, repository.PortalCommentInput{
+		WorkItemID: issue.workItemID, Content: text, GitHubBody: text,
+		IdempotencyKey: "case-link:" + linkID, RequestedBy: email,
+	}); err != nil {
+		slog.ErrorContext(ctx, "product issue link: the GitHub comment could not be queued", "caseId", kase.ID, "workItemId", issue.workItemID, "err", err)
+	}
+}
+
+// unlinkEffects writes the case work note of an unlink. Nothing goes to GitHub.
+func (s *productIssueService) unlinkEffects(ctx context.Context, caseID string, sum domain.ProductIssueSummary, email string) {
+	if s.cases == nil {
+		return
+	}
+	issue := issueFromSummary(sum)
+	ctx, cancel := s.effectsContext(ctx)
+	defer cancel()
+	name := s.userName(ctx, email)
+	if _, err := s.cases.CreateCaseCommentAs(ctx, domain.CreateCaseCommentRequest{
+		CaseID: caseID, Type: domain.CommentTypeWorkNote,
+		Content: fmt.Sprintf("Unlinked from product issue %s (%s) by %s", issue.ref(), issue.number, name),
+	}, email); err != nil {
+		slog.ErrorContext(ctx, "product issue unlink: the case work note could not be written", "caseId", caseID, "workItemId", issue.workItemID, "err", err)
+	}
+}
+
+// validateLinkTarget refuses an issue that cannot be linked to another case.
+func (s *productIssueService) validateLinkTarget(ctx context.Context, t repository.ProductIssueLinkTarget) error {
+	if t.ResolvedOrClosed {
+		return &apierror.ConflictError{Msg: msgLinkIssueResolved, Code: apierror.CodeIssueResolved}
+	}
+	if isPatchIssue(t.Labels) {
+		return &apierror.ValidationError{Msg: msgLinkPatchRefused}
+	}
+	if t.LinkState != "ACTIVE" {
+		return &apierror.ConflictError{Msg: msgLinkInactiveIssue, Code: apierror.CodeLinkInactive}
+	}
+	if inFlight, err := s.repo.IssueBeingCreated(ctx, t.Owner, t.Repository, t.IssueNumber); err != nil {
+		return err
+	} else if inFlight {
+		return &apierror.ConflictError{Msg: msgLinkBeingCreated, Code: apierror.CodeRequestInProgress}
+	}
 	return nil
 }
 
@@ -242,7 +384,7 @@ func (s *productIssueService) Link(ctx context.Context, req domain.LinkProductIs
 		return zero, false, err
 	}
 	if kase.State == domain.CaseStateClosed {
-		return zero, false, &apierror.ConflictError{Msg: msgLinkCaseClosed}
+		return zero, false, &apierror.ConflictError{Msg: msgLinkCaseClosed, Code: apierror.CodeCaseClosed}
 	}
 
 	workItemID, registered := req.WorkItemID, false
@@ -265,8 +407,16 @@ func (s *productIssueService) Link(ctx context.Context, req domain.LinkProductIs
 		}
 	}
 	if registered {
-		applyCaseTagRule(ctx, s.tagRule, req.CaseID)
 		sum, err := s.repo.GetSummary(ctx, workItemID)
+		if err == nil {
+			linkID, lerr := s.repo.ActiveLinkID(ctx, workItemID, req.CaseID)
+			if lerr != nil || linkID == "" {
+				slog.ErrorContext(ctx, "product issue link: reading the new link failed; no case note or GitHub comment", "caseId", req.CaseID, "workItemId", workItemID, "err", lerr)
+			} else {
+				s.linkEffects(ctx, kase, issueFromSummary(sum), linkID, email)
+			}
+		}
+		applyCaseTagRule(ctx, s.tagRule, req.CaseID)
 		return s.withStanding(sum), true, err
 	}
 	if workItemID == "" {
@@ -274,9 +424,39 @@ func (s *productIssueService) Link(ctx context.Context, req domain.LinkProductIs
 		// (the issue's node id is on another row).
 		return zero, false, &apierror.ConflictError{Msg: "This GitHub issue is already linked to another work item."}
 	}
-	created, err := s.repo.LinkExisting(ctx, workItemID, req.CaseID, email)
+	// A re-link of the same case stays a no-op even if the issue was resolved since.
+	existing, err := s.repo.ActiveLinkID(ctx, workItemID, req.CaseID)
 	if err != nil {
 		return zero, false, err
+	}
+	var target repository.ProductIssueLinkTarget
+	if existing == "" {
+		if target, err = s.repo.LinkTarget(ctx, workItemID); err != nil {
+			return zero, false, err
+		}
+		if err = s.validateLinkTarget(ctx, target); err != nil {
+			return zero, false, err
+		}
+	}
+	// LinkExisting runs on a re-link too: it writes nothing while the link is
+	// there, and re-creates it if a concurrent unlink removed it after the read
+	// above, so the answer never says "linked" for a case that is not.
+	linkID, created, err := s.repo.LinkExisting(ctx, workItemID, req.CaseID, email)
+	if err != nil {
+		return zero, false, err
+	}
+	effects := created
+	if created && existing != "" {
+		// That race: the target was not read above. Without it the note and the
+		// GitHub comment are skipped (logged); the link itself stands.
+		if target, err = s.repo.LinkTarget(ctx, workItemID); err != nil {
+			slog.ErrorContext(ctx, "product issue link: reading the issue for the case note failed", "caseId", req.CaseID, "workItemId", workItemID, "err", err)
+			effects = false
+		}
+	}
+	if effects {
+		s.linkEffects(ctx, kase, linkedIssue{workItemID: workItemID, number: target.Number, owner: target.Owner,
+			repository: target.Repository, issueNumber: target.IssueNumber, htmlURL: target.HTMLURL}, linkID, email)
 	}
 	applyCaseTagRule(ctx, s.tagRule, req.CaseID)
 	sum, err := s.repo.GetSummary(ctx, workItemID)
@@ -323,6 +503,11 @@ func (s *productIssueService) registerFromGitHub(ctx context.Context, req domain
 	// GitHub's issues API also lists pull requests, whose html_url has /pull/.
 	if strings.Contains(detail.HTMLURL, "/pull/") {
 		return "", &apierror.ValidationError{Msg: msgLinkPullRequest}
+	}
+	// A newly registered issue has no board status yet, so GitHub's state is its
+	// effective state.
+	if strings.EqualFold(detail.State, "closed") {
+		return "", &apierror.ConflictError{Msg: msgLinkIssueResolved, Code: apierror.CodeIssueResolved}
 	}
 
 	title := strings.TrimSpace(detail.Title)

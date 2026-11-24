@@ -187,15 +187,26 @@ func TestProductIssueUniqueConstraints(t *testing.T) {
 	piExec(t, ctx, tx, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id)
 		VALUES ($1, 'acme-org', 'product-repo', 8, 'I_node3')`, pi2)
 
-	// work_item_link: one active AFFECTS per from_id; an inactive one does not count.
+	// 0311 dropped the one-active-link-per-issue index.
+	if n := piScalar[int](t, ctx, tx, `SELECT count(*) FROM pg_indexes WHERE indexname = 'work_item_link_one_active_affects_key' AND schemaname = current_schema()`); n != 0 {
+		t.Errorf("the old index work_item_link_one_active_affects_key still exists")
+	}
+	if n := piScalar[int](t, ctx, tx, `SELECT count(*) FROM pg_indexes WHERE indexname = 'work_item_link_one_active_affects_per_case_key' AND schemaname = current_schema()`); n != 1 {
+		t.Errorf("the per-case index is missing")
+	}
+
+	// work_item_link: one active AFFECTS per (from_id, to_id); another case is
+	// accepted, and an inactive link does not count.
 	piExec(t, ctx, tx, `INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
 		VALUES ($1, $2, 'AFFECTS', 'CREATION', 'test', 'test')`, pi, cs)
-	piExpectUnique(t, ctx, tx, "work_item_link_one_active_affects_key",
-		`INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
-		 VALUES ($1, $2, 'AFFECTS', 'MANUAL', 'test', 'test')`, pi, cs2)
-	piExec(t, ctx, tx, `UPDATE work_item_link SET is_active = false WHERE from_id = $1`, pi)
 	piExec(t, ctx, tx, `INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
 		VALUES ($1, $2, 'AFFECTS', 'MANUAL', 'test', 'test')`, pi, cs2)
+	piExpectUnique(t, ctx, tx, "work_item_link_one_active_affects_per_case_key",
+		`INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
+		 VALUES ($1, $2, 'AFFECTS', 'MANUAL', 'test', 'test')`, pi, cs)
+	piExec(t, ctx, tx, `UPDATE work_item_link SET is_active = false WHERE from_id = $1 AND to_id = $2`, pi, cs)
+	piExec(t, ctx, tx, `INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
+		VALUES ($1, $2, 'AFFECTS', 'MANUAL', 'test', 'test')`, pi, cs)
 	if e := piExpectError(ctx, tx, `INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
 		VALUES ($1, $2, 'BLOCKS', 'MANUAL', 'test', 'test')`, pi2, cs); e == nil || e.Code != "23514" {
 		t.Errorf("an unknown link kind must violate the CHECK, got %v", e)

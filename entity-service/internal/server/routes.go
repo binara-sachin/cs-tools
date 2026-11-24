@@ -2873,8 +2873,9 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 			accessSvc), productCaseTagRule), gitInternalsSLA))
 		mux.HandleFunc("POST /cases/{id}/product-work-items", internalOnly(accessSvc, productWorkItemHandler.CreateProductWorkItem))
 		// Reads, manual link and unlink of product issues (internal callers only).
-		productIssueHandler := handler.NewProductIssueHandler(service.WithProductIssueCaseTagRule(service.NewProductIssueService(
-			engineeringClient, repository.NewProductIssueRepository(repository.NewScoped(db)), accessSvc), productCaseTagRule))
+		productIssueHandler := handler.NewProductIssueHandler(service.WithProductIssueLinkEffects(service.WithProductIssueCaseTagRule(service.NewProductIssueService(
+			engineeringClient, repository.NewProductIssueRepository(repository.NewScoped(db)), accessSvc), productCaseTagRule),
+			activeCaseSvc, repository.NewGitHubCommandRepository(repository.NewScoped(db))))
 		mux.HandleFunc("GET /cases/{id}/product-work-items", internalOnly(accessSvc, productIssueHandler.ListCaseProductWorkItems))
 		mux.HandleFunc("POST /cases/{id}/product-work-items/links", internalOnly(accessSvc, productIssueHandler.LinkProductWorkItem))
 		mux.HandleFunc("DELETE /cases/{id}/product-work-items/{workItemId}/link", internalOnly(accessSvc, productIssueHandler.UnlinkProductWorkItem))

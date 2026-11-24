@@ -17,6 +17,7 @@
 package notify
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -151,5 +152,44 @@ func TestRenderProductIssueReportLimits(t *testing.T) {
 	}
 	if !strings.Contains(body, "Showing the 20 oldest of 33 blocked cases.") {
 		t.Error("blocked cases not capped at 20 with a note")
+	}
+}
+
+// An issue linked to three cases is one row in the breached table and is named by
+// each of the three blocked cases.
+func TestRenderProductIssueReportIssueLinkedToManyCases(t *testing.T) {
+	raw := `{
+	  "totals": {"open": 1},
+	  "breachedOpen": [{
+	    "id": "i1", "number": "PI0000042", "title": "Shared outage", "owner": "acme", "repository": "prod", "issueNumber": 42,
+	    "boardStatus": "WAITING_ON_PRODUCT_TEAM", "priority": "P1", "openedOn": "2026-11-10T10:00:00Z",
+	    "case": {"id": "c1", "number": "CS0000001"},
+	    "linkedCases": [{"id": "c1", "number": "CS0000001"}, {"id": "c2", "number": "CS0000002"}, {"id": "c3", "number": "CS0000003"}],
+	    "sla": {"state": "BREACHED", "percentage": 130}
+	  }],
+	  "blockedCases": {"total": 3, "cases": [
+	    {"caseId": "c1", "caseNumber": "CS0000001", "subject": "s1", "oldestOpenedOn": "2026-11-10T10:00:00Z", "issues": [{"number": "PI0000042", "title": "Shared outage", "boardStatus": "WAITING_ON_PRODUCT_TEAM"}]},
+	    {"caseId": "c2", "caseNumber": "CS0000002", "subject": "s2", "oldestOpenedOn": "2026-11-10T10:00:00Z", "issues": [{"number": "PI0000042", "title": "Shared outage", "boardStatus": "WAITING_ON_PRODUCT_TEAM"}]},
+	    {"caseId": "c3", "caseNumber": "CS0000003", "subject": "s3", "oldestOpenedOn": "2026-11-10T10:00:00Z", "issues": [{"number": "PI0000042", "title": "Shared outage", "boardStatus": "WAITING_ON_PRODUCT_TEAM"}]}
+	  ]}
+	}`
+	var d productissuereport.Dashboard
+	if err := json.Unmarshal([]byte(raw), &d); err != nil {
+		t.Fatal(err)
+	}
+	if d.BreachedOpen[0].Case == nil || d.BreachedOpen[0].Case.Number != "CS0000001" {
+		t.Fatalf("item case = %+v, want the first (originating) case", d.BreachedOpen[0].Case)
+	}
+	body := RenderProductIssueReport(d, "week", nil, "https://portal.example.com")
+	if n := strings.Count(body, "acme/prod#42"); n != 1 {
+		t.Errorf("the issue row appears %d times, want once", n)
+	}
+	for _, c := range []string{"CS0000001", "CS0000002", "CS0000003"} {
+		if !strings.Contains(body, "/cases/"+strings.ToLower(map[string]string{"CS0000001": "c1", "CS0000002": "c2", "CS0000003": "c3"}[c])) || !strings.Contains(body, c) {
+			t.Errorf("blocked section lacks case %s", c)
+		}
+	}
+	if n := strings.Count(body, "PI0000042"); n != 3 {
+		t.Errorf("blocked cases name the issue %d times, want 3 (once per case)", n)
 	}
 }

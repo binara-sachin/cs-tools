@@ -846,7 +846,7 @@ func (s *productIssueSync) backfillIssue(ctx context.Context, run *backfillRun, 
 
 // fillKnownIssue adds the comments and board events a known issue lacks.
 func (s *productIssueSync) fillKnownIssue(ctx context.Context, run *backfillRun, issue engineeringentity.IssueDetail, link *repository.LinkedIssue) (time.Duration, error) {
-	if err := s.attachCaseIfUnmatched(ctx, run, issue, link.WorkItemID); err != nil {
+	if err := s.attachFooterCase(ctx, run, issue, link.WorkItemID); err != nil {
 		return 0, err
 	}
 	comments, board, wait, ok := s.readIssueSide(ctx, run, issue)
@@ -864,15 +864,14 @@ func (s *productIssueSync) fillKnownIssue(ctx context.Context, run *backfillRun,
 	return 0, nil
 }
 
-// attachCaseIfUnmatched re-attempts the footer match for a known product issue
-// that has no active AFFECTS link, with the rule a new issue is matched by, and
-// links it to the case it names (source BACKFILL), copying the case's account and
-// project onto the work item. A failed match leaves the issue as it is.
-func (s *productIssueSync) attachCaseIfUnmatched(ctx context.Context, run *backfillRun, issue engineeringentity.IssueDetail, workItemID string) error {
-	linked, err := s.repo.HasActiveCaseLink(ctx, workItemID)
-	if err != nil || linked {
-		return err
-	}
+// attachFooterCase re-attempts the footer match for a known product issue, with
+// the rule a new issue is matched by, and links the case it names (source
+// BACKFILL) unless the issue already has a link row to that case, active or not
+// (an unlink is never undone). Other links are never removed or replaced; the work
+// item takes the case's account and project only when it had no active link. A
+// failed match leaves the issue as it is. No work note or GitHub comment is
+// written for a backfill attach.
+func (s *productIssueSync) attachFooterCase(ctx context.Context, run *backfillRun, issue engineeringentity.IssueDetail, workItemID string) error {
 	var footer ProductIssueFooterInfo
 	if issue.Body != nil {
 		footer = ParseProductIssueFooter(*issue.Body)

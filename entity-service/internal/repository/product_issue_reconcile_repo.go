@@ -180,12 +180,12 @@ type ProductIssueReconcileRepository interface {
 	CaseIDByNumber(ctx context.Context, number string) (string, error)
 	// BackfillCreate registers an issue, its comments and its board history in one transaction.
 	BackfillCreate(ctx context.Context, p BackfillCreateParams) (BackfillCreateResult, error)
-	// HasActiveCaseLink reports whether the product issue has an active AFFECTS link.
-	HasActiveCaseLink(ctx context.Context, workItemID string) (bool, error)
-	// BackfillAttachCase gives an unmatched product issue its case: an AFFECTS link
-	// (source BACKFILL) and the case's account and project on the work item, as the
-	// create path writes them. It does nothing (false) when the issue got an active
-	// link meanwhile. The other rows of a product issue carry neither column.
+	// BackfillAttachCase links a known product issue to the case its footer names:
+	// an AFFECTS link (source BACKFILL). It does nothing (false) when the issue has
+	// any link row to that case, active or not, so an unlink is never undone; other
+	// links are never touched. The case's account and project are copied onto the
+	// work item only when the issue had no active link (otherwise it keeps its
+	// originating case's).
 	BackfillAttachCase(ctx context.Context, workItemID, caseID, actor string) (bool, error)
 	// BackfillFill adds the comments and board events a known issue lacks, and its
 	// description when none is stored and the read (issueUpdatedOn, nil when unknown)
@@ -611,17 +611,6 @@ func (r *productIssueReconcileRepo) BackfillCreate(ctx context.Context, p Backfi
 	return res, err
 }
 
-// HasActiveCaseLink implements ProductIssueReconcileRepository.
-func (r *productIssueReconcileRepo) HasActiveCaseLink(ctx context.Context, workItemID string) (bool, error) {
-	ctx = WithSystemIdentity(ctx)
-	var ok bool
-	if err := r.db.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM work_item_link WHERE from_id = $1::uuid AND kind = 'AFFECTS' AND is_active)`, workItemID).Scan(&ok); err != nil {
-		return false, fmt.Errorf("check active case link: %w", err)
-	}
-	return ok, nil
-}
-
 // BackfillAttachCase implements ProductIssueReconcileRepository.
 func (r *productIssueReconcileRepo) BackfillAttachCase(ctx context.Context, workItemID, caseID, actor string) (bool, error) {
 	if strings.TrimSpace(caseID) == "" {
@@ -632,11 +621,21 @@ func (r *productIssueReconcileRepo) BackfillAttachCase(ctx context.Context, work
 		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
 			return false, err
 		}
+		var hadLink, hadActive bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM work_item_link WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS'),
+			       EXISTS (SELECT 1 FROM work_item_link WHERE from_id = $1::uuid AND kind = 'AFFECTS' AND is_active)`,
+			workItemID, caseID).Scan(&hadLink, &hadActive); err != nil {
+			return false, fmt.Errorf("read existing links: %w", err)
+		}
+		if hadLink {
+			return false, nil
+		}
 		var linkID string
 		err := tx.QueryRow(ctx, `
 			INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by)
 			VALUES ($1::uuid, $2::uuid, 'AFFECTS', 'BACKFILL', $3, $3)
-			ON CONFLICT (from_id) WHERE kind = 'AFFECTS' AND is_active DO NOTHING
+			ON CONFLICT (from_id, to_id) WHERE kind = 'AFFECTS' AND is_active DO NOTHING
 			RETURNING id::TEXT`, workItemID, caseID, actor).Scan(&linkID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -644,10 +643,12 @@ func (r *productIssueReconcileRepo) BackfillAttachCase(ctx context.Context, work
 		if err != nil {
 			return false, fmt.Errorf("insert work item link: %w", err)
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE work_item wi SET account_id = c.account_id, project_id = c.project_id, updated_on = NOW(), updated_by = $3
-			  FROM work_item c WHERE wi.id = $1::uuid AND c.id = $2::uuid`, workItemID, caseID, actor); err != nil {
-			return false, fmt.Errorf("copy account and project from the case: %w", err)
+		if !hadActive {
+			if _, err := tx.Exec(ctx, `
+				UPDATE work_item wi SET account_id = c.account_id, project_id = c.project_id, updated_on = NOW(), updated_by = $3
+				  FROM work_item c WHERE wi.id = $1::uuid AND c.id = $2::uuid`, workItemID, caseID, actor); err != nil {
+				return false, fmt.Errorf("copy account and project from the case: %w", err)
+			}
 		}
 		return true, nil
 	})

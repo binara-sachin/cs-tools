@@ -72,7 +72,9 @@ type ProductIssueDashboardRow struct {
 	// LatestClosedEventOn is the newest board move (raw status set) into CLOSED.
 	LatestClosedEventOn *time.Time
 	// Case is nil when the issue has no active AFFECTS link (unmatched).
-	Case  *ProductIssueDashboardCase
+	Case *ProductIssueDashboardCase
+	// Cases are every case with an active AFFECTS link, the originating one first (Case is Cases[0] when set).
+	Cases []ProductIssueDashboardCase
 	Clock *ProductIssueClock
 }
 
@@ -146,21 +148,23 @@ type ProductIssueDashboardProduct struct {
 
 // ProductIssueDashboardItem is one issue in a list of the dashboard.
 type ProductIssueDashboardItem struct {
-	ID            string               `json:"id"`
-	Number        string               `json:"number"`
-	Title         string               `json:"title"`
-	ProductName   *string              `json:"productName"`
-	Owner         string               `json:"owner"`
-	Repository    string               `json:"repository"`
-	IssueNumber   int                  `json:"issueNumber"`
-	HTMLURL       *string              `json:"htmlUrl"`
-	BoardStatus   *string              `json:"boardStatus"`
-	Priority      *string              `json:"priority"`
-	OpenedOn      time.Time            `json:"openedOn"`
-	WocSince      *time.Time           `json:"wocSince"`
-	Case          *ProductIssueCaseRef `json:"case"`
-	OpenedByEmail *string              `json:"openedByEmail"`
-	SLA           ProductIssueSLA      `json:"sla"`
+	ID          string               `json:"id"`
+	Number      string               `json:"number"`
+	Title       string               `json:"title"`
+	ProductName *string              `json:"productName"`
+	Owner       string               `json:"owner"`
+	Repository  string               `json:"repository"`
+	IssueNumber int                  `json:"issueNumber"`
+	HTMLURL     *string              `json:"htmlUrl"`
+	BoardStatus *string              `json:"boardStatus"`
+	Priority    *string              `json:"priority"`
+	OpenedOn    time.Time            `json:"openedOn"`
+	WocSince    *time.Time           `json:"wocSince"`
+	Case        *ProductIssueCaseRef `json:"case"`
+	// LinkedCases are every case with an active AFFECTS link, originating first. Always an array.
+	LinkedCases   []ProductIssueCaseRef `json:"linkedCases"`
+	OpenedByEmail *string               `json:"openedByEmail"`
+	SLA           ProductIssueSLA       `json:"sla"`
 }
 
 // ProductIssueDashboardAgeBucket is one band of the waiting-on-CS ageing.

@@ -50,9 +50,20 @@ type ProductIssueCaseRef struct {
 	Number string `json:"number"`
 }
 
+// ProductIssueLinkedCase is one case a product issue has an active AFFECTS link to.
+type ProductIssueLinkedCase struct {
+	ID         string    `json:"id"`
+	Number     string    `json:"number"`
+	LinkSource string    `json:"linkSource"`
+	LinkedOn   time.Time `json:"linkedOn"`
+	// Originating is true for the link the issue was raised with (source CREATION).
+	Originating bool `json:"originating"`
+}
+
 // ProductIssueSummary is one product issue as the case list, the search and the
-// link answers show it. Case and the link fields are null for an issue with no
-// active AFFECTS link (unmatched).
+// link answers show it. Case and LinkSource/LinkedOn are the ORIGINATING link: the
+// CREATION link, else the earliest active link; null when there is no active link
+// (unmatched).
 type ProductIssueSummary struct {
 	ID             string               `json:"id"`
 	Number         string               `json:"number"`
@@ -67,6 +78,13 @@ type ProductIssueSummary struct {
 	LinkedOn       *time.Time           `json:"linkedOn"`
 	LastActivityOn *time.Time           `json:"lastActivityOn"`
 	LinkState      string               `json:"linkState"`
+	// LinkedCases are every case with an active AFFECTS link, the originating one
+	// (source CREATION) first, then by link time. Always an array.
+	LinkedCases []ProductIssueLinkedCase `json:"linkedCases"`
+	// ResolvedOrClosed is the effective state the s_dip rule uses: true when the
+	// issue is resolved or closed (a GitHub reopen newer than the board move counts
+	// as open). Such an issue cannot be linked to another case.
+	ResolvedOrClosed bool `json:"resolvedOrClosed"`
 	// SLA is the issue's resolution clock standing, computed at read time. Always an
 	// object; State is "NONE" when the issue has no clock.
 	SLA ProductIssueSLA `json:"sla"`

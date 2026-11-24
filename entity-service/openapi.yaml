@@ -9301,15 +9301,18 @@ paths:
     post:
       summary: Link a product issue to a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Gives exactly one of `workItemId`, or `owner`, `repository` and `issueNumber`. A known product
-        issue is linked with source MANUAL; linking one that already has the active link to this case is
-        idempotent (200, the existing link). One already linked to another case is a 409 `already_linked`
-        naming that case. An issue given by repository that has no product issue yet is read from GitHub
-        and registered (201): its repository must be in the product repository mapping, it must not be
-        labelled Type/Patch or patch (patches are not tracked) and must not be a pull request. Its priority
-        and category come from its labels and its opener, ABT team and public issue URL from the footer
-        lines of its body. The case may be in any state except closed (409). No work note is written and
-        nothing is written to GitHub.
+        Gives exactly one of `workItemId`, or `owner`, `repository` and `issueNumber`. A product issue may
+        be linked to many cases. A known product issue is linked with source MANUAL; linking one that
+        already has the active link to this case is idempotent (200, the existing link; nothing is written).
+        A new link answers 201 and writes a work note on the case and queues one GitHub comment on the
+        issue, "Also affects WSO2 case <number> (linked by <name>).", through the write-back queue. An
+        issue given by repository that has no product issue yet is read from GitHub and registered (201,
+        the same note and comment): its repository must be in the product repository mapping, it must not
+        be labelled Type/Patch or patch (patches are not tracked, 400), must not be a pull request, and
+        must not be closed on GitHub (409 `issue_resolved`). Refusals: a closed case is a 409
+        `case_closed`; a resolved or closed issue is a 409 `issue_resolved`; an issue whose GitHub link is
+        inactive is a 409 `link_inactive`; an issue being registered from a case right now is a 409
+        `request_in_progress`. The case may be in any other state.
       operationId: linkCaseProductWorkItem
       parameters:
         - name: id
@@ -9363,7 +9366,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "409":
-          description: The case is closed, the product issue is already linked to another case (`already_linked`), or the issue is being registered from a case right now (`request_in_progress`; retry shortly).
+          description: The case is closed (`case_closed`), the product issue is resolved or closed (`issue_resolved`), its GitHub link is inactive (`link_inactive`), or the issue is being registered from a case right now (`request_in_progress`; retry shortly).
           content:
             application/json:
               schema:
@@ -9396,8 +9399,10 @@ paths:
     delete:
       summary: Unlink a product issue from a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Deactivates the active AFFECTS link from the product issue to the case. The product issue then
-        appears among the unmatched issues of POST /product-work-items/search.
+        Deactivates the active AFFECTS link from the product issue to the case and writes a work note on
+        the case. Nothing is posted to GitHub. The link the issue was raised with (source CREATION, the
+        originating case's) is refused with a 409 `originating_link`. The product issue appears among the
+        unmatched issues of POST /product-work-items/search only when no active link remains.
       operationId: unlinkCaseProductWorkItem
       parameters:
         - name: id
@@ -9431,6 +9436,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
           description: No active link between the product issue and the case.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "409":
+          description: The link is the originating case's (source CREATION); it is never removed (`originating_link`).
           content:
             application/json:
               schema:
@@ -34220,7 +34231,7 @@ components:
 
     ProductIssueDashboardItem:
       type: object
-      required: [id, number, title, productName, owner, repository, issueNumber, htmlUrl, boardStatus, priority, openedOn, wocSince, case, openedByEmail, sla]
+      required: [id, number, title, productName, owner, repository, issueNumber, htmlUrl, boardStatus, priority, openedOn, wocSince, case, linkedCases, openedByEmail, sla]
       properties:
         id: {type: string, format: uuid}
         number: {type: string}
@@ -34239,6 +34250,11 @@ components:
         wocSince: {type: string, format: date-time, nullable: true, description: When the open issue began waiting on CS; null otherwise.}
         case:
           $ref: '#/components/schemas/ProductIssueCaseRef'
+        linkedCases:
+          type: array
+          description: Every case with an active link to the issue, the originating one (`case`) first. The blocked cases list names every open linked case.
+          items:
+            $ref: '#/components/schemas/ProductIssueCaseRef'
         openedByEmail: {type: string, nullable: true}
         sla:
           $ref: '#/components/schemas/ProductIssueSla'
@@ -34368,10 +34384,23 @@ components:
           items:
             $ref: '#/components/schemas/ProductIssueRecipient'
 
+    ProductIssueLinkedCase:
+      type: object
+      description: A case with an active AFFECTS link to a product issue.
+      required: [id, number, linkSource, linkedOn, originating]
+      properties:
+        id: {type: string, format: uuid}
+        number: {type: string}
+        linkSource: {type: string, enum: [CREATION, MANUAL, BACKFILL]}
+        linkedOn: {type: string, format: date-time}
+        originating: {type: boolean, description: True for the link the issue was raised with (source CREATION).}
+
     ProductIssueSummary:
       type: object
       description: >-
-        A product issue. `case`, `linkSource` and `linkedOn` are null for an unmatched issue.
+        A product issue. `case`, `linkSource` and `linkedOn` describe the originating link (source CREATION,
+        else the earliest active link); they are null for an unmatched issue. `linkedCases` lists every case
+        with an active link.
         `lastActivityOn` is the latest of the GitHub update time, the last comment and the last status event.
       properties:
         id: {type: string, format: uuid}
@@ -34391,6 +34420,16 @@ components:
         linkSource: {type: string, nullable: true, enum: [CREATION, MANUAL, BACKFILL]}
         linkedOn: {type: string, format: date-time, nullable: true}
         lastActivityOn: {type: string, format: date-time, nullable: true}
+        linkedCases:
+          type: array
+          description: Every case with an active AFFECTS link, the originating one first, then by link time. Empty when unmatched.
+          items:
+            $ref: '#/components/schemas/ProductIssueLinkedCase'
+        resolvedOrClosed:
+          type: boolean
+          description: >-
+            True when the issue is effectively resolved or closed (a GitHub reopen newer than the board move
+            counts as open). Such an issue cannot be linked to another case.
         linkState:
           type: string
           description: State of the GitHub link itself.
@@ -39635,9 +39674,12 @@ components:
             `link_inactive`, `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`,
             `not_failed` (409) and `unsupported_status` (400), and `idempotency_key_reused` (409; the key
             was used for another kind of action), and, on
-            POST /cases/{id}/product-work-items/links, `already_linked` (409: the product issue is linked to
-            another case, named in the message; nothing changed) and `request_in_progress` (409: the issue is
-            being registered from a case right now; retry shortly), and, on POST /incidents,
+            POST /cases/{id}/product-work-items/links, `case_closed`, `issue_resolved`, `link_inactive`
+            (409: the case is closed, the product issue is resolved or closed, or its GitHub link is inactive)
+            and `request_in_progress` (409: the issue is being registered from a case right now; retry
+            shortly), on DELETE /cases/{id}/product-work-items/{workItemId}/link, `originating_link` (409: the
+            link the issue was raised with is never removed), and `already_linked` is no longer returned (a
+            product issue may be linked to many cases), and, on POST /incidents,
             `incident_assignment_group_not_allowed` (400: an assignmentGroupId that is
             not an assignable active group; nothing created), and, on POST
             /incidents/{id}/specialist-handoffs, `incident_handoff_needs_assignee` (409:

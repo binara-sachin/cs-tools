@@ -13251,7 +13251,7 @@ clause is untouched. The ServiceNow service cannot ask upstream to omit it, so i
 Work item type `PRODUCT_ISSUE` (number series `PI`, migrations 0303-0305 and 100029): an
 issue in a product team's internal repository, raised from a support case. Tables:
 `product_issue` (extension), `github_issue_link` (the GitHub side, one row per GitHub-backed
-work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active per issue),
+work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active per (issue, case) pair since 0311, so an issue can affect many cases),
 `work_item_status_event` (status history, `dedupe_key` unique), `comment_github_ref`,
 `board_status_map` (one global map of board column → normalised status) and
 `work_item_creation_request` (idempotency of the create endpoint).
@@ -13346,16 +13346,22 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   events; `POST /product-work-items/search` filters on case, GitHub state, board statuses, owner/repository,
   `unmatched` (no active link, P-37) and `query` (PI number or title, `%`/`_` literal; digits also match the
   issue number), newest first. `POST /cases/{id}/product-work-items/links` takes `workItemId` or
-  `owner/repository/issueNumber`: a closed case is 409; a known issue is linked with source MANUAL (already linked
-  to this case: 200, to another: 409 `already_linked`); an unknown one must be in `product_repo_mapping` (any row),
+  `owner/repository/issueNumber`: a closed case is 409 `case_closed`; a known issue is linked with source MANUAL (already linked
+  to this case: 200, nothing written; to other cases: fine, one link per case; a resolved or closed issue is 409
+  `issue_resolved`, an inactive GitHub link 409 `link_inactive`, patch labels 422); an unknown one must be in `product_repo_mapping` (any row),
   is read once through `GetIssueDetail` (patch labels and pull requests refused) and registered in one transaction
   through the same insert as create (priority/category from labels, opener/ABT team/public URL from the body footer
   via `ParseProductIssueFooter`, last line wins; the footer email is stored in `opened_by_email` but
   never resolved to `opened_by_user_id`, since the body is user-editable), a unique-index violation being
   re-read, not a 500. An issue that a case's create request (PENDING or GITHUB_CREATED) already claims is
-  409 `request_in_progress` ("being registered from a case"), so a manual link cannot steal it. No work note,
-  no GitHub write. `DELETE /cases/{id}/product-work-items/{workItemId}/link` sets the active link inactive (404 if
-  none, 204 otherwise), leaving the issue unmatched.
+  409 `request_in_progress` ("being registered from a case"), so a manual link cannot steal it. A new link (201)
+  writes a case work note ("Linked to product issue ...") and queues one GitHub comment ("Also affects WSO2 case
+  <number> (linked by <name>).", idempotency key `case-link:<linkID>`) through the write-back queue, then runs the
+  s_dip rule; both effects are best effort. `DELETE /cases/{id}/product-work-items/{workItemId}/link` sets the
+  active link inactive (404 if none, 204 otherwise; 409 `originating_link` for the CREATION link), writes a case work
+  note and runs the s_dip rule; nothing goes to GitHub, and the issue is unmatched only when no active link remains.
+  `case`/`linkSource`/`linkedOn` of a summary are the originating link (CREATION, else the earliest active); `linkedCases`
+  lists all.
 - **Reconciliation and backfill** (`service/product_issue_reconcile.go`, `repository/product_issue_reconcile_repo.go`;
   same gate, `serviceOnly`: an internal service credential, a user token is refused). Both reuse the webhook branch's
   repository functions with the sources `RECONCILE` / `BACKFILL`, work against the request's deadline less a reserve of min(15 s, a quarter of the time left at the start; a 30 s budget with the full 15 s when there is no deadline) (a
@@ -13397,8 +13403,9 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
     work item's `wso2_id`, `Case number` = its `number`; both lines must be present, each resolve to exactly one case,
     and name the same case; anything else leaves it unmatched (registered with `Unmatched`, no account, project or
     AFFECTS link: the unmatched list; the create path and manual registration refuse an empty case id). A known issue
-    with no active AFFECTS link gets the same match re-attempted: on a match the link (source `BACKFILL`) and the
-    case's account and project on the work item are written.
+    gets its footer case attached (source `BACKFILL`) unless it already has a link row to that case, active or not;
+    it never removes or replaces links. The case's account and project are copied onto the work item only when the
+    issue had no active link.
 - **Write-back** (migration 0309 `github_command`, RLS 100031; `service/product_issue_write.go`,
   `service/product_issue_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
   `POST /product-work-items/{id}/comments` (`{body}`, 1-60000 chars), `/board-status` (`{status: WAITING_ON_PRODUCT_TEAM}`),

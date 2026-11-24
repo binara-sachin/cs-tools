@@ -50,7 +50,7 @@ func NewProductIssueDashboardRepository(db *Scoped) ProductIssueDashboardReposit
 // caseLikeStateColumn read the case's work item as wi. The case is open when it is a
 // case-like type and its state is not CLOSED (a case-like row with no state is open,
 // the convention of autoclosure_repo.go).
-const productIssueDashboardRowsSQL = `
+var productIssueDashboardRowsSQL = `
 	SELECT pwi.id::TEXT, pwi.number, pwi.subject,
 	       g.owner, g.repository, g.issue_number, g.html_url, g.github_state, g.board_status,
 	       g.board_project_number, g.labels,
@@ -73,8 +73,7 @@ const productIssueDashboardRowsSQL = `
 	       COALESCE(wi.type = ANY(` + caseLikeWorkItemTypes + `) AND ` + caseLikeStateColumn + ` IS DISTINCT FROM 'CLOSED', FALSE)
 	  FROM work_item pwi
 	  JOIN product_issue pi ON pi.id = pwi.id
-	  JOIN github_issue_link g ON g.work_item_id = pwi.id
-	  LEFT JOIN work_item_link l ON l.from_id = pwi.id AND l.kind = 'AFFECTS' AND l.is_active
+	  JOIN github_issue_link g ON g.work_item_id = pwi.id` + productIssueOriginLinkJoinFor("pwi") + `
 	  LEFT JOIN work_item wi ON wi.id = l.to_id
 	  LEFT JOIN "case" c ON c.id = wi.id
 	  ` + caseLikeJoins + `
@@ -125,6 +124,16 @@ func (r *productIssueDashboardRepo) ListRows(ctx context.Context) ([]domain.Prod
 	for i := range out {
 		ids[i] = out[i].ID
 	}
+	cases, err := r.listActiveCases(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range out {
+		out[i].Cases = cases[out[i].ID]
+		if out[i].Cases == nil {
+			out[i].Cases = []domain.ProductIssueDashboardCase{}
+		}
+	}
 	clocks, err := loadProductIssueClocks(ctx, r.db, ids)
 	if err != nil {
 		return nil, err
@@ -133,6 +142,37 @@ func (r *productIssueDashboardRepo) ListRows(ctx context.Context) ([]domain.Prod
 		out[i].Clock = clocks[out[i].ID]
 	}
 	return out, nil
+}
+
+// listActiveCases reads every active AFFECTS link of a product issue to a work
+// item, the originating one (source CREATION) first, keyed by product issue id.
+func (r *productIssueDashboardRepo) listActiveCases(ctx context.Context) (map[string][]domain.ProductIssueDashboardCase, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT l.from_id::TEXT, wi.id::TEXT, wi.number, wi.subject,
+		       COALESCE(wi.type = ANY(`+caseLikeWorkItemTypes+`) AND `+caseLikeStateColumn+` IS DISTINCT FROM 'CLOSED', FALSE)
+		  FROM work_item_link l
+		  JOIN work_item pwi ON pwi.id = l.from_id AND pwi.type = 'PRODUCT_ISSUE'
+		  JOIN work_item wi ON wi.id = l.to_id
+		  LEFT JOIN "case" c ON c.id = wi.id
+		  `+caseLikeJoins+`
+		 WHERE l.kind = 'AFFECTS' AND l.is_active
+		 ORDER BY l.from_id, (l.source = 'CREATION') DESC, l.created_on, l.id`)
+	if err != nil {
+		return nil, fmt.Errorf("list product issue dashboard cases: %w", err)
+	}
+	defer rows.Close()
+	out := map[string][]domain.ProductIssueDashboardCase{}
+	for rows.Next() {
+		var fromID string
+		var number, subject *string
+		var c domain.ProductIssueDashboardCase
+		if err := rows.Scan(&fromID, &c.ID, &number, &subject, &c.Open); err != nil {
+			return nil, fmt.Errorf("scan product issue dashboard case: %w", err)
+		}
+		c.Number, c.Subject = stringOrEmpty(number), stringOrEmpty(subject)
+		out[fromID] = append(out[fromID], c)
+	}
+	return out, rows.Err()
 }
 
 func (r *productIssueDashboardRepo) ListMappings(ctx context.Context) ([]domain.ProductIssueDashboardMapping, error) {

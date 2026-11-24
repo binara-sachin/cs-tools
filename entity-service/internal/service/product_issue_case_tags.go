@@ -217,3 +217,13 @@ func WithProductIssueCaseTagRule(svc ProductIssueService, rule ProductIssueCaseT
 	}
 	return svc
 }
+
+// WithProductIssueLinkEffects attaches what a link and an unlink write after they
+// commit: the case work note and the GitHub comment. Nil leaves them off.
+func WithProductIssueLinkEffects(svc ProductIssueService, cases productIssueLinkCases, commands productIssueLinkCommands) ProductIssueService {
+	if s, ok := svc.(*productIssueService); ok {
+		s.cases = cases
+		s.commands = commands
+	}
+	return svc
+}

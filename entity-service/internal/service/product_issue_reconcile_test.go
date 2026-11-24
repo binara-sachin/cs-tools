@@ -172,9 +172,6 @@ func (r *fakeSyncRepo) BackfillCreate(_ context.Context, p repository.BackfillCr
 	r.created = append(r.created, p)
 	return repository.BackfillCreateResult{WorkItemID: "wi", AlreadyLinked: r.createdAlready, CommentsInserted: len(p.Comments)}, nil
 }
-func (r *fakeSyncRepo) HasActiveCaseLink(_ context.Context, id string) (bool, error) {
-	return r.linked[id], nil
-}
 func (r *fakeSyncRepo) BackfillAttachCase(_ context.Context, id, caseID, _ string) (bool, error) {
 	r.attached[id] = caseID
 	return true, nil
@@ -860,7 +857,7 @@ func TestBackfill_KnownUnmatchedIssueGetsItsCaseWhenTheFooterNowMatches(t *testi
 	eng, repo, svc := backfillFixture()
 	repo.addLink(linkFor("wi-a", 1), "I_1") // unmatched, footer matches
 	repo.addLink(linkFor("wi-b", 2), "I_2") // unmatched, one footer line only
-	repo.addLink(linkFor("wi-c", 3), "I_3") // already linked to a case
+	repo.addLink(linkFor("wi-c", 3), "I_3") // already linked to a case: the footer's case is still offered to the repository, which refuses it when a link row to that case exists
 	repo.linked["wi-c"] = true
 	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
 		if q.State != "open" || q.Page > 1 {
@@ -876,8 +873,8 @@ func TestBackfill_KnownUnmatchedIssueGetsItsCaseWhenTheFooterNowMatches(t *testi
 	if err != nil || resp.AlreadyKnown != 3 || len(repo.filled) != 3 {
 		t.Fatalf("resp = %+v err=%v filled=%v", resp, err, repo.filled)
 	}
-	if len(repo.attached) != 1 || repo.attached["wi-a"] != "case-1" {
-		t.Errorf("attached = %v, want only wi-a -> case-1", repo.attached)
+	if len(repo.attached) != 2 || repo.attached["wi-a"] != "case-1" || repo.attached["wi-c"] != "case-2" {
+		t.Errorf("attached = %v, want wi-a -> case-1 and wi-c -> case-2 (an issue with another link gets the footer's case too)", repo.attached)
 	}
 	// A dry run attaches nothing.
 	repo.attached = map[string]string{}

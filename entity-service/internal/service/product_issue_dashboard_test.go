@@ -327,19 +327,25 @@ func TestDashboardBlockedCases(t *testing.T) {
 	}
 	a1 := dashRow(1) // blocks case A, opened 5 days ago
 	a1.Case, a1.OpenedOn = openCase("A"), dashNow.Add(-5*24*time.Hour)
+	a1.Cases = []domain.ProductIssueDashboardCase{*a1.Case}
 	a2 := dashRow(2) // second blocker of case A, opened later
 	a2.Case, a2.OpenedOn = openCase("A"), dashNow.Add(-1*24*time.Hour)
+	a2.Cases = []domain.ProductIssueDashboardCase{*a2.Case}
 	b1 := dashRow(3) // case B, opened 9 days ago, other product
 	b1.Owner, b1.Repository = "org", "is"
 	b1.Case, b1.OpenedOn = openCase("B"), dashNow.Add(-9*24*time.Hour)
+	b1.Cases = []domain.ProductIssueDashboardCase{*b1.Case}
 	closedCase := dashRow(4) // the case is closed: excluded
 	closedCase.Case = &domain.ProductIssueDashboardCase{ID: "C", Number: "CS-C", Subject: "closed", Open: false}
+	closedCase.Cases = []domain.ProductIssueDashboardCase{*closedCase.Case}
 	wocIssue := dashRow(5) // waits on CS: does not block
 	wocIssue.BoardStatus, wocIssue.BoardWaitsOn = sp("WAITING_ON_CS"), "CS"
 	wocIssue.Case = openCase("D")
+	wocIssue.Cases = []domain.ProductIssueDashboardCase{*wocIssue.Case}
 	resolved := dashRow(6) // resolved: does not block
 	resolved.BoardStatus, resolved.GitHubState, resolved.GitHubClosedOn = sp("RESOLVED"), "CLOSED", tp(dashNow.Add(-time.Hour))
 	resolved.Case = openCase("E")
+	resolved.Cases = []domain.ProductIssueDashboardCase{*resolved.Case}
 	inactiveLink := dashRow(7) // an inactive link is not loaded: Case is nil, the issue is unmatched
 	maps := []domain.ProductIssueDashboardMapping{
 		dashMap("API Manager", "org", "apim", "x", true, nil), dashMap("Identity Server", "org", "is", "y", true, nil),
@@ -366,8 +372,10 @@ func TestDashboardBlockedCases(t *testing.T) {
 	// A case blocked by issues of two products counts once in total, once per product.
 	x := dashRow(8)
 	x.Case = openCase("X")
+	x.Cases = []domain.ProductIssueDashboardCase{*x.Case}
 	y := dashRow(9)
 	y.Owner, y.Repository, y.Case = "org", "is", openCase("X")
+	y.Cases = []domain.ProductIssueDashboardCase{*y.Case}
 	d = dashBuild([]domain.ProductIssueDashboardRow{x, y}, maps)
 	if d.BlockedCases.Total != 1 || len(d.BlockedCases.ByProduct) != 2 || len(d.BlockedCases.Cases[0].Issues) != 2 {
 		t.Fatalf("shared case = %+v", d.BlockedCases)
@@ -385,6 +393,7 @@ func TestDashboardBlockedCasesCapAt50(t *testing.T) {
 		r := dashRow(i)
 		r.OpenedOn = dashNow.Add(-time.Duration(i) * time.Hour)
 		r.Case = &domain.ProductIssueDashboardCase{ID: fmt.Sprintf("c%02d", i), Number: fmt.Sprintf("CS%02d", i), Open: true}
+		r.Cases = []domain.ProductIssueDashboardCase{*r.Case}
 		rows = append(rows, r)
 	}
 	d := dashBuild(rows, nil)
@@ -502,6 +511,7 @@ func TestDashboardNonStandardAndUnmatched(t *testing.T) {
 	other := dashRow(1)
 	other.BoardStatus = sp("OTHER")
 	other.Case = &domain.ProductIssueDashboardCase{ID: "c", Number: "CS1", Open: true}
+	other.Cases = []domain.ProductIssueDashboardCase{*other.Case}
 	resolvedOther := dashRow(2)
 	resolvedOther.BoardStatus, resolvedOther.GitHubState = sp("OTHER"), "CLOSED"
 	d := dashBuild([]domain.ProductIssueDashboardRow{other, resolvedOther}, nil)

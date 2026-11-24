@@ -197,10 +197,21 @@ const (
 	CodeRequestInProgress = "request_in_progress"
 )
 
-// CodeAlreadyLinked is the 409 for linking a product issue that already has an
-// active link to another case (POST /cases/{id}/product-work-items/links). The
-// message names that case; nothing was changed.
+// CodeAlreadyLinked was the 409 for linking a product issue that already had an
+// active link to another case. The link route no longer returns it (an issue may
+// affect many cases); the constant stays for compatibility.
 const CodeAlreadyLinked = "already_linked"
+
+// Refusals of the product issue link routes (POST /cases/{id}/product-work-items/links,
+// DELETE /cases/{id}/product-work-items/{workItemId}/link). Nothing was changed.
+const (
+	// CodeCaseClosed: the case is closed.
+	CodeCaseClosed = "case_closed"
+	// CodeIssueResolved: the product issue is resolved or closed.
+	CodeIssueResolved = "issue_resolved"
+	// CodeOriginatingLink: the case is the one the issue was raised from; that link is never removed.
+	CodeOriginatingLink = "originating_link"
+)
 
 // Refusals of the product issue write-back routes (POST /product-work-items/{id}/
 // comments, /board-status, /close and /commands/{commandId}/retry). Nothing was

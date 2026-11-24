@@ -49,12 +49,16 @@ type fakePIRepo struct {
 
 	linkCreated bool
 	linkErr     error
+	activeLink  string                             // ActiveLinkID's answer: "" = no active link to the case
+	target      *repository.ProductIssueLinkTarget // LinkTarget's answer; nil = open, ACTIVE, no labels
+	targetErr   error
 	linkCalls   []string // "workItemID->caseID"
 	registerErr error
 	registered  []repository.ManualRegisterParams
 	registerID  string
 	detail      domain.ProductIssueDetail
 	unlinkOK    bool
+	unlinkErr   error
 	unlinkArgs  []string
 }
 
@@ -91,9 +95,22 @@ func (f *fakePIRepo) MappedRepository(_ context.Context, o, r string) (string, s
 func (f *fakePIRepo) IssueBeingCreated(context.Context, string, string, int) (bool, error) {
 	return f.beingCreated, f.beingCreatedErr
 }
-func (f *fakePIRepo) LinkExisting(_ context.Context, wi, caseID, _ string) (bool, error) {
+func (f *fakePIRepo) LinkExisting(_ context.Context, wi, caseID, _ string) (string, bool, error) {
 	f.linkCalls = append(f.linkCalls, wi+"->"+caseID)
-	return f.linkCreated, f.linkErr
+	return "link-1", f.linkCreated, f.linkErr
+}
+func (f *fakePIRepo) ActiveLinkID(context.Context, string, string) (string, error) {
+	return f.activeLink, nil
+}
+func (f *fakePIRepo) LinkTarget(_ context.Context, wi string) (repository.ProductIssueLinkTarget, error) {
+	if f.targetErr != nil {
+		return repository.ProductIssueLinkTarget{}, f.targetErr
+	}
+	if f.target != nil {
+		return *f.target, nil
+	}
+	return repository.ProductIssueLinkTarget{WorkItemID: wi, Number: "PI0000001", Owner: "example-org", Repository: "is",
+		IssueNumber: 42, LinkState: "ACTIVE", Labels: []string{}}, nil
 }
 func (f *fakePIRepo) RegisterManualProductIssue(_ context.Context, p repository.ManualRegisterParams) (string, error) {
 	f.registered = append(f.registered, p)
@@ -101,7 +118,7 @@ func (f *fakePIRepo) RegisterManualProductIssue(_ context.Context, p repository.
 }
 func (f *fakePIRepo) Unlink(_ context.Context, caseID, wi, actor string) (bool, error) {
 	f.unlinkArgs = []string{caseID, wi, actor}
-	return f.unlinkOK, nil
+	return f.unlinkOK, f.unlinkErr
 }
 
 type piEnv struct {
@@ -147,24 +164,61 @@ func TestProductIssueLink_ByWorkItemID(t *testing.T) {
 	})
 	t.Run("already linked to this case is idempotent", func(t *testing.T) {
 		e := newPIEnv()
-		e.repo.linkCreated = false
+		e.repo.activeLink = "link-0"
+		// LinkExisting still runs (a concurrent unlink could have removed the link);
+		// it reports created=false, so nothing is written.
+		_, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
+		if err != nil || created || len(e.repo.linkCalls) != 1 {
+			t.Fatalf("created=%v err=%v calls=%v", created, err, e.repo.linkCalls)
+		}
+	})
+	t.Run("an already-linked case re-linking a resolved issue stays a no-op", func(t *testing.T) {
+		e := newPIEnv()
+		e.repo.activeLink = "link-0"
+		e.repo.target = &repository.ProductIssueLinkTarget{ResolvedOrClosed: true, LinkState: "ACTIVE"}
 		_, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
 		if err != nil || created {
 			t.Fatalf("created=%v err=%v", created, err)
 		}
 	})
-	t.Run("linked to another case is a 409 already_linked", func(t *testing.T) {
+	t.Run("an issue linked to another case links to this one too", func(t *testing.T) {
 		e := newPIEnv()
-		e.repo.linkErr = &apierror.ConflictError{Msg: "This product issue is already linked to case CS9.", Code: apierror.CodeAlreadyLinked}
+		e.repo.linkCreated = true // the repository inserts: other cases' links do not matter
+		_, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
+		if err != nil || !created || len(e.repo.linkCalls) != 1 {
+			t.Fatalf("created=%v err=%v calls=%v", created, err, e.repo.linkCalls)
+		}
+	})
+	t.Run("a resolved issue is a 409 issue_resolved", func(t *testing.T) {
+		e := newPIEnv()
+		e.repo.target = &repository.ProductIssueLinkTarget{ResolvedOrClosed: true, LinkState: "ACTIVE"}
 		_, _, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
 		var ce *apierror.ConflictError
-		if !errors.As(err, &ce) || ce.Code != apierror.CodeAlreadyLinked || !strings.Contains(ce.Msg, "CS9") {
+		if !errors.As(err, &ce) || ce.Code != apierror.CodeIssueResolved || len(e.repo.linkCalls) != 0 {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("an inactive GitHub link is a 409 link_inactive", func(t *testing.T) {
+		e := newPIEnv()
+		e.repo.target = &repository.ProductIssueLinkTarget{LinkState: "DELETED"}
+		_, _, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
+		var ce *apierror.ConflictError
+		if !errors.As(err, &ce) || ce.Code != apierror.CodeLinkInactive {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a patch issue is refused", func(t *testing.T) {
+		e := newPIEnv()
+		e.repo.target = &repository.ProductIssueLinkTarget{LinkState: "ACTIVE", Labels: []string{"Type/Patch"}}
+		_, _, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
+		var ve *apierror.ValidationError
+		if !errors.As(err, &ve) {
 			t.Fatalf("err = %v", err)
 		}
 	})
 	t.Run("not a product issue is a 404", func(t *testing.T) {
 		e := newPIEnv()
-		e.repo.linkErr = &apierror.NotFoundError{Msg: "product issue not found"}
+		e.repo.targetErr = &apierror.NotFoundError{Msg: "product issue not found"}
 		_, _, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1})
 		var nfe *apierror.NotFoundError
 		if !errors.As(err, &nfe) {
@@ -281,16 +335,16 @@ func TestProductIssueLink_RegisterRefusals(t *testing.T) {
 	})
 }
 
-func TestProductIssueLink_ClosedIssueKeepsItsState(t *testing.T) {
+// A closed GitHub issue is not registered: a newly registered issue has no board
+// status, so GitHub's state is its effective state and it is resolved.
+func TestProductIssueLink_ClosedIssueIsRefused(t *testing.T) {
 	e := newPIEnv()
 	reason, closed := "completed", "2026-11-03T10:00:00Z"
 	e.eng.detail.State, e.eng.detail.StateReason, e.eng.detail.ClosedAt = "closed", &reason, &closed
-	if _, _, err := e.link(byIssue()); err != nil {
-		t.Fatal(err)
-	}
-	p := e.repo.registered[0]
-	if p.State != "CLOSED" || p.StateReason != "completed" || p.GitHubClosedOn == nil {
-		t.Errorf("params = %+v", p)
+	_, _, err := e.link(byIssue())
+	var ce *apierror.ConflictError
+	if !errors.As(err, &ce) || ce.Code != apierror.CodeIssueResolved || len(e.repo.registered) != 0 {
+		t.Fatalf("err = %v registered=%d", err, len(e.repo.registered))
 	}
 }
 
@@ -308,13 +362,13 @@ func TestProductIssueLink_RaceReReads(t *testing.T) {
 	if len(e.repo.linkCalls) != 1 || e.repo.linkCalls[0] != piItem2+"->"+pwCaseID {
 		t.Errorf("link calls = %v", e.repo.linkCalls)
 	}
-	// The winner is linked to another case: that is the already_linked answer.
+	// The winner is linked to another case: this case is linked too.
 	e = newPIEnv()
 	e.repo.byIssue = []string{"", piItem2}
 	e.repo.registerErr = repository.ErrGitHubIssueAlreadyLinked
-	e.repo.linkErr = &apierror.ConflictError{Msg: "linked to CS9", Code: apierror.CodeAlreadyLinked}
-	if _, _, err := e.link(byIssue()); err == nil || !strings.Contains(err.Error(), "CS9") {
-		t.Errorf("err = %v", err)
+	e.repo.linkCreated = true
+	if _, created, err := e.link(byIssue()); err != nil || !created {
+		t.Errorf("created=%v err=%v", created, err)
 	}
 	// Refused but nothing to re-read (node id clash): a 409, never a 500.
 	e = newPIEnv()
@@ -378,6 +432,12 @@ func TestProductIssueUnlink(t *testing.T) {
 	var nfe *apierror.NotFoundError
 	if err := e.svc.Unlink(pwCtx(), pwCaseID, piItem1); !errors.As(err, &nfe) {
 		t.Errorf("no active link: %v", err)
+	}
+	// The originating case's link is never removed: 409 originating_link.
+	e.repo.unlinkErr = repository.ErrOriginatingCaseLink
+	var ce *apierror.ConflictError
+	if err := e.svc.Unlink(pwCtx(), pwCaseID, piItem1); !errors.As(err, &ce) || ce.Code != apierror.CodeOriginatingLink {
+		t.Errorf("originating link: %v", err)
 	}
 }
 
@@ -459,4 +519,136 @@ func TestProductIssueGet_ParsesTheIssueInfoFromTheDescription(t *testing.T) {
 	if err != nil || d.Description != nil || d.IssueInfo != nil {
 		t.Errorf("no body: description=%v issueInfo=%v err=%v", d.Description, d.IssueInfo, err)
 	}
+}
+
+// fakePILinkCommands records the GitHub comments a link queues.
+type fakePILinkCommands struct {
+	inputs []repository.PortalCommentInput
+	err    error
+}
+
+func (f *fakePILinkCommands) InsertPortalComment(_ context.Context, in repository.PortalCommentInput) (repository.PortalCommentResult, error) {
+	f.inputs = append(f.inputs, in)
+	return repository.PortalCommentResult{}, f.err
+}
+func (f *fakePILinkCommands) UserDisplayName(context.Context, string) (string, error) {
+	return "", nil
+}
+
+func newPIEffectsEnv() (*piEnv, *fakePWCases, *fakePILinkCommands) {
+	e := newPIEnv()
+	cases, cmds := &fakePWCases{}, &fakePILinkCommands{}
+	e.svc = WithProductIssueLinkEffects(e.svc, cases, cmds)
+	return e, cases, cmds
+}
+
+func TestProductIssueLinkEffects(t *testing.T) {
+	t.Run("a new link writes one case note and queues one GitHub comment", func(t *testing.T) {
+		e, cases, cmds := newPIEffectsEnv()
+		e.repo.linkCreated = true
+		if _, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1}); err != nil || !created {
+			t.Fatalf("created=%v err=%v", created, err)
+		}
+		if len(cases.notes) != 1 || !strings.HasPrefix(cases.notes[0], "Linked to product issue example-org/is#42 (PI0000001) by ") {
+			t.Errorf("notes = %q", cases.notes)
+		}
+		if len(cmds.inputs) != 1 || cmds.inputs[0].IdempotencyKey != "case-link:link-1" || cmds.inputs[0].WorkItemID != piItem1 ||
+			cmds.inputs[0].GitHubBody != "Also affects WSO2 case CS1 (linked by "+pwEmail+")." {
+			t.Errorf("commands = %+v", cmds.inputs)
+		}
+	})
+	t.Run("a same-case re-link writes nothing", func(t *testing.T) {
+		e, cases, cmds := newPIEffectsEnv()
+		e.repo.activeLink = "link-0"
+		if _, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1}); err != nil || created {
+			t.Fatalf("created=%v err=%v", created, err)
+		}
+		if len(cases.notes) != 0 || len(cmds.inputs) != 0 {
+			t.Errorf("notes=%q commands=%+v", cases.notes, cmds.inputs)
+		}
+	})
+	t.Run("a concurrent request that linked first writes nothing", func(t *testing.T) {
+		e, cases, cmds := newPIEffectsEnv()
+		e.repo.linkCreated = false // LinkExisting found the active link another request made
+		if _, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1}); err != nil || created {
+			t.Fatalf("created=%v err=%v", created, err)
+		}
+		if len(cases.notes) != 0 || len(cmds.inputs) != 0 {
+			t.Errorf("notes=%q commands=%+v", cases.notes, cmds.inputs)
+		}
+	})
+	t.Run("no refusal writes a note or a comment", func(t *testing.T) {
+		refusals := map[string]func(r *fakePIRepo){
+			"closed case": func(r *fakePIRepo) { r.kase.State = domain.CaseStateClosed },
+			"resolved": func(r *fakePIRepo) {
+				r.target = &repository.ProductIssueLinkTarget{ResolvedOrClosed: true, LinkState: "ACTIVE"}
+			},
+			"patch": func(r *fakePIRepo) {
+				r.target = &repository.ProductIssueLinkTarget{LinkState: "ACTIVE", Labels: []string{"Type/Patch"}}
+			},
+			"link inactive": func(r *fakePIRepo) { r.target = &repository.ProductIssueLinkTarget{LinkState: "DELETED"} },
+			"in flight":     func(r *fakePIRepo) { r.beingCreated = true },
+			"not found":     func(r *fakePIRepo) { r.targetErr = &apierror.NotFoundError{Msg: "product issue not found"} },
+		}
+		for name, setup := range refusals {
+			e, cases, cmds := newPIEffectsEnv()
+			e.repo.linkCreated = true
+			setup(e.repo)
+			if _, _, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1}); err == nil {
+				t.Errorf("%s: no error", name)
+			}
+			if len(e.repo.linkCalls) != 0 || len(cases.notes) != 0 || len(cmds.inputs) != 0 {
+				t.Errorf("%s: link calls %v, notes %q, commands %+v", name, e.repo.linkCalls, cases.notes, cmds.inputs)
+			}
+		}
+	})
+	t.Run("a failing note or queue never fails the request", func(t *testing.T) {
+		e, cases, cmds := newPIEffectsEnv()
+		e.repo.linkCreated = true
+		cases.noteErr = errors.New("note failed")
+		cmds.err = errors.New("queue failed")
+		if _, created, err := e.link(domain.LinkProductIssueRequest{WorkItemID: piItem1}); err != nil || !created {
+			t.Fatalf("created=%v err=%v", created, err)
+		}
+		if len(cases.notes) != 1 || len(cmds.inputs) != 1 {
+			t.Errorf("both effects must be attempted: notes=%q commands=%+v", cases.notes, cmds.inputs)
+		}
+	})
+}
+
+func TestProductIssueUnlinkEffects(t *testing.T) {
+	t.Run("an unlink writes a case note and queues nothing", func(t *testing.T) {
+		e, cases, cmds := newPIEffectsEnv()
+		e.repo.unlinkOK = true
+		if err := e.svc.Unlink(pwCtx(), pwCaseID, piItem1); err != nil {
+			t.Fatal(err)
+		}
+		if len(cases.notes) != 1 || !strings.HasPrefix(cases.notes[0], "Unlinked from product issue ") || len(cmds.inputs) != 0 {
+			t.Errorf("notes=%q commands=%+v", cases.notes, cmds.inputs)
+		}
+	})
+	t.Run("the originating link is a 409 originating_link with no note", func(t *testing.T) {
+		e, cases, cmds := newPIEffectsEnv()
+		e.repo.unlinkErr = repository.ErrOriginatingCaseLink
+		var ce *apierror.ConflictError
+		err := e.svc.Unlink(pwCtx(), pwCaseID, piItem1)
+		if !errors.As(err, &ce) || ce.Code != apierror.CodeOriginatingLink || len(cases.notes) != 0 || len(cmds.inputs) != 0 {
+			t.Fatalf("err=%v notes=%q commands=%+v", err, cases.notes, cmds.inputs)
+		}
+	})
+	t.Run("no active link is a 404 with no note", func(t *testing.T) {
+		e, cases, _ := newPIEffectsEnv()
+		var nfe *apierror.NotFoundError
+		if err := e.svc.Unlink(pwCtx(), pwCaseID, piItem1); !errors.As(err, &nfe) || len(cases.notes) != 0 {
+			t.Fatalf("err=%v notes=%q", err, cases.notes)
+		}
+	})
+	t.Run("a failing note never fails the unlink", func(t *testing.T) {
+		e, cases, _ := newPIEffectsEnv()
+		e.repo.unlinkOK = true
+		cases.noteErr = errors.New("note failed")
+		if err := e.svc.Unlink(pwCtx(), pwCaseID, piItem1); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
