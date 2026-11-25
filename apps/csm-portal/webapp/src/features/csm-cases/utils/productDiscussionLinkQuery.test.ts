@@ -15,11 +15,11 @@
 // under the License.
 
 import { describe, expect, it } from "vitest";
-import { parseProductIssueLinkQuery } from "@features/csm-cases/utils/productIssueLinkQuery";
+import { parseProductDiscussionLinkQuery } from "@features/csm-cases/utils/productDiscussionLinkQuery";
 
-describe("parseProductIssueLinkQuery", () => {
+describe("parseProductDiscussionLinkQuery", () => {
   it("parses a full issue URL", () => {
-    expect(parseProductIssueLinkQuery("https://github.com/wso2/product-is/issues/12")).toEqual({
+    expect(parseProductDiscussionLinkQuery("https://github.com/wso2/product-is/issues/12")).toEqual({
       kind: "url",
       owner: "wso2",
       repository: "product-is",
@@ -29,26 +29,26 @@ describe("parseProductIssueLinkQuery", () => {
 
   it("parses a URL without a scheme, with a trailing slash, fragment or query", () => {
     const want = { kind: "url", owner: "wso2", repository: "product-is", issueNumber: 12 };
-    expect(parseProductIssueLinkQuery("github.com/wso2/product-is/issues/12")).toEqual(want);
-    expect(parseProductIssueLinkQuery("https://github.com/wso2/product-is/issues/12/")).toEqual(want);
+    expect(parseProductDiscussionLinkQuery("github.com/wso2/product-is/issues/12")).toEqual(want);
+    expect(parseProductDiscussionLinkQuery("https://github.com/wso2/product-is/issues/12/")).toEqual(want);
     expect(
-      parseProductIssueLinkQuery("https://github.com/wso2/product-is/issues/12#issuecomment-1"),
+      parseProductDiscussionLinkQuery("https://github.com/wso2/product-is/issues/12#issuecomment-1"),
     ).toEqual(want);
-    expect(parseProductIssueLinkQuery("https://github.com/wso2/product-is/issues/12?x=1")).toEqual(want);
+    expect(parseProductDiscussionLinkQuery("https://github.com/wso2/product-is/issues/12?x=1")).toEqual(want);
   });
 
   it("treats a pull request URL as text", () => {
     const url = "https://github.com/wso2/product-is/pull/12";
-    expect(parseProductIssueLinkQuery(url)).toEqual({ kind: "text", query: url });
+    expect(parseProductDiscussionLinkQuery(url)).toEqual({ kind: "text", query: url });
   });
 
   it("parses repo#12 and owner/repo#12", () => {
-    expect(parseProductIssueLinkQuery("product-is#12")).toEqual({
+    expect(parseProductDiscussionLinkQuery("product-is#12")).toEqual({
       kind: "ref",
       repository: "product-is",
       issueNumber: 12,
     });
-    expect(parseProductIssueLinkQuery(" wso2/product-is#12 ")).toEqual({
+    expect(parseProductDiscussionLinkQuery(" wso2/product-is#12 ")).toEqual({
       kind: "ref",
       owner: "wso2",
       repository: "product-is",
@@ -56,14 +56,14 @@ describe("parseProductIssueLinkQuery", () => {
     });
   });
 
-  it("returns text for a PI number, words and a bare number", () => {
-    expect(parseProductIssueLinkQuery("PI0000012")).toEqual({ kind: "text", query: "PI0000012" });
-    expect(parseProductIssueLinkQuery("  login fails ")).toEqual({ kind: "text", query: "login fails" });
-    expect(parseProductIssueLinkQuery("123")).toEqual({ kind: "text", query: "123" });
+  it("returns text for a PD number, words and a bare number", () => {
+    expect(parseProductDiscussionLinkQuery("PD0000012")).toEqual({ kind: "text", query: "PD0000012" });
+    expect(parseProductDiscussionLinkQuery("  login fails ")).toEqual({ kind: "text", query: "login fails" });
+    expect(parseProductDiscussionLinkQuery("123")).toEqual({ kind: "text", query: "123" });
   });
 
   it("returns empty for blank input", () => {
-    expect(parseProductIssueLinkQuery("   ")).toEqual({ kind: "empty" });
-    expect(parseProductIssueLinkQuery("")).toEqual({ kind: "empty" });
+    expect(parseProductDiscussionLinkQuery("   ")).toEqual({ kind: "empty" });
+    expect(parseProductDiscussionLinkQuery("")).toEqual({ kind: "empty" });
   });
 });

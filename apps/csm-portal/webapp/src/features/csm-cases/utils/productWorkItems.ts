@@ -16,9 +16,9 @@
 
 import type {
   ProductGitHubCommand,
-  ProductIssueSla,
-  ProductIssueSlaState,
-  ProductIssueSummary,
+  ProductDiscussionSla,
+  ProductDiscussionSlaState,
+  ProductDiscussionSummary,
   ProductLinkState,
 } from "@features/csm-cases/types/productWorkItems";
 
@@ -34,10 +34,10 @@ const BOARD_STATUS_LABELS: Record<string, string> = {
   CLOSED: "Closed",
 };
 
-/** Readable status of a product issue: the board status when there is one
+/** Readable status of a product discussion: the board status when there is one
  * (`OTHER` shows the raw column name), otherwise the GitHub open/closed state. */
-export function productIssueStatusLabel(
-  item: Pick<ProductIssueSummary, "boardStatus" | "boardStatusRaw" | "github">,
+export function productDiscussionStatusLabel(
+  item: Pick<ProductDiscussionSummary, "boardStatus" | "boardStatusRaw" | "github">,
 ): string {
   const board = item.boardStatus;
   if (board === "OTHER") return item.boardStatusRaw?.trim() || "Other";
@@ -45,8 +45,8 @@ export function productIssueStatusLabel(
   return item.github.state === "CLOSED" ? "Closed" : "Open";
 }
 
-export function productIssueStatusColor(
-  item: Pick<ProductIssueSummary, "boardStatus" | "github">,
+export function productDiscussionStatusColor(
+  item: Pick<ProductDiscussionSummary, "boardStatus" | "github">,
 ): ProductStatusColor {
   switch (item.boardStatus) {
     case "IN_PROGRESS":
@@ -95,7 +95,7 @@ export function productHistorySourceLabel(source: string): string {
   return SOURCE_LABELS[source] ?? source;
 }
 
-const SLA_STATE_LABELS: Record<ProductIssueSlaState, string> = {
+const SLA_STATE_LABELS: Record<ProductDiscussionSlaState, string> = {
   NONE: "No SLA",
   OK: "OK",
   AT_RISK: "At risk",
@@ -106,7 +106,7 @@ const SLA_STATE_LABELS: Record<ProductIssueSlaState, string> = {
 
 // Same colours the case page's SLA table uses: running info, paused warning,
 // completed success, breached error; at risk (>= 75% consumed) is warning there too.
-const SLA_STATE_ROLES: Record<ProductIssueSlaState, ProductStatusColor> = {
+const SLA_STATE_ROLES: Record<ProductDiscussionSlaState, ProductStatusColor> = {
   NONE: "default",
   OK: "info",
   AT_RISK: "warning",
@@ -115,11 +115,11 @@ const SLA_STATE_ROLES: Record<ProductIssueSlaState, ProductStatusColor> = {
   BREACHED: "error",
 };
 
-export function productSlaLabel(state: ProductIssueSlaState | undefined): string {
+export function productSlaLabel(state: ProductDiscussionSlaState | undefined): string {
   return (state && SLA_STATE_LABELS[state]) || SLA_STATE_LABELS.NONE;
 }
 
-export function productSlaRole(state: ProductIssueSlaState | undefined): ProductStatusColor {
+export function productSlaRole(state: ProductDiscussionSlaState | undefined): ProductStatusColor {
   return (state && SLA_STATE_ROLES[state]) || "default";
 }
 
@@ -134,7 +134,7 @@ export function formatSlaDuration(seconds: number): string {
 }
 
 /** "10h of 24h", plus ", business hours, IST" for the 12x5 schedule. Null for NONE. */
-export function productSlaConsumedText(sla: ProductIssueSla | null | undefined): string | null {
+export function productSlaConsumedText(sla: ProductDiscussionSla | null | undefined): string | null {
   if (!sla || sla.state === "NONE") return null;
   const base = `${formatSlaDuration(sla.consumedSeconds)} of ${formatSlaDuration(sla.budgetSeconds)}`;
   return sla.schedule === "CS 12x5 IST" ? `${base} (business hours, IST)` : base;

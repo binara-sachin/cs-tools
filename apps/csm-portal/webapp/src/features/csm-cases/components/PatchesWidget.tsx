@@ -26,10 +26,10 @@ interface PatchesWidgetProps {
 
 /**
  * Placeholder for the case's patches (not available yet: no data, actions or
- * refresh). It follows the product issues feature's visibility exactly: with
- * git internals off the product-issues route answers 404 (the hook yields
+ * refresh). It follows the product discussions feature's visibility exactly: with
+ * git internals off the product-discussions route answers 404 (the hook yields
  * `null`) and a 403 means not an internal caller, so in both cases nothing is
- * rendered. It reads the same query as `ProductIssuesWidget`, so it adds no
+ * rendered. It reads the same query as `ProductDiscussionsWidget`, so it adds no
  * request.
  */
 export function PatchesWidget({ caseId }: PatchesWidgetProps): JSX.Element | null {

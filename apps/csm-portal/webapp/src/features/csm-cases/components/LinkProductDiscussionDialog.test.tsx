@@ -26,12 +26,12 @@ vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock }),
 }));
 
-import LinkProductIssueDialog from "@features/csm-cases/components/LinkProductIssueDialog";
+import LinkProductDiscussionDialog from "@features/csm-cases/components/LinkProductDiscussionDialog";
 
 function issue(over: Record<string, unknown> = {}) {
   return {
     id: "wi-1",
-    number: "PI0000001",
+    number: "PD0000001",
     title: "Login fails",
     github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "OPEN" },
     boardStatus: "WAITING_ON_PRODUCT_TEAM",
@@ -58,7 +58,7 @@ function setup(props: { productName?: string } = { productName: "WSO2 Identity S
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <LinkProductIssueDialog
+      <LinkProductDiscussionDialog
         caseId="case-1"
         caseNumber="CS0000001"
         productName={props.productName}
@@ -74,7 +74,7 @@ function type(text: string): void {
   fireEvent.change(screen.getByRole("combobox"), { target: { value: text } });
 }
 
-describe("LinkProductIssueDialog", () => {
+describe("LinkProductDiscussionDialog", () => {
   beforeEach(() => {
     getMock.mockReset();
     postMock.mockReset();
@@ -176,7 +176,7 @@ describe("LinkProductIssueDialog", () => {
     expect(screen.queryByText(/from GitHub/)).not.toBeInTheDocument();
   });
 
-  it("does not flash 'No matching product issues.' during the debounce", async () => {
+  it("does not flash 'No matching product discussions.' during the debounce", async () => {
     postMock.mockImplementation((path: string) =>
       path === "/product-work-items/search"
         ? Promise.resolve({ items: [] })
@@ -185,8 +185,8 @@ describe("LinkProductIssueDialog", () => {
     setup();
     await screen.findByText("Searching wso2/product-is");
     type("nothing");
-    expect(screen.queryByText("No matching product issues.")).not.toBeInTheDocument();
-    expect(await screen.findByText("No matching product issues.")).toBeInTheDocument();
+    expect(screen.queryByText("No matching product discussions.")).not.toBeInTheDocument();
+    expect(await screen.findByText("No matching product discussions.")).toBeInTheDocument();
   });
 
   it("posts once on a double click of Link", async () => {

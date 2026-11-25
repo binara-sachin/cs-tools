@@ -16,25 +16,25 @@
 
 import { formatDateOnlyForDisplay } from "@utils/dateTime";
 import type {
-  ProductIssueDashboardBucket,
-  ProductIssueTrendBucket,
-} from "@features/csm-dashboard/types/productIssueDashboard";
+  ProductDiscussionDashboardBucket,
+  ProductDiscussionTrendBucket,
+} from "@features/csm-dashboard/types/productDiscussionDashboard";
 import type { CaseVolumeTrendChartPoint } from "@features/csm-dashboard/api/useCaseVolumeTrendData";
 
 /** The dashboard's calendar (entity-service computes every figure in it). */
 const DASHBOARD_TIME_ZONE = "Asia/Kolkata";
 
-export type ProductIssuePeriodId = "4w" | "12w" | "26w" | "6m" | "12m";
+export type ProductDiscussionPeriodId = "4w" | "12w" | "26w" | "6m" | "12m";
 
-export interface ProductIssuePeriodOption {
-  id: ProductIssuePeriodId;
+export interface ProductDiscussionPeriodOption {
+  id: ProductDiscussionPeriodId;
   label: string;
-  bucket: ProductIssueDashboardBucket;
+  bucket: ProductDiscussionDashboardBucket;
   /** How many buckets (the current, still running one included). */
   count: number;
 }
 
-export const PRODUCT_ISSUE_PERIODS: readonly ProductIssuePeriodOption[] = [
+export const PRODUCT_DISCUSSION_PERIODS: readonly ProductDiscussionPeriodOption[] = [
   { id: "4w", label: "Last 4 weeks", bucket: "week", count: 4 },
   { id: "12w", label: "Last 12 weeks", bucket: "week", count: 12 },
   { id: "26w", label: "Last 26 weeks", bucket: "week", count: 26 },
@@ -42,7 +42,7 @@ export const PRODUCT_ISSUE_PERIODS: readonly ProductIssuePeriodOption[] = [
   { id: "12m", label: "Last 12 months", bucket: "month", count: 12 },
 ];
 
-export const DEFAULT_PRODUCT_ISSUE_PERIOD: ProductIssuePeriodId = "12w";
+export const DEFAULT_PRODUCT_DISCUSSION_PERIOD: ProductDiscussionPeriodId = "12w";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -71,11 +71,11 @@ function todayInDashboardZone(now: Date): Date {
  * running one included, ending tomorrow (`to` is exclusive, so today is in).
  * Weeks start on Monday and months on the 1st, in Asia/Kolkata.
  */
-export function productIssuePeriodRange(
-  id: ProductIssuePeriodId,
+export function productDiscussionPeriodRange(
+  id: ProductDiscussionPeriodId,
   now: Date = new Date(),
-): { from: string; to: string; bucket: ProductIssueDashboardBucket } {
-  const option = PRODUCT_ISSUE_PERIODS.find((p) => p.id === id) ?? PRODUCT_ISSUE_PERIODS[1];
+): { from: string; to: string; bucket: ProductDiscussionDashboardBucket } {
+  const option = PRODUCT_DISCUSSION_PERIODS.find((p) => p.id === id) ?? PRODUCT_DISCUSSION_PERIODS[1];
   const today = todayInDashboardZone(now);
   const to = new Date(today.getTime() + DAY_MS);
   if (option.bucket === "week") {
@@ -90,7 +90,7 @@ export function productIssuePeriodRange(
 
 /** The date part of an ISO timestamp with an offset ("2026-11-09T00:00:00+05:30"):
  * the calendar day in the dashboard's own zone. */
-export function productIssueDatePart(iso: string): string {
+export function productDiscussionDatePart(iso: string): string {
   return iso.slice(0, 10);
 }
 
@@ -99,10 +99,10 @@ export function productIssueDatePart(iso: string): string {
  * `date` is the bucket's first day and `endDate` its last (`end` is exclusive),
  * both in Asia/Kolkata.
  */
-export function productIssueTrendPoints(trend: ProductIssueTrendBucket[]): CaseVolumeTrendChartPoint[] {
+export function productDiscussionTrendPoints(trend: ProductDiscussionTrendBucket[]): CaseVolumeTrendChartPoint[] {
   return trend.map((b) => {
-    const start = productIssueDatePart(b.start);
-    const endExclusive = productIssueDatePart(b.end);
+    const start = productDiscussionDatePart(b.start);
+    const endExclusive = productDiscussionDatePart(b.end);
     const parsed = new Date(`${endExclusive}T00:00:00Z`);
     const last = Number.isNaN(parsed.getTime())
       ? endExclusive
@@ -118,10 +118,10 @@ export function productIssueTrendPoints(trend: ProductIssueTrendBucket[]): CaseV
 
 /** "Nov 9, 2026 to Nov 18, 2026": the period's calendar days in Asia/Kolkata
  * (the end is exclusive), not shifted into the viewer's own zone. */
-export function productIssuePeriodText(periodStart: string, periodEnd: string): string {
-  const [last] = productIssueTrendPoints([{ start: periodStart, end: periodEnd, opened: 0, resolved: 0 }]).map(
+export function productDiscussionPeriodText(periodStart: string, periodEnd: string): string {
+  const [last] = productDiscussionTrendPoints([{ start: periodStart, end: periodEnd, opened: 0, resolved: 0 }]).map(
     (p) => p.endDate ?? p.date,
   );
-  const first = formatDateOnlyForDisplay(productIssueDatePart(periodStart)) ?? periodStart;
+  const first = formatDateOnlyForDisplay(productDiscussionDatePart(periodStart)) ?? periodStart;
   return `${first} to ${formatDateOnlyForDisplay(last) ?? periodEnd}`;
 }

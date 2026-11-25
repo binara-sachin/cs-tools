@@ -668,7 +668,7 @@ describe("plg_registration list", () => {
   });
 });
 
-describe("product_issue list", () => {
+describe("product_discussion list", () => {
   function StateProbe() {
     const location = useLocation();
     return <div data-testid="state-probe">{location.pathname}</div>;
@@ -676,7 +676,7 @@ describe("product_issue list", () => {
 
   const issue = {
     id: "wi-1",
-    number: "PI0000001",
+    number: "PD0000001",
     title: "Login fails",
     github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "OPEN" },
     boardStatus: "WAITING_ON_PRODUCT_TEAM",
@@ -687,13 +687,13 @@ describe("product_issue list", () => {
   };
 
   function renderAt(items: Record<string, unknown>[]) {
-    const Renderer = WIDGET_LIST_RENDERERS.product_issue;
+    const Renderer = WIDGET_LIST_RENDERERS.product_discussion;
     return render(
       <MemoryRouter initialEntries={["/dashboard"]}>
         <Routes>
           <Route
             path="/dashboard"
-            element={<Renderer resourceType="product_issue" items={items} isLoading={false} />}
+            element={<Renderer resourceType="product_discussion" items={items} isLoading={false} />}
           />
           <Route path="/cases/:id" element={<StateProbe />} />
         </Routes>
@@ -704,7 +704,7 @@ describe("product_issue list", () => {
   it("shows the issue, status, SLA and case", () => {
     renderAt([issue]);
     expect(screen.getByText("Login fails")).toBeInTheDocument();
-    expect(screen.getByText("PI0000001 · wso2/product-is#12")).toBeInTheDocument();
+    expect(screen.getByText("PD0000001 · wso2/product-is#12")).toBeInTheDocument();
     expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
     expect(screen.getByText("Breached")).toBeInTheDocument();
     expect(screen.getByText("CS0001")).toBeInTheDocument();
@@ -725,6 +725,6 @@ describe("product_issue list", () => {
 
   it("says so when no issue matches", () => {
     renderAt([]);
-    expect(screen.getByText("No product issues match this widget's filters.")).toBeInTheDocument();
+    expect(screen.getByText("No product discussions match this widget's filters.")).toBeInTheDocument();
   });
 });

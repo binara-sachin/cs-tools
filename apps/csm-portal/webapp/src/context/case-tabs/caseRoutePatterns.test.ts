@@ -17,6 +17,7 @@
 import { describe, expect, it } from "vitest";
 import {
   basePathForKind,
+  isCaseRouteKind,
   matchCaseLocation,
   pathForTab,
 } from "@context/case-tabs/caseRoutePatterns";
@@ -48,8 +49,8 @@ describe("matchCaseLocation", () => {
       kind: "change_request",
       caseId: "CR1",
     });
-    expect(matchCaseLocation("/product-issues/9f1c")).toEqual({
-      kind: "product_issue",
+    expect(matchCaseLocation("/product-discussions/9f1c")).toEqual({
+      kind: "product_discussion",
       caseId: "9f1c",
     });
   });
@@ -57,7 +58,7 @@ describe("matchCaseLocation", () => {
   it("does not match a list/index path with no id segment", () => {
     expect(matchCaseLocation("/cases")).toBeUndefined();
     expect(matchCaseLocation("/cases/")).toBeUndefined();
-    expect(matchCaseLocation("/product-issues")).toBeUndefined();
+    expect(matchCaseLocation("/product-discussions")).toBeUndefined();
   });
 
   it("does not match an unrelated route", () => {
@@ -77,7 +78,7 @@ describe("matchCaseLocation", () => {
     expect(matchCaseLocation("/security-center/security-reports/new")).toBeUndefined();
     expect(matchCaseLocation("/operations/incidents/new")).toBeUndefined();
     expect(matchCaseLocation("/operations/change-requests/new")).toBeUndefined();
-    expect(matchCaseLocation("/product-issues/new")).toBeUndefined();
+    expect(matchCaseLocation("/product-discussions/new")).toBeUndefined();
   });
 });
 
@@ -91,7 +92,7 @@ describe("basePathForKind / pathForTab", () => {
       "security_report_analysis",
       "incident",
       "change_request",
-      "product_issue",
+      "product_discussion",
     ] as const) {
       const path = pathForTab(kind, "CS1");
       expect(matchCaseLocation(path)).toEqual({ kind, caseId: "CS1" });
@@ -100,3 +101,12 @@ describe("basePathForKind / pathForTab", () => {
   });
 });
 
+
+describe("isCaseRouteKind", () => {
+  it("accepts only known kinds", () => {
+    expect(isCaseRouteKind("product_discussion")).toBe(true);
+    expect(isCaseRouteKind("product_issue")).toBe(false);
+    expect(isCaseRouteKind("toString")).toBe(false);
+    expect(isCaseRouteKind(undefined)).toBe(false);
+  });
+});

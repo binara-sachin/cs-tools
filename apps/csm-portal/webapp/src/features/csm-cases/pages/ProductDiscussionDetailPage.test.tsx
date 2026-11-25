@@ -39,12 +39,12 @@ vi.mock("@features/case-tabs/hooks/useReportCaseTabDraft", () => ({
   useReportCaseTabDraft: (...args: unknown[]) => draftMock(...args),
 }));
 
-import ProductIssueDetailPage from "@features/csm-cases/pages/ProductIssueDetailPage";
+import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
 
 function detail(over: Record<string, unknown> = {}) {
   return {
     id: "wi-1",
-    number: "PI0000001",
+    number: "PD0000001",
     title: "Login fails",
     github: {
       owner: "wso2",
@@ -77,14 +77,14 @@ function SearchProbe() {
   return <div data-testid="search">{location.search}</div>;
 }
 
-function renderPage(state: unknown = { from: "/dashboard/product-issues" }, search = "") {
+function renderPage(state: unknown = { from: "/dashboard/product-discussions" }, search = "") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return { qc, ...render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[{ pathname: "/product-issues/wi-1", search, state }]}>
+      <MemoryRouter initialEntries={[{ pathname: "/product-discussions/wi-1", search, state }]}>
         <SearchProbe />
         <Routes>
-          <Route path="/product-issues/:id" element={<ProductIssueDetailPage />} />
+          <Route path="/product-discussions/:id" element={<ProductDiscussionDetailPage />} />
           <Route path="*" element={<BackTarget />} />
         </Routes>
       </MemoryRouter>
@@ -92,7 +92,7 @@ function renderPage(state: unknown = { from: "/dashboard/product-issues" }, sear
   ) };
 }
 
-describe("ProductIssueDetailPage", () => {
+describe("ProductDiscussionDetailPage", () => {
   beforeEach(() => {
     getMock.mockReset();
     postMock.mockReset();
@@ -111,7 +111,7 @@ describe("ProductIssueDetailPage", () => {
   it("shows an error with Retry that refetches", async () => {
     getMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
     renderPage();
-    expect(await screen.findByText("Could not load this product issue.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load this product discussion.")).toBeInTheDocument();
     const calls = getMock.mock.calls.length;
     getMock.mockResolvedValue(detail());
     fireEvent.click(screen.getByRole("button", { name: /retry/i }));
@@ -122,19 +122,19 @@ describe("ProductIssueDetailPage", () => {
   it("shows a not-found state when the issue no longer exists", async () => {
     getMock.mockResolvedValue(null);
     renderPage();
-    expect(await screen.findByText("This product issue was not found.")).toBeInTheDocument();
+    expect(await screen.findByText("This product discussion was not found.")).toBeInTheDocument();
   });
 
-  it("reports repo#number as the tab label, with the PI number and title", async () => {
+  it("reports repo#number as the tab label, with the PD number and title", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
     await screen.findByText("Login fails");
     expect(metaMock).toHaveBeenLastCalledWith("wi-1", {
       label: "product-is#12",
-      internalId: "PI0000001",
+      internalId: "PD0000001",
       subject: "Login fails",
     });
-    expect(screen.getByText("PI0000001")).toBeInTheDocument();
+    expect(screen.getByText("PD0000001")).toBeInTheDocument();
   });
 
   it("renders comment bodies as literal text, never HTML or markdown", async () => {
@@ -162,7 +162,7 @@ describe("ProductIssueDetailPage", () => {
   it("links to GitHub safely", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
-    const link = await screen.findByRole("link", { name: "PI0000001 on GitHub" });
+    const link = await screen.findByRole("link", { name: "PD0000001 on GitHub" });
     expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is/issues/12");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
@@ -194,7 +194,7 @@ describe("ProductIssueDetailPage", () => {
     expect(within(row).getByText("25 Hours")).toBeInTheDocument();
     expect(within(row).getByText("104%")).toBeInTheDocument();
     expect(screen.getByText("1 total")).toBeInTheDocument();
-    // the search endpoint never holds a product issue's clock: it is not asked
+    // the search endpoint never holds a product discussion's clock: it is not asked
     expect(postMock).not.toHaveBeenCalled();
     // no standalone chip line above the table
     expect(screen.queryByText("25h of 24h")).toBeNull();
@@ -240,11 +240,11 @@ describe("ProductIssueDetailPage", () => {
   it("shows the empty SLA state without a clock", async () => {
     getMock.mockResolvedValue(detail({ sla: { state: "NONE", budgetSeconds: 0, consumedSeconds: 0, remainingSeconds: 0, percentage: 0, running: false } }));
     renderPage(undefined, "?tab=sla");
-    expect(await screen.findByText("No SLAs on this product issue.")).toBeInTheDocument();
+    expect(await screen.findByText("No SLAs on this product discussion.")).toBeInTheDocument();
     expect(screen.getByText("0 total")).toBeInTheDocument();
   });
 
-  it("refreshes the SLA by refetching the product issue", async () => {
+  it("refreshes the SLA by refetching the product discussion", async () => {
     getMock.mockResolvedValue(detail({ sla: { state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1, running: true } }));
     renderPage(undefined, "?tab=sla");
     await screen.findByRole("row", { name: "Resolution 1% elapsed" });
@@ -288,7 +288,7 @@ describe("ProductIssueDetailPage", () => {
     renderPage();
     await screen.findByText("Login fails");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByTestId("back-target")).toHaveTextContent("/dashboard/product-issues");
+    expect(await screen.findByTestId("back-target")).toHaveTextContent("/dashboard/product-discussions");
   });
 
   it("inside a case tab: the id and Back target come from the override, Back uses the real router with parentState", async () => {
@@ -305,15 +305,15 @@ describe("ProductIssueDetailPage", () => {
                 <CaseRouteOverrideProvider
                   value={{
                     caseId: "wi-1",
-                    kind: "product_issue",
-                    pathname: "/product-issues/wi-1",
+                    kind: "product_discussion",
+                    pathname: "/product-discussions/wi-1",
                     search: "",
                     hash: "",
-                    state: { from: "/dashboard/product-issues", parentState: { from: "/customers/projects/p1" } },
+                    state: { from: "/dashboard/product-discussions", parentState: { from: "/customers/projects/p1" } },
                     navigate: overrideNavigate,
                   }}
                 >
-                  <ProductIssueDetailPage />
+                  <ProductDiscussionDetailPage />
                 </CaseRouteOverrideProvider>
               }
             />
@@ -325,7 +325,7 @@ describe("ProductIssueDetailPage", () => {
     await screen.findByText("Login fails");
     expect(getMock).toHaveBeenCalledWith("/product-work-items/wi-1");
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
-    expect(await screen.findByTestId("back-target")).toHaveTextContent("/dashboard/product-issues");
+    expect(await screen.findByTestId("back-target")).toHaveTextContent("/dashboard/product-discussions");
     expect(JSON.parse(screen.getByTestId("back-state").textContent ?? "")).toEqual({
       from: "/customers/projects/p1",
     });
@@ -347,14 +347,14 @@ describe("ProductIssueDetailPage", () => {
       renderPage();
       const title = await screen.findByRole("heading", { name: "Login fails" });
       const idLine = screen.getByText("product-is#12").closest("h6") as HTMLElement;
-      expect(idLine).toHaveTextContent("PI0000001/product-is#12");
-      expect(screen.getByText("Product Issue")).toBeInTheDocument();
+      expect(idLine).toHaveTextContent("PD0000001/product-is#12");
+      expect(screen.getByText("Product Discussion")).toBeInTheDocument();
       expect(screen.getByText("P1")).toBeInTheDocument();
       expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
       // the category chip, and the Overview's Category cell
       expect(screen.getAllByText("Type/Incident")).toHaveLength(2);
       // id line above chips above the title
-      expect(idLine.compareDocumentPosition(screen.getByText("Product Issue")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(idLine.compareDocumentPosition(screen.getByText("Product Discussion")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.getByText("P1").compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
@@ -445,21 +445,21 @@ describe("ProductIssueDetailPage", () => {
       getMock.mockResolvedValue(detail());
       renderPage();
       await screen.findByText("Login fails");
-      fireEvent.click(screen.getByRole("button", { name: "Hide product issue details" }));
+      fireEvent.click(screen.getByRole("button", { name: "Hide product discussion details" }));
       expect(screen.queryByText("Update level")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: "Show product issue details" }));
+      fireEvent.click(screen.getByRole("button", { name: "Show product discussion details" }));
       expect(screen.getByText("Update level")).toBeInTheDocument();
     });
 
     it("opens the linked case through the real router with Back returning here", async () => {
       getMock.mockResolvedValue(detail({ case: { id: "case-9", number: "CS0009" } }));
-      renderPage({ from: "/dashboard/product-issues" }, "?tab=sla");
+      renderPage({ from: "/dashboard/product-discussions" }, "?tab=sla");
       await screen.findByText("Login fails");
       fireEvent.click(screen.getByRole("link", { name: "CS0009" }));
       expect(await screen.findByTestId("back-target")).toHaveTextContent("/cases/case-9");
       expect(JSON.parse(screen.getByTestId("back-state").textContent ?? "")).toEqual({
-        from: "/product-issues/wi-1?tab=sla",
-        parentState: { from: "/dashboard/product-issues" },
+        from: "/product-discussions/wi-1?tab=sla",
+        parentState: { from: "/dashboard/product-discussions" },
       });
     });
   });
@@ -551,15 +551,15 @@ describe("ProductIssueDetailPage", () => {
                   <CaseRouteOverrideProvider
                     value={{
                       caseId: "wi-1",
-                      kind: "product_issue",
-                      pathname: "/product-issues/wi-1",
+                      kind: "product_discussion",
+                      pathname: "/product-discussions/wi-1",
                       search: "",
                       hash: "",
-                      state: { from: "/dashboard/product-issues" },
+                      state: { from: "/dashboard/product-discussions" },
                       navigate: overrideNavigate,
                     }}
                   >
-                    <ProductIssueDetailPage />
+                    <ProductDiscussionDetailPage />
                   </CaseRouteOverrideProvider>
                 }
               />
@@ -570,8 +570,8 @@ describe("ProductIssueDetailPage", () => {
       await screen.findByText("Login fails");
       fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
       expect(overrideNavigate).toHaveBeenCalledWith(
-        { pathname: "/product-issues/wi-1", search: "?tab=sla", hash: "" },
-        expect.objectContaining({ state: { from: "/dashboard/product-issues" } }),
+        { pathname: "/product-discussions/wi-1", search: "?tab=sla", hash: "" },
+        expect.objectContaining({ state: { from: "/dashboard/product-discussions" } }),
       );
     });
   });

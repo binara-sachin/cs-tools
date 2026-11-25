@@ -121,7 +121,7 @@ interface OverviewCardProps {
 
 /**
  * The collapsible "Overview" card shell shared by the case page's facts band
- * (`CaseMetaBand`) and the product issue page: an outlined card whose header
+ * (`CaseMetaBand`) and the product discussion page: an outlined card whose header
  * button toggles the body. Cells inside use {@link OverviewCell}.
  */
 export default function OverviewCard({

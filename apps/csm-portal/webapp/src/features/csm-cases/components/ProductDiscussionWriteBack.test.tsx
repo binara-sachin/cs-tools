@@ -32,7 +32,7 @@ vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock }),
 }));
 
-import ProductIssueDetailPage from "@features/csm-cases/pages/ProductIssueDetailPage";
+import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
 
 function cmd(over: Record<string, unknown> = {}) {
   return {
@@ -49,7 +49,7 @@ function cmd(over: Record<string, unknown> = {}) {
 function detail(over: Record<string, unknown> = {}) {
   return {
     id: "wi-1",
-    number: "PI0000001",
+    number: "PD0000001",
     title: "Login fails",
     github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "OPEN" },
     boardStatus: "WAITING_ON_CS",
@@ -67,9 +67,9 @@ function renderDialog(queryClient?: QueryClient) {
     qc,
     ...render(
       <QueryClientProvider client={qc}>
-        <MemoryRouter initialEntries={["/product-issues/wi-1"]}>
+        <MemoryRouter initialEntries={["/product-discussions/wi-1"]}>
           <Routes>
-            <Route path="/product-issues/:id" element={<ProductIssueDetailPage />} />
+            <Route path="/product-discussions/:id" element={<ProductDiscussionDetailPage />} />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -112,7 +112,7 @@ function keyOf(call: unknown[]): string | undefined {
   return (call[2] as { headers?: Record<string, string> } | undefined)?.headers?.["Idempotency-Key"];
 }
 
-describe("product issue write-back", () => {
+describe("product discussion write-back", () => {
   beforeEach(() => {
     getMock.mockReset();
     postMock.mockReset();

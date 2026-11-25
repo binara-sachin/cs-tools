@@ -40,26 +40,26 @@ import RefreshButton from "@components/RefreshButton";
 import SectionCard from "@features/csm-dashboard/components/SectionCard";
 import DashboardBarChart from "@features/csm-dashboard/components/DashboardBarChart";
 import DashboardLineChart from "@features/csm-dashboard/components/DashboardLineChart";
-import { useProductIssueDashboard } from "@features/csm-dashboard/api/useProductIssueDashboard";
+import { useProductDiscussionDashboard } from "@features/csm-dashboard/api/useProductDiscussionDashboard";
 import type { PieSliceResult } from "@features/csm-dashboard/api/useWidgetPieData";
 import type {
-  ProductIssueBlockedCase,
-  ProductIssueDashboard,
-  ProductIssueDashboardItem,
-  ProductIssueOpenBySla,
-} from "@features/csm-dashboard/types/productIssueDashboard";
+  ProductDiscussionBlockedCase,
+  ProductDiscussionDashboard,
+  ProductDiscussionDashboardItem,
+  ProductDiscussionOpenBySla,
+} from "@features/csm-dashboard/types/productDiscussionDashboard";
 import {
-  DEFAULT_PRODUCT_ISSUE_PERIOD,
-  PRODUCT_ISSUE_PERIODS,
-  productIssuePeriodRange,
-  productIssuePeriodText,
-  productIssueTrendPoints,
-  type ProductIssuePeriodId,
-} from "@features/csm-dashboard/utils/productIssueDashboardPeriod";
+  DEFAULT_PRODUCT_DISCUSSION_PERIOD,
+  PRODUCT_DISCUSSION_PERIODS,
+  productDiscussionPeriodRange,
+  productDiscussionPeriodText,
+  productDiscussionTrendPoints,
+  type ProductDiscussionPeriodId,
+} from "@features/csm-dashboard/utils/productDiscussionDashboardPeriod";
 import { useNavTransition } from "@hooks/useNavTransition";
-import { ProductIssueSlaChip } from "@features/csm-cases/components/ProductIssueSlaStanding";
+import { ProductDiscussionSlaChip } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import type { ProductBoardStatus } from "@features/csm-cases/types/productWorkItems";
-import { productIssueStatusColor, productIssueStatusLabel } from "@features/csm-cases/utils/productWorkItems";
+import { productDiscussionStatusColor, productDiscussionStatusLabel } from "@features/csm-cases/utils/productWorkItems";
 import { formatBackendTimestampForDisplay } from "@utils/dateTime";
 import MoreLinkedCasesHint from "@features/csm-cases/components/MoreLinkedCasesHint";
 
@@ -85,14 +85,14 @@ function percentText(value: number | null): string {
 
 function itemStatusProps(boardStatus?: string | null): {
   label: string;
-  color: ReturnType<typeof productIssueStatusColor>;
+  color: ReturnType<typeof productDiscussionStatusColor>;
 } {
   const item = {
     boardStatus: (boardStatus ?? undefined) as ProductBoardStatus | undefined,
     boardStatusRaw: null,
     github: { owner: "", repository: "", issueNumber: 0, state: "OPEN" as const },
   };
-  return { label: productIssueStatusLabel(item), color: productIssueStatusColor(item) };
+  return { label: productDiscussionStatusLabel(item), color: productDiscussionStatusColor(item) };
 }
 
 interface KpiTileProps {
@@ -107,7 +107,7 @@ function KpiTile({ label, value, help, tone = "default" }: KpiTileProps): JSX.El
   return (
     <Tooltip title={help} placement="top" arrow>
       <Card
-        data-testid={`pi-kpi-${label}`}
+        data-testid={`pd-kpi-${label}`}
         sx={{ p: 2, display: "flex", flexDirection: "column", gap: 0.5, minWidth: 0 }}
       >
         <Typography variant="caption" color="text.secondary" noWrap>
@@ -132,12 +132,12 @@ function EmptyText({ children }: { children: ReactNode }): JSX.Element {
   );
 }
 
-function slaBreakdown(s: ProductIssueOpenBySla): string {
+function slaBreakdown(s: ProductDiscussionOpenBySla): string {
   return `${s.breached} breached, ${s.atRisk} at risk, ${s.ok} ok, ${s.paused} paused, ${s.none} no SLA`;
 }
 
 interface IssueListProps {
-  items: ProductIssueDashboardItem[];
+  items: ProductDiscussionDashboardItem[];
   emptyMessage: string;
   showWocSince?: boolean;
   onOpenIssue: (id: string) => void;
@@ -173,7 +173,7 @@ function IssueList({ items, emptyMessage, showWocSince, onOpenIssue }: IssueList
                     variant="body2"
                     underline="hover"
                     onClick={() => onOpenIssue(item.id)}
-                    aria-label={`View product issue ${item.number}`}
+                    aria-label={`View product discussion ${item.number}`}
                     sx={{ fontWeight: 600, textAlign: "left" }}
                   >
                     {item.number}
@@ -192,7 +192,7 @@ function IssueList({ items, emptyMessage, showWocSince, onOpenIssue }: IssueList
                   <Chip size="small" variant="outlined" color={status.color} label={status.label} />
                 </TableCell>
                 <TableCell>
-                  <ProductIssueSlaChip sla={item.sla} />
+                  <ProductDiscussionSlaChip sla={item.sla} />
                 </TableCell>
                 {showWocSince && <TableCell>{formatDay(item.wocSince)}</TableCell>}
                 <TableCell>
@@ -228,7 +228,7 @@ function BlockedCasesTable({
   cases,
   onOpenIssue,
 }: {
-  cases: ProductIssueBlockedCase[];
+  cases: ProductDiscussionBlockedCase[];
   onOpenIssue: (id: string) => void;
 }): JSX.Element {
   const location = useLocation();
@@ -240,7 +240,7 @@ function BlockedCasesTable({
           <TableRow>
             <TableCell>Case</TableCell>
             <TableCell>Subject</TableCell>
-            <TableCell>Product issues</TableCell>
+            <TableCell>Product discussions</TableCell>
             <TableCell>Blocked since</TableCell>
           </TableRow>
         </TableHead>
@@ -273,7 +273,7 @@ function BlockedCasesTable({
                       variant="body2"
                       underline="hover"
                       onClick={() => onOpenIssue(issue.id)}
-                      aria-label={`View product issue ${issue.number}`}
+                      aria-label={`View product discussion ${issue.number}`}
                       title={issue.title}
                     >
                       {`${issue.number} (${productLabel(issue.productName)})`}
@@ -290,8 +290,8 @@ function BlockedCasesTable({
   );
 }
 
-function ByProductTable({ data }: { data: ProductIssueDashboard }): JSX.Element {
-  if (data.byProduct.length === 0) return <EmptyText>No product issues in this period.</EmptyText>;
+function ByProductTable({ data }: { data: ProductDiscussionDashboard }): JSX.Element {
+  if (data.byProduct.length === 0) return <EmptyText>No product discussions in this period.</EmptyText>;
   return (
     <TableContainer>
       <Table size="small">
@@ -339,7 +339,7 @@ function ByProductTable({ data }: { data: ProductIssueDashboard }): JSX.Element 
 
 function LoadingSkeleton(): JSX.Element {
   return (
-    <Box data-testid="pi-loading" sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+    <Box data-testid="pd-loading" sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
       <Skeleton variant="rounded" height={88} />
       <Skeleton variant="rounded" height={248} />
       <Skeleton variant="rounded" height={180} />
@@ -351,11 +351,11 @@ function DashboardBody({
   data,
   onOpenIssue,
 }: {
-  data: ProductIssueDashboard;
+  data: ProductDiscussionDashboard;
   onOpenIssue: (id: string) => void;
 }): JSX.Element {
   const t = data.totals;
-  const trendPoints = useMemo(() => productIssueTrendPoints(data.trend), [data.trend]);
+  const trendPoints = useMemo(() => productDiscussionTrendPoints(data.trend), [data.trend]);
   const ageingSlices: PieSliceResult[] = data.wocAgeing.buckets.map((b, i) => ({
     label: b.label,
     value: b.count,
@@ -427,7 +427,7 @@ function DashboardBody({
 
       <SectionCard
         title="Opened and resolved"
-        subtitle={`By ${data.bucket}, ${productIssuePeriodText(data.periodStart, data.periodEnd)}`}
+        subtitle={`By ${data.bucket}, ${productDiscussionPeriodText(data.periodStart, data.periodEnd)}`}
       >
         <DashboardLineChart
           points={trendPoints}
@@ -467,7 +467,7 @@ function DashboardBody({
         title="Cases blocked by product teams"
         subtitle={`${data.blockedCases.total} open ${
           data.blockedCases.total === 1 ? "case has" : "cases have"
-        } an open product issue waiting on the product team.`}
+        } an open product discussion waiting on the product team.`}
       >
         {data.blockedCases.byProduct.length > 0 && (
           <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
@@ -497,20 +497,20 @@ function DashboardBody({
 }
 
 /**
- * `/dashboard/product-issues`: the product issues lead dashboard (cs_lead or
+ * `/dashboard/product-discussions`: the product discussions lead dashboard (cs_lead or
  * admin; the nav node's `requires` hides the route for everyone else, and the
  * backend answers 403 anyway). One request, `GET /product-work-items/dashboard`;
  * the period and product filters are its query. 404 (git internals off) shows
  * "Not available", 403 the standard 403 page.
  */
-export default function ProductIssueDashboardPage(): JSX.Element {
-  const [periodId, setPeriodId] = useState<ProductIssuePeriodId>(DEFAULT_PRODUCT_ISSUE_PERIOD);
+export default function ProductDiscussionDashboardPage(): JSX.Element {
+  const [periodId, setPeriodId] = useState<ProductDiscussionPeriodId>(DEFAULT_PRODUCT_DISCUSSION_PERIOD);
   const [products, setProducts] = useState<string[]>([]);
   const navigate = useNavTransition();
   const location = useLocation();
-  // A product issue is a tab/page of its own; Back returns to this view.
+  // A product discussion is a tab/page of its own; Back returns to this view.
   const openIssue = (id: string): void =>
-    navigate(`/product-issues/${encodeURIComponent(id)}`, {
+    navigate(`/product-discussions/${encodeURIComponent(id)}`, {
       state: { from: `${location.pathname}${location.search}`, parentState: location.state ?? null },
     });
 
@@ -523,11 +523,11 @@ export default function ProductIssueDashboardPage(): JSX.Element {
     const id = window.setInterval(() => setNow(new Date()), 60_000);
     return () => window.clearInterval(id);
   }, []);
-  const range = useMemo(() => productIssuePeriodRange(periodId, now), [periodId, now]);
-  const main = useProductIssueDashboard({ ...range, products });
+  const range = useMemo(() => productDiscussionPeriodRange(periodId, now), [periodId, now]);
+  const main = useProductDiscussionDashboard({ ...range, products });
   // The same query as `main` while no product is chosen (react-query shares
   // it); with a choice, the unfiltered load still supplies the options.
-  const unfiltered = useProductIssueDashboard({ ...range, products: [] });
+  const unfiltered = useProductDiscussionDashboard({ ...range, products: [] });
 
   const options = useMemo(() => {
     const names = new Set<string>();
@@ -549,13 +549,13 @@ export default function ProductIssueDashboardPage(): JSX.Element {
   } else if (main.isError) {
     body = (
       <Typography variant="body2" color="error">
-        Could not load the product issues dashboard.
+        Could not load the product discussions dashboard.
       </Typography>
     );
   } else if (main.data == null) {
     body = (
-      <Typography variant="body1" color="text.secondary" data-testid="pi-not-available">
-        Not available. Product issues are not enabled in this environment.
+      <Typography variant="body1" color="text.secondary" data-testid="pd-not-available">
+        Not available. Product discussions are not enabled in this environment.
       </Typography>
     );
   } else {
@@ -566,7 +566,7 @@ export default function ProductIssueDashboardPage(): JSX.Element {
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 2 }}>
         <Box>
-          <Typography variant="h5">Product issues</Typography>
+          <Typography variant="h5">Product discussions</Typography>
           <Typography variant="body2" color="text.secondary">
             {main.data
               ? `Open, waiting and SLA figures are as of ${
@@ -583,15 +583,15 @@ export default function ProductIssueDashboardPage(): JSX.Element {
         </Box>
         <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1.5 }}>
           <FormControl size="small" sx={{ minWidth: 170 }}>
-            <InputLabel id="pi-period-label">Period</InputLabel>
+            <InputLabel id="pd-period-label">Period</InputLabel>
             <Select
-              labelId="pi-period-label"
+              labelId="pd-period-label"
               label="Period"
               value={periodId}
-              onChange={(e) => setPeriodId(e.target.value as ProductIssuePeriodId)}
-              inputProps={{ "data-testid": "pi-period" }}
+              onChange={(e) => setPeriodId(e.target.value as ProductDiscussionPeriodId)}
+              inputProps={{ "data-testid": "pd-period" }}
             >
-              {PRODUCT_ISSUE_PERIODS.map((p) => (
+              {PRODUCT_DISCUSSION_PERIODS.map((p) => (
                 <MenuItem key={p.id} value={p.id}>
                   {p.label}
                 </MenuItem>
@@ -599,10 +599,10 @@ export default function ProductIssueDashboardPage(): JSX.Element {
             </Select>
           </FormControl>
           <FormControl size="small" sx={{ minWidth: 220 }}>
-            <InputLabel id="pi-products-label">Products</InputLabel>
+            <InputLabel id="pd-products-label">Products</InputLabel>
             <Select
               multiple
-              labelId="pi-products-label"
+              labelId="pd-products-label"
               label="Products"
               value={products}
               onChange={(e) => {
@@ -611,7 +611,7 @@ export default function ProductIssueDashboardPage(): JSX.Element {
               }}
               renderValue={(selected) => (selected.length === 0 ? "All products" : selected.join(", "))}
               displayEmpty
-              inputProps={{ "data-testid": "pi-products" }}
+              inputProps={{ "data-testid": "pd-products" }}
             >
               {options.map((name) => (
                 <MenuItem key={name} value={name}>
@@ -625,13 +625,13 @@ export default function ProductIssueDashboardPage(): JSX.Element {
               // A new window is a new query key, which fetches by itself; the
               // same window is refetched.
               const current = new Date();
-              const next = productIssuePeriodRange(periodId, current);
+              const next = productDiscussionPeriodRange(periodId, current);
               setNow(current);
               if (next.to === range.to && next.from === range.from) void main.refetch();
             }}
             isFetching={main.isFetching}
             updatedAt={main.dataUpdatedAt}
-            label="Refresh product issues"
+            label="Refresh product discussions"
           />
         </Box>
       </Box>

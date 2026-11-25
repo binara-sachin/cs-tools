@@ -15,11 +15,11 @@
 // under the License.
 
 import { describe, expect, it } from "vitest";
-import type { ProductIssueStatusEvent } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionStatusEvent } from "@features/csm-cases/types/productWorkItems";
 import { buildProductStatusTimeline } from "@features/csm-sla/utils/productStatusTimeline";
 import { layoutSlaTrack } from "@features/csm-sla/utils/slaTrackLayout";
 
-function ev(over: Partial<ProductIssueStatusEvent>): ProductIssueStatusEvent {
+function ev(over: Partial<ProductDiscussionStatusEvent>): ProductDiscussionStatusEvent {
   return {
     id: "e",
     toStatus: "OPEN",

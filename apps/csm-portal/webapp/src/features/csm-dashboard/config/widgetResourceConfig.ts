@@ -1470,13 +1470,13 @@ export const WIDGET_RESOURCE_CONFIG: Record<
     previewSlug: "plg-registrations",
     detailHref: plgRegistrationHref,
   },
-  product_issue: {
+  product_discussion: {
     // Internal GitHub issues raised from cases. The search is PermView on the
     // backend and exists only when git internals is on: with the flag off the
     // tile gets a 404 and shows its error state, like any unavailable source.
     // No group-by: the search has no aggregate route.
     searchEndpoint: "/product-work-items/search",
-    buildSearchRequestBody: productIssueSearchBody,
+    buildSearchRequestBody: productDiscussionSearchBody,
     itemsKey: "items",
     primaryLabel: (item) => {
       const title = asString(item.title);
@@ -1491,13 +1491,13 @@ export const WIDGET_RESOURCE_CONFIG: Record<
         ? `${owner}/${repository}#${String(issueNumber ?? "")}`
         : undefined;
     },
-    // There is no product issue list page; the preview page lists exactly
+    // There is no product discussion list page; the preview page lists exactly
     // what the tile counted.
     buildHref: (filters, ctx) =>
-      widgetPreviewFallbackHref("product-issues", "product_issue", filters, ctx),
+      widgetPreviewFallbackHref("product-discussions", "product_discussion", filters, ctx),
     icon: GitPullRequest,
     iconColor: "warning",
-    previewSlug: "product-issues",
+    previewSlug: "product-discussions",
     // A row opens the case the issue is linked to; an unmatched issue has none.
     detailHref: (item) => {
       const caseId = nestedID(item.case);
@@ -1507,9 +1507,9 @@ export const WIDGET_RESOURCE_CONFIG: Record<
 };
 
 /** The string filters of `POST /product-work-items/search`. */
-const PRODUCT_ISSUE_STRING_FILTERS = ["caseId", "githubState", "owner", "repository", "query", "sort"] as const;
+const PRODUCT_DISCUSSION_STRING_FILTERS = ["caseId", "githubState", "owner", "repository", "query", "sort"] as const;
 /** Its boolean filters. */
-const PRODUCT_ISSUE_BOOLEAN_FILTERS = ["unmatched", "mine"] as const;
+const PRODUCT_DISCUSSION_BOOLEAN_FILTERS = ["unmatched", "mine"] as const;
 
 /**
  * `POST /product-work-items/search`'s body: `{filters, pagination}` with every
@@ -1522,7 +1522,7 @@ const PRODUCT_ISSUE_BOOLEAN_FILTERS = ["unmatched", "mine"] as const;
  * `searchQuery`, which this search calls `query`. The search sorts through
  * `filters.sort`, so a widget's `sortBy` is not sent.
  */
-function productIssueSearchBody({
+function productDiscussionSearchBody({
   filters,
   offset,
   limit,
@@ -1536,7 +1536,7 @@ function productIssueSearchBody({
   if (typeof source.searchQuery === "string" && source.searchQuery.trim()) {
     source.query = source.searchQuery.trim();
   }
-  for (const key of PRODUCT_ISSUE_STRING_FILTERS) {
+  for (const key of PRODUCT_DISCUSSION_STRING_FILTERS) {
     const v = source[key];
     const value = Array.isArray(v) ? (key === "query" ? v.join(",") : v[0]) : v;
     if (typeof value === "string" && value.trim()) out[key] = key === "query" ? value.trim() : value;
@@ -1546,7 +1546,7 @@ function productIssueSearchBody({
     (x): x is string => typeof x === "string" && x.length > 0,
   );
   if (list.length > 0) out.boardStatuses = list;
-  for (const key of PRODUCT_ISSUE_BOOLEAN_FILTERS) {
+  for (const key of PRODUCT_DISCUSSION_BOOLEAN_FILTERS) {
     const value = plgBoolean(source[key]);
     if (value !== undefined) out[key] = value;
   }

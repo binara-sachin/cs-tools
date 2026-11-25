@@ -47,7 +47,7 @@ export const GITHUB_ISSUE_MIGRATION_CASE_TAG = "migration";
  * How the label choice depends on who owns the tags.
  *
  * `serverManagesIssueTags` is true only when the backend serves the
- * product-issue routes (git internals on): the server then writes `s_dip` /
+ * product-discussion routes (git internals on): the server then writes `s_dip` /
  * `patch` itself, so the browser must not. `s_rg` and `migration` stay
  * browser-added either way.
  */

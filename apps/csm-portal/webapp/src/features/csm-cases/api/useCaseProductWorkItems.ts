@@ -18,12 +18,12 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
 import type {
-  ProductIssueListResponse,
-  ProductIssueSummary,
+  ProductDiscussionListResponse,
+  ProductDiscussionSummary,
 } from "@features/csm-cases/types/productWorkItems";
 
 /**
- * Product issues (GitHub issues raised from the case) linked to a case, via
+ * Product discussions (GitHub issues raised from the case) linked to a case, via
  * `GET /cases/{id}/product-work-items`. The route only exists when the
  * backend's `GIT_INTERNALS_ENABLED` is on; with it off the BFF answers 404,
  * which the client turns into `null`. `null` therefore means "feature off —
@@ -31,13 +31,13 @@ import type {
  */
 export function useCaseProductWorkItems(
   caseId: string | undefined,
-): UseQueryResult<ProductIssueSummary[] | null, Error> {
+): UseQueryResult<ProductDiscussionSummary[] | null, Error> {
   const api = useBackendApi();
 
-  return useQuery<ProductIssueSummary[] | null, Error>({
+  return useQuery<ProductDiscussionSummary[] | null, Error>({
     queryKey: [ApiQueryKeys.CSM_CASE_PRODUCT_WORK_ITEMS, caseId ?? ""],
-    queryFn: async (): Promise<ProductIssueSummary[] | null> => {
-      const res = await api.get<ProductIssueListResponse>(
+    queryFn: async (): Promise<ProductDiscussionSummary[] | null> => {
+      const res = await api.get<ProductDiscussionListResponse>(
         `/cases/${encodeURIComponent(caseId as string)}/product-work-items`,
       );
       if (res === null) return null;

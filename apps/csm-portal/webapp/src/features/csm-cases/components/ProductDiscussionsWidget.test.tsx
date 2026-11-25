@@ -32,7 +32,7 @@ vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock, delete: deleteMock }),
 }));
 
-import { ProductIssuesWidget } from "@features/csm-cases/components/ProductIssuesWidget";
+import { ProductDiscussionsWidget } from "@features/csm-cases/components/ProductDiscussionsWidget";
 
 function IssuePage() {
   const location = useLocation();
@@ -54,7 +54,7 @@ function renderWithProviders(ui: ReactElement, path = "/cases/case-1") {
         <Routes>
           <Route path="/cases/:id" element={ui} />
           <Route path="/somewhere-else" element={ui} />
-          <Route path="/product-issues/:id" element={<IssuePage />} />
+          <Route path="/product-discussions/:id" element={<IssuePage />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -64,7 +64,7 @@ function renderWithProviders(ui: ReactElement, path = "/cases/case-1") {
 function row(over: Record<string, unknown> = {}) {
   return {
     id: "wi-1",
-    number: "PI0000001",
+    number: "PD0000001",
     title: "Login fails",
     github: {
       owner: "wso2",
@@ -82,14 +82,14 @@ function row(over: Record<string, unknown> = {}) {
   };
 }
 
-describe("ProductIssuesWidget", () => {
+describe("ProductDiscussionsWidget", () => {
   beforeEach(() => {
     getMock.mockReset();
   });
 
   it("renders nothing at all when the endpoint answers 404 (feature off)", async () => {
     getMock.mockResolvedValue(null);
-    const { container } = renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    const { container } = renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await waitFor(() =>
       expect(getMock).toHaveBeenCalledWith("/cases/case-1/product-work-items"),
     );
@@ -98,34 +98,34 @@ describe("ProductIssuesWidget", () => {
 
   it("renders nothing on a 403", async () => {
     getMock.mockRejectedValue(Object.assign(new Error("forbidden"), { status: 403 }));
-    const { container } = renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    const { container } = renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await waitFor(() => expect(getMock).toHaveBeenCalled());
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
   it("shows a loading state first", () => {
     getMock.mockReturnValue(new Promise(() => {}));
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    expect(screen.getByText("Product issues")).toBeInTheDocument();
-    expect(screen.queryByText("No product issues linked to this case.")).not.toBeInTheDocument();
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
+    expect(screen.getByText("Product discussions")).toBeInTheDocument();
+    expect(screen.queryByText("No product discussions linked to this case.")).not.toBeInTheDocument();
   });
 
   it("renders an empty state when nothing is linked", async () => {
     getMock.mockResolvedValue({ items: [] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    expect(await screen.findByText("No product issues linked to this case.")).toBeInTheDocument();
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
+    expect(await screen.findByText("No product discussions linked to this case.")).toBeInTheDocument();
   });
 
   it("shows an error state with retry for a server error", async () => {
     getMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    expect(await screen.findByText("Could not load product issues.")).toBeInTheDocument();
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
+    expect(await screen.findByText("Could not load product discussions.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
   });
 
   it("renders the Issue, Status and Last activity columns and a hidden Actions column", async () => {
     getMock.mockResolvedValue({ items: [row()] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await screen.findByText("product-is#12");
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
     expect(headers).toEqual(["Issue", "Status", "Last activity", "Actions"]);
@@ -137,19 +137,19 @@ describe("ProductIssuesWidget", () => {
         row(),
         row({
           id: "wi-2",
-          number: "PI0000002",
+          number: "PD0000002",
           title: "Second",
           boardStatus: null,
           boardStatusRaw: null,
           github: { ...row().github, issueNumber: 13, htmlUrl: "https://github.com/wso2/product-is/issues/13", state: "CLOSED" },
           linkState: "INACCESSIBLE",
         }),
-        row({ id: "wi-3", number: "PI0000003", title: "Third", boardStatus: "OTHER", boardStatusRaw: "Needs triage" }),
+        row({ id: "wi-3", number: "PD0000003", title: "Third", boardStatus: "OTHER", boardStatusRaw: "Needs triage" }),
       ],
     });
-    const { container } = renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    const { container } = renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
 
-    expect(await screen.findByText("Product issues (3)")).toBeInTheDocument();
+    expect(await screen.findByText("Product discussions (3)")).toBeInTheDocument();
     expect(screen.getAllByText("product-is#12")).toHaveLength(2);
     expect(screen.getByText("product-is#13")).toBeInTheDocument();
     expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
@@ -159,30 +159,30 @@ describe("ProductIssuesWidget", () => {
     // OTHER shows the raw column name
     expect(screen.getByText("Needs triage")).toBeInTheDocument();
     expect(screen.queryByText("Other")).not.toBeInTheDocument();
-    // the title and PI number are only in the tooltip, not in the cells
+    // the title and PD number are only in the tooltip, not in the cells
     expect(screen.queryByText("Login fails")).not.toBeInTheDocument();
-    expect(screen.queryByText("PI0000001")).not.toBeInTheDocument();
+    expect(screen.queryByText("PD0000001")).not.toBeInTheDocument();
     // no link to GitHub anywhere in the card
     expect(screen.queryByRole("link")).toBeNull();
     expect(container.querySelector("a[href]")).toBeNull();
   });
 
-  it("puts owner/repo#n, the PI number and the title in the Issue cell's tooltip", async () => {
+  it("puts owner/repo#n, the PD number and the title in the Issue cell's tooltip", async () => {
     getMock.mockResolvedValue({ items: [row()] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     fireEvent.mouseOver(await screen.findByText("product-is#12"));
     expect(await screen.findByRole("tooltip")).toHaveTextContent(
-      "wso2/product-is#12 · PI0000001 · Login fails",
+      "wso2/product-is#12 · PD0000001 · Login fails",
     );
   });
 
-  it("navigates to the product issue page, remembering this view, on a row click", async () => {
+  it("navigates to the product discussion page, remembering this view, on a row click", async () => {
     getMock.mockResolvedValue({ items: [row()] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />, "/cases/case-1?tab=x");
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />, "/cases/case-1?tab=x");
 
     const rowEl = (await screen.findByText("product-is#12")).closest("tr") as HTMLElement;
     fireEvent.click(rowEl);
-    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1|/cases/case-1?tab=x");
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-discussions/wi-1|/cases/case-1?tab=x");
   });
 
   it("uses the real router, not the case tab's override navigate, and hands the tab's state on", async () => {
@@ -200,12 +200,12 @@ describe("ProductIssuesWidget", () => {
           navigate: overrideNavigate,
         }}
       >
-        <ProductIssuesWidget caseId="case-1" />
+        <ProductDiscussionsWidget caseId="case-1" />
       </CaseRouteOverrideProvider>,
       "/somewhere-else",
     );
-    fireEvent.click(await screen.findByRole("button", { name: "Open product issue product-is#12" }));
-    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
+    fireEvent.click(await screen.findByRole("button", { name: "Open product discussion product-is#12" }));
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-discussions/wi-1");
     expect(JSON.parse(screen.getByTestId("issue-state").textContent ?? "")).toEqual({
       from: "/cases/case-1?tab=y",
       parentState: { from: "/customers/projects/p1" },
@@ -215,15 +215,15 @@ describe("ProductIssuesWidget", () => {
 
   it("offers a focusable native control that opens the issue; the row itself is not a button", async () => {
     getMock.mockResolvedValue({ items: [row()] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
-    const control = await screen.findByRole("button", { name: "Open product issue product-is#12" });
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
+    const control = await screen.findByRole("button", { name: "Open product discussion product-is#12" });
     expect(control.tagName).toBe("BUTTON");
     expect(control).not.toHaveAttribute("tabindex", "-1");
     control.focus();
     expect(control).toHaveFocus();
     // A native button turns Enter / Space into a click.
     fireEvent.click(control);
-    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1");
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-discussions/wi-1");
     const tr = control.closest("tr") as HTMLElement;
     expect(tr).not.toHaveAttribute("role");
     expect(tr).not.toHaveAttribute("tabindex");
@@ -234,13 +234,13 @@ describe("ProductIssuesWidget", () => {
       getMock.mockResolvedValue({
         items: [row({ boardStatus: "OTHER", boardStatusRaw: "Needs triage", nonStandardColumn: true })],
       });
-      renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+      renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
       expect(await screen.findByText("Non-standard board column: Needs triage")).toBeInTheDocument();
     });
   });
 });
 
-describe("ProductIssuesWidget — linking and unlinking", () => {
+describe("ProductDiscussionsWidget — linking and unlinking", () => {
   beforeEach(() => {
     getMock.mockReset();
     postMock.mockReset();
@@ -257,24 +257,24 @@ describe("ProductIssuesWidget — linking and unlinking", () => {
 
   it("shows the link button only with canWrite", async () => {
     getMock.mockResolvedValue({ items: [row()] });
-    const { unmount } = renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    const { unmount } = renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await screen.findByText("product-is#12");
     expect(screen.queryByRole("button", { name: "Link existing issue" })).not.toBeInTheDocument();
     unmount();
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
     expect(await screen.findByRole("button", { name: "Link existing issue" })).toBeInTheDocument();
   });
 
   it("offers the link button in the empty state too", async () => {
     getMock.mockResolvedValue({ items: [] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
-    await screen.findByText("No product issues linked to this case.");
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
+    await screen.findByText("No product discussions linked to this case.");
     expect(screen.getAllByRole("button", { name: "Link existing issue" })).toHaveLength(2);
   });
 
   it("marks the originating row 'Raised here' with no unlink button, even without canWrite", async () => {
     getMock.mockResolvedValue({ items: [row({ linkedCases: [originating] })] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     expect(await screen.findByText("Raised here")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Unlink from this case" })).not.toBeInTheDocument();
   });
@@ -283,13 +283,13 @@ describe("ProductIssuesWidget — linking and unlinking", () => {
     getMock.mockResolvedValue({
       items: [row({ case: { id: "case-1", number: "CS0000001" }, linkSource: "CREATION" })],
     });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
     expect(await screen.findByText("Raised here")).toBeInTheDocument();
   });
 
   it("shows no unlink button without canWrite", async () => {
     getMock.mockResolvedValue({ items: [row({ linkedCases: [manual] })] });
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await screen.findByText("product-is#12");
     expect(screen.queryByRole("button", { name: "Unlink from this case" })).not.toBeInTheDocument();
   });
@@ -297,10 +297,10 @@ describe("ProductIssuesWidget — linking and unlinking", () => {
   it("unlink does not open the row, and confirming sends DELETE", async () => {
     getMock.mockResolvedValue({ items: [row({ linkedCases: [manual] })] });
     deleteMock.mockResolvedValue(undefined);
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
     fireEvent.click(await screen.findByRole("button", { name: "Unlink from this case" }));
     expect(screen.queryByTestId("issue-page")).not.toBeInTheDocument();
-    expect(await screen.findByText("Unlink product issue?")).toBeInTheDocument();
+    expect(await screen.findByText("Unlink product discussion?")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Unlink" }));
     await waitFor(() =>
       expect(deleteMock).toHaveBeenCalledWith("/cases/case-1/product-work-items/wi-1/link"),
@@ -311,7 +311,7 @@ describe("ProductIssuesWidget — linking and unlinking", () => {
   it("shows the server message when the unlink fails", async () => {
     getMock.mockResolvedValue({ items: [row({ linkedCases: [manual] })] });
     deleteMock.mockRejectedValue(new Error("The originating case cannot be unlinked."));
-    renderWithProviders(<ProductIssuesWidget caseId="case-1" canWrite />);
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
     fireEvent.click(await screen.findByRole("button", { name: "Unlink from this case" }));
     fireEvent.click(await screen.findByRole("button", { name: "Unlink" }));
     expect(await screen.findByText("The originating case cannot be unlinked.")).toBeInTheDocument();

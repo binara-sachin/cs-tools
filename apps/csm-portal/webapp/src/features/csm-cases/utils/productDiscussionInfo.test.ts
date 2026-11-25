@@ -19,7 +19,7 @@ import {
   hasText,
   productPriorityRole,
   splitProductLabel,
-} from "@features/csm-cases/utils/productIssueInfo";
+} from "@features/csm-cases/utils/productDiscussionInfo";
 
 describe("splitProductLabel", () => {
   it("splits product and version at the last hyphen before a digit-led suffix", () => {

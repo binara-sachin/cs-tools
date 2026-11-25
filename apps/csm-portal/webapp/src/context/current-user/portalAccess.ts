@@ -61,10 +61,10 @@ export const PORTAL_ROLE = {
   // else. It grants no read access. See
   // canManageProductCatalog.
   productCatalogManager: "product_catalog_manager",
-  // Grants PermViewProductIssueDashboard on the backend
-  // (internal/handler/access.go) -- the Product issues lead dashboard, and
+  // Grants PermViewProductDiscussionDashboard on the backend
+  // (internal/handler/access.go) -- the Product discussions lead dashboard, and
   // nothing else: it does not imply view access. See
-  // canViewProductIssueDashboard.
+  // canViewProductDiscussionDashboard.
   csLead: "cs_lead",
 } as const;
 
@@ -363,11 +363,11 @@ export interface PortalAccess {
    */
   canViewSlaTab: boolean;
   /**
-   * The Product issues lead dashboard (`/dashboard/product-issues`): `admin`
-   * or `cs_lead`, mirroring the backend's `PermViewProductIssueDashboard`.
+   * The Product discussions lead dashboard (`/dashboard/product-discussions`): `admin`
+   * or `cs_lead`, mirroring the backend's `PermViewProductDiscussionDashboard`.
    * `cs_engineer` does not see it.
    */
-  canViewProductIssueDashboard: boolean;
+  canViewProductDiscussionDashboard: boolean;
 }
 
 /**
@@ -427,7 +427,7 @@ export function getPortalAccess(roles: string[] | undefined): PortalAccess {
       canViewWorkItemsStaffView: true,
       isAdmin: true,
       canViewSlaTab: true,
-      canViewProductIssueDashboard: true,
+      canViewProductDiscussionDashboard: true,
     };
   }
   const held = new Set((roles ?? []).map((r) => r.toLowerCase()));
@@ -471,6 +471,6 @@ export function getPortalAccess(roles: string[] | undefined): PortalAccess {
     canViewWorkItemsStaffView: full || has(PORTAL_ROLE.timecardApprover),
     isAdmin,
     canViewSlaTab: full || has(PORTAL_ROLE.securityTeam),
-    canViewProductIssueDashboard: isAdmin || has(PORTAL_ROLE.csLead),
+    canViewProductDiscussionDashboard: isAdmin || has(PORTAL_ROLE.csLead),
   };
 }

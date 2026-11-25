@@ -106,10 +106,10 @@ describe("useCaseTabsLiveUpdates", () => {
     expect(lastIds()).toEqual([uuid(1)]);
   });
 
-  it("never subscribes to a product issue tab, even with a UUID id, nor to its route", () => {
-    controllerState.tabs = [tab(1), tab(2, "product_issue")];
+  it("never subscribes to a product discussion tab, even with a UUID id, nor to its route", () => {
+    controllerState.tabs = [tab(1), tab(2, "product_discussion")];
     controllerState.activeTab = controllerState.tabs[1];
-    renderAt(`/product-issues/${uuid(2)}`);
+    renderAt(`/product-discussions/${uuid(2)}`);
     expect(lastIds()).toEqual([uuid(1)]);
   });
 

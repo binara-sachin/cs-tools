@@ -17,7 +17,7 @@
 import { Box, Button, Card, Chip, Tooltip, Typography } from "@wso2/oxygen-ui";
 import { CircleCheck, GitBranch, Headset, History } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX } from "react";
-import type { ProductIssueStatusEvent } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionStatusEvent } from "@features/csm-cases/types/productWorkItems";
 import { productHistorySourceLabel } from "@features/csm-cases/utils/productWorkItems";
 import { formatAbsoluteForUser, formatBackendTimestampForDisplay } from "@utils/dateTime";
 import {
@@ -248,22 +248,22 @@ function Track({
   );
 }
 
-interface ProductIssueStatusTimelineProps {
-  history: readonly ProductIssueStatusEvent[];
+interface ProductDiscussionStatusTimelineProps {
+  history: readonly ProductDiscussionStatusEvent[];
   /** When the issue was opened; the track starts here (else at its first event). */
   openedAt?: string;
 }
 
 /**
- * Horizontal track, open to now (or closure), of a product issue's status
+ * Horizontal track, open to now (or closure), of a product discussion's status
  * changes, coloured by whose side holds the issue (product team, CS, closed)
  * with a marker per change. Looks like the case's `SlaImpactTimeline` and uses
  * the same track layout. The plain list of changes sits under "Show details".
  */
-export function ProductIssueStatusTimeline({
+export function ProductDiscussionStatusTimeline({
   history,
   openedAt,
-}: ProductIssueStatusTimelineProps): JSX.Element {
+}: ProductDiscussionStatusTimelineProps): JSX.Element {
   const [showDetails, setShowDetails] = useState(false);
   const events = buildProductStatusTimeline(history);
 

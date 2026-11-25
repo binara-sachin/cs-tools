@@ -24,34 +24,34 @@ import {
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
 import type {
-  ProductIssueSearchRequest,
-  ProductIssueSearchResponse,
-  ProductIssueSummary,
+  ProductDiscussionSearchRequest,
+  ProductDiscussionSearchResponse,
+  ProductDiscussionSummary,
 } from "@features/csm-cases/types/productWorkItems";
-import { parseProductIssueLinkQuery } from "@features/csm-cases/utils/productIssueLinkQuery";
+import { parseProductDiscussionLinkQuery } from "@features/csm-cases/utils/productDiscussionLinkQuery";
 
-export interface ProductIssueLinkScope {
+export interface ProductDiscussionLinkScope {
   owner: string;
   repository: string;
 }
 
 /** What a link request names: a known work item, or a GitHub issue to register. */
-export type LinkProductIssueInput =
+export type LinkProductDiscussionInput =
   | { workItemId: string }
   | { owner: string; repository: string; issueNumber: number };
 
 /** The server's own message for a failed request, else a generic sentence. */
-export function productIssueLinkErrorMessage(error: unknown, fallback: string): string {
+export function productDiscussionLinkErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.trim()) return error.message;
   return fallback;
 }
 
 /** Builds the search body for what was typed; null when there is nothing to search. */
-export function buildProductIssueLinkSearch(
+export function buildProductDiscussionLinkSearch(
   text: string,
-  scope: ProductIssueLinkScope | null,
-): ProductIssueSearchRequest | null {
-  const parsed = parseProductIssueLinkQuery(text);
+  scope: ProductDiscussionLinkScope | null,
+): ProductDiscussionSearchRequest | null {
+  const parsed = parseProductDiscussionLinkQuery(text);
   if (parsed.kind === "empty") return null;
   const pagination = { limit: 20, offset: 0 };
   if (parsed.kind === "text") {
@@ -76,20 +76,20 @@ export function buildProductIssueLinkSearch(
  * The caller debounces `text`. A URL or `repo#n` searches that repository
  * whatever the scope.
  */
-export function useSearchProductIssuesForLink(
+export function useSearchProductDiscussionsForLink(
   text: string,
-  scope: ProductIssueLinkScope | null,
+  scope: ProductDiscussionLinkScope | null,
   enabled: boolean,
-): UseQueryResult<ProductIssueSummary[], Error> {
+): UseQueryResult<ProductDiscussionSummary[], Error> {
   const api = useBackendApi();
-  const body = buildProductIssueLinkSearch(text, scope);
-  return useQuery<ProductIssueSummary[], Error>({
-    queryKey: [ApiQueryKeys.CSM_PRODUCT_ISSUE_LINK_SEARCH, body],
+  const body = buildProductDiscussionLinkSearch(text, scope);
+  return useQuery<ProductDiscussionSummary[], Error>({
+    queryKey: [ApiQueryKeys.CSM_PRODUCT_DISCUSSION_LINK_SEARCH, body],
     enabled: enabled && body !== null,
-    queryFn: async (): Promise<ProductIssueSummary[]> => {
-      const res = await api.post<ProductIssueSearchRequest, ProductIssueSearchResponse>(
+    queryFn: async (): Promise<ProductDiscussionSummary[]> => {
+      const res = await api.post<ProductDiscussionSearchRequest, ProductDiscussionSearchResponse>(
         "/product-work-items/search",
-        body as ProductIssueSearchRequest,
+        body as ProductDiscussionSearchRequest,
       );
       return res?.items ?? [];
     },
@@ -104,11 +104,11 @@ function useRefreshAfterLinkChange(caseId: string): () => void {
     for (const queryKey of [
       [ApiQueryKeys.CSM_CASE_PRODUCT_WORK_ITEMS],
       [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM],
-      [ApiQueryKeys.CSM_MY_WOC_PRODUCT_ISSUES],
+      [ApiQueryKeys.CSM_MY_WOC_PRODUCT_DISCUSSIONS],
       [ApiQueryKeys.CSM_CASE_COMMENTS, caseId],
       [ApiQueryKeys.CSM_CASE_ACTIVITIES, caseId],
       [ApiQueryKeys.CSM_CASE_DETAIL, caseId],
-      [ApiQueryKeys.CSM_PRODUCT_ISSUE_LINK_SEARCH],
+      [ApiQueryKeys.CSM_PRODUCT_DISCUSSION_LINK_SEARCH],
     ]) {
       void queryClient.invalidateQueries({ queryKey });
     }
@@ -119,20 +119,20 @@ const casePath = (caseId: string): string =>
   `/cases/${encodeURIComponent(caseId)}/product-work-items`;
 
 /** `POST /cases/{id}/product-work-items/links`: 201 created, 200 already linked. */
-export function useLinkProductIssue(
+export function useLinkProductDiscussion(
   caseId: string,
-): UseMutationResult<ProductIssueSummary | null, Error, LinkProductIssueInput> {
+): UseMutationResult<ProductDiscussionSummary | null, Error, LinkProductDiscussionInput> {
   const api = useBackendApi();
   const refresh = useRefreshAfterLinkChange(caseId);
   return useMutation({
     mutationFn: (input) =>
-      api.post<LinkProductIssueInput, ProductIssueSummary>(`${casePath(caseId)}/links`, input),
+      api.post<LinkProductDiscussionInput, ProductDiscussionSummary>(`${casePath(caseId)}/links`, input),
     onSuccess: refresh,
   });
 }
 
 /** `DELETE /cases/{id}/product-work-items/{workItemId}/link` (409 for the originating case). */
-export function useUnlinkProductIssue(
+export function useUnlinkProductDiscussion(
   caseId: string,
 ): UseMutationResult<void, Error, { workItemId: string }> {
   const api = useBackendApi();

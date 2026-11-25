@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import type { ProductIssueSla } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionSla } from "@features/csm-cases/types/productWorkItems";
 import { normalizeStage } from "@features/csm-sla/utils/workItemSlaMapping";
 import type { WorkItemSla } from "@features/csm-sla/types/workItemSla";
 
@@ -23,7 +23,7 @@ function plural(n: number, unit: string): string {
 }
 
 /** Seconds as hours and minutes: "24 Hours", "21 Hours 55 Minutes", "10
- * Minutes". There is no day unit: product issue clocks run on business-hour
+ * Minutes". There is no day unit: product discussion clocks run on business-hour
  * schedules (e.g. CS 12x5), where a "day" would be ambiguous. Zero units are
  * left out; negative or non-finite input counts as zero. */
 export function formatBusinessDuration(seconds: number): string {
@@ -45,17 +45,17 @@ const STAGE_OF_STATE: Record<string, string> = {
 };
 
 /**
- * A product issue's own SLA standing as the one row of the SLA table (the
- * work item search never returns a product issue's clock). No clock (state
+ * A product discussion's own SLA standing as the one row of the SLA table (the
+ * work item search never returns a product discussion's clock). No clock (state
  * NONE) or no standing gives no row.
  */
-export function productIssueSlaToRow(
-  sla: ProductIssueSla | null | undefined,
+export function productDiscussionSlaToRow(
+  sla: ProductDiscussionSla | null | undefined,
 ): WorkItemSla | null {
   if (!sla || sla.state === "NONE") return null;
   const { stage, label } = normalizeStage(STAGE_OF_STATE[sla.state] ?? null);
   return {
-    id: "product-issue-sla",
+    id: "product-discussion-sla",
     definition: sla.policyName?.trim() || "Resolution",
     target: sla.budgetSeconds > 0 ? formatBusinessDuration(sla.budgetSeconds) : null,
     stage,

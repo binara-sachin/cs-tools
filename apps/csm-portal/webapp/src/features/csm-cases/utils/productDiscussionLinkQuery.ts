@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-export type ProductIssueLinkQuery =
+export type ProductDiscussionLinkQuery =
   | { kind: "empty" }
   | { kind: "url"; owner: string; repository: string; issueNumber: number }
   | { kind: "ref"; owner?: string; repository: string; issueNumber: number }
@@ -26,10 +26,10 @@ const REF_RE = /^(?:([A-Za-z0-9_.-]+)\/)?([A-Za-z0-9_.-]+)#(\d+)$/;
 
 /**
  * Reads what the engineer typed in the link dialog's search box: a GitHub issue
- * URL, a `repo#123` / `owner/repo#123` reference, or plain text (a PI number,
+ * URL, a `repo#123` / `owner/repo#123` reference, or plain text (a PD number,
  * title words or a bare issue number). A pull request URL is plain text.
  */
-export function parseProductIssueLinkQuery(input: string): ProductIssueLinkQuery {
+export function parseProductDiscussionLinkQuery(input: string): ProductDiscussionLinkQuery {
   const text = input.trim();
   if (!text) return { kind: "empty" };
   const url = URL_RE.exec(text);

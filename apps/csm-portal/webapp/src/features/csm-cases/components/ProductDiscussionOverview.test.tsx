@@ -18,26 +18,26 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import "@testing-library/jest-dom/vitest";
-import ProductIssueOverview from "@features/csm-cases/components/ProductIssueOverview";
-import type { ProductIssueDetail } from "@features/csm-cases/types/productWorkItems";
+import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
+import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 
-const base: ProductIssueDetail = {
+const base: ProductDiscussionDetail = {
   id: "wi-1",
-  number: "PI0000001",
+  number: "PD0000001",
   title: "Login fails",
   github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "OPEN" },
   linkState: "ACTIVE",
 };
 
-function renderOverview(item: ProductIssueDetail) {
+function renderOverview(item: ProductDiscussionDetail) {
   return render(
     <MemoryRouter>
-      <ProductIssueOverview item={item} caseLinkState={null} />
+      <ProductDiscussionOverview item={item} caseLinkState={null} />
     </MemoryRouter>,
   );
 }
 
-describe("ProductIssueOverview linked cases", () => {
+describe("ProductDiscussionOverview linked cases", () => {
   it("lists every linked case and marks the originating one", () => {
     renderOverview({
       ...base,

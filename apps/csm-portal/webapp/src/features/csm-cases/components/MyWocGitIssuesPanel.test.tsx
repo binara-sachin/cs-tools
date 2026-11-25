@@ -42,7 +42,7 @@ function renderPanel() {
 function item(over: Record<string, unknown> = {}) {
   return {
     id: "wi-1",
-    number: "PI0000001",
+    number: "PD0000001",
     title: "Login fails",
     github: {
       owner: "wso2",
@@ -87,7 +87,7 @@ describe("MyWocGitIssuesPanel", () => {
     postMock.mockResolvedValue({ items: [item()], total: 1 });
     renderPanel();
     expect(await screen.findByText("My WOC Git issues (1)")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "PI0000001 on GitHub" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "PD0000001 on GitHub" })).toHaveAttribute(
       "href",
       "https://github.com/wso2/product-is/issues/12",
     );

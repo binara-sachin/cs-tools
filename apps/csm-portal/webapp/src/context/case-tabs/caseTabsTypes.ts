@@ -16,8 +16,8 @@
 
 /** The record types this tab mechanism covers: the five case-like types that
  * share `CsmCaseDetailPage`, plus Incidents, Change Requests and Product
- * Issues (their own dedicated pages, `CsmIncidentDetailPage`/
- * `CsmChangeRequestDetailPage`/`ProductIssueDetailPage`) —
+ * Discussions (their own dedicated pages, `CsmIncidentDetailPage`/
+ * `CsmChangeRequestDetailPage`/`ProductDiscussionDetailPage`) —
  * see `tabPageRegistry.tsx` for which page each kind renders. The last two
  * values match the `RecentView` `kind` vocabulary already used by
  * `features/csm-recent` (`recordView({ kind: "incident" | "change_request",
@@ -30,7 +30,7 @@ export type CaseRouteKind =
   | "security_report_analysis"
   | "incident"
   | "change_request"
-  | "product_issue";
+  | "product_discussion";
 
 export interface CaseTabState {
   /** Stable synthetic id for this open tab, assigned once at open time.

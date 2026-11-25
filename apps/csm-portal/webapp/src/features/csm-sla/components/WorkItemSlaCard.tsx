@@ -100,7 +100,7 @@ export interface WorkItemSlaCardProps {
  * The SLA card of a work item's SLA tab: header with the total, refresh
  * button, the table, and its empty and error states. Presentational: the
  * caller owns the data (a case or incident through `WorkItemSlaTable`, a
- * product issue from its own detail).
+ * product discussion from its own detail).
  */
 export function WorkItemSlaCard({
   slas,

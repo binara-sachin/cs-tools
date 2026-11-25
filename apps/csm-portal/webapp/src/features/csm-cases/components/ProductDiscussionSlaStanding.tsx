@@ -18,38 +18,38 @@ import { Box, Typography } from "@wso2/oxygen-ui";
 import type { JSX } from "react";
 import SemanticChip from "@components/SemanticChip";
 import { formatAbsoluteForUser } from "@utils/dateTime";
-import type { ProductIssueSla } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionSla } from "@features/csm-cases/types/productWorkItems";
 import {
   productSlaConsumedText,
   productSlaLabel,
   productSlaRole,
 } from "@features/csm-cases/utils/productWorkItems";
 
-interface ProductIssueSlaChipProps {
-  sla: ProductIssueSla | null | undefined;
+interface ProductDiscussionSlaChipProps {
+  sla: ProductDiscussionSla | null | undefined;
 }
 
 /** Compact SLA status chip: label and colour by state. */
-export function ProductIssueSlaChip({ sla }: ProductIssueSlaChipProps): JSX.Element {
+export function ProductDiscussionSlaChip({ sla }: ProductDiscussionSlaChipProps): JSX.Element {
   return <SemanticChip role={productSlaRole(sla?.state)} label={productSlaLabel(sla?.state)} />;
 }
 
-interface ProductIssueSlaStandingProps extends ProductIssueSlaChipProps {
+interface ProductDiscussionSlaStandingProps extends ProductDiscussionSlaChipProps {
   /** Show the "consumed of budget" and "waiting on CS since" lines. */
   showDetails?: boolean;
 }
 
 /** SLA chip with, below it, consumed vs budget and (when paused) since when. A state
  * of NONE shows the chip only, never numbers. */
-export function ProductIssueSlaStanding({
+export function ProductDiscussionSlaStanding({
   sla,
   showDetails = true,
-}: ProductIssueSlaStandingProps): JSX.Element {
+}: ProductDiscussionSlaStandingProps): JSX.Element {
   const consumed = showDetails ? productSlaConsumedText(sla) : null;
   const paused = showDetails && sla?.state === "PAUSED" && sla.pausedSince ? sla.pausedSince : null;
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, alignItems: "flex-start" }}>
-      <ProductIssueSlaChip sla={sla} />
+      <ProductDiscussionSlaChip sla={sla} />
       {consumed && (
         <Typography variant="caption" color="text.secondary">
           {consumed}
@@ -64,7 +64,7 @@ export function ProductIssueSlaStanding({
   );
 }
 
-export default ProductIssueSlaStanding;
+export default ProductDiscussionSlaStanding;
 
 /** Hint for an issue that sits in a board column outside the standard set. */
 export function NonStandardColumnHint({

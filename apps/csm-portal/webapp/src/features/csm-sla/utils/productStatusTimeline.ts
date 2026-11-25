@@ -15,14 +15,14 @@
 // under the License.
 
 import { parseBackendTimestamp } from "@utils/dateTime";
-import type { ProductIssueStatusEvent } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionStatusEvent } from "@features/csm-cases/types/productWorkItems";
 import { productHistoryStatusLabel } from "@features/csm-cases/utils/productWorkItems";
 import type { SlaTimelineEvent, SlaTimelineSide } from "@features/csm-sla/utils/slaImpactTimeline";
 
 /**
- * A product issue's status history shaped for `layoutSlaTrack`, the track
+ * A product discussion's status history shaped for `layoutSlaTrack`, the track
  * layout the case SLA timeline uses. The track's two sides map to the product
- * issue's: `wso2` (blue) is the product team's side, `customer` (orange) is
+ * discussion's: `wso2` (blue) is the product team's side, `customer` (orange) is
  * the CS side; `closed` is nobody's move.
  */
 export const PRODUCT_SIDE_LABEL: Record<SlaTimelineSide, string> = {
@@ -32,7 +32,7 @@ export const PRODUCT_SIDE_LABEL: Record<SlaTimelineSide, string> = {
 
 /** A track event plus the status event it came from (for the tooltip). */
 export interface ProductTimelineEvent extends SlaTimelineEvent {
-  source: ProductIssueStatusEvent;
+  source: ProductDiscussionStatusEvent;
   fromLabel: string;
   toLabel: string;
 }
@@ -41,7 +41,7 @@ const CLOSING_STATUSES = new Set(["CLOSED", "RESOLVED"]);
 
 /** Side a status event leaves the issue on; `null` when it closes the issue. */
 function sideOf(
-  event: ProductIssueStatusEvent,
+  event: ProductDiscussionStatusEvent,
   previous: SlaTimelineSide | null,
 ): SlaTimelineSide | null {
   if (CLOSING_STATUSES.has(event.toStatus) || event.waitsOn === "NOBODY") return null;
@@ -56,11 +56,11 @@ function sideOf(
  * be read is left out before sides are worked out, so it cannot change which
  * side the events after it inherit. */
 export function buildProductStatusTimeline(
-  history: readonly ProductIssueStatusEvent[],
+  history: readonly ProductDiscussionStatusEvent[],
 ): ProductTimelineEvent[] {
   const ordered = history
     .map((ev, index) => ({ ev, index, ms: parseBackendTimestamp(ev.occurredOn)?.getTime() ?? null }))
-    .filter((e): e is { ev: ProductIssueStatusEvent; index: number; ms: number } => e.ms !== null)
+    .filter((e): e is { ev: ProductDiscussionStatusEvent; index: number; ms: number } => e.ms !== null)
     .sort((a, b) => a.ms - b.ms || a.index - b.index);
   const out: ProductTimelineEvent[] = [];
   let previous: SlaTimelineSide | null = null;

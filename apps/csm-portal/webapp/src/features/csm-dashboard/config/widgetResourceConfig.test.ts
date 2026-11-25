@@ -1113,15 +1113,15 @@ describe("WIDGET_RESOURCE_CONFIG.plg_registration", () => {
   });
 });
 
-describe("WIDGET_RESOURCE_CONFIG.product_issue", () => {
-  const config = WIDGET_RESOURCE_CONFIG.product_issue;
+describe("WIDGET_RESOURCE_CONFIG.product_discussion", () => {
+  const config = WIDGET_RESOURCE_CONFIG.product_discussion;
   const build = config.buildSearchRequestBody!;
 
-  it("searches the product issue list, which has no aggregate route", () => {
+  it("searches the product discussion list, which has no aggregate route", () => {
     expect(config.searchEndpoint).toBe("/product-work-items/search");
     expect(config.itemsKey).toBe("items");
     expect(config.groupByEndpoint).toBeUndefined();
-    expect(config.previewSlug).toBe("product-issues");
+    expect(config.previewSlug).toBe("product-discussions");
   });
 
   it("sends {filters, pagination} with only the filters the search knows", () => {
@@ -1194,21 +1194,21 @@ describe("WIDGET_RESOURCE_CONFIG.product_issue", () => {
     expect(build({ filters: { searchQuery: " token " }, offset: 0, limit: 5 }).filters).toEqual({ query: "token" });
   });
 
-  it("opens the preview page, there being no product issue list page", () => {
+  it("opens the preview page, there being no product discussion list page", () => {
     expect(config.buildHref({ boardStatuses: ["OPEN"] }, { widgetId: "w", displayName: "W" })).toContain(
-      "/dashboard/preview/product-issues",
+      "/dashboard/preview/product-discussions",
     );
   });
 
   it("labels a row and links it to its case when it has one", () => {
     const item = {
       id: "wi-1",
-      number: "PI0000001",
+      number: "PD0000001",
       title: "Login fails",
       github: { owner: "wso2", repository: "product-is", issueNumber: 12 },
       case: { id: "case-9", number: "CS0001" },
     };
-    expect(config.primaryLabel(item)).toBe("PI0000001 Login fails");
+    expect(config.primaryLabel(item)).toBe("PD0000001 Login fails");
     expect(config.secondaryLabel?.(item)).toBe("wso2/product-is#12");
     expect(config.detailHref?.(item)).toBe("/cases/case-9");
     expect(config.detailHref?.({ ...item, case: null })).toBeUndefined();

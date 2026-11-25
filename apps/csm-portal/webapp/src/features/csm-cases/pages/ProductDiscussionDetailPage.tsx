@@ -20,29 +20,29 @@ import { useState, type JSX, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import type {
   ProductGitHubCommand,
-  ProductIssueComment,
+  ProductDiscussionComment,
 } from "@features/csm-cases/types/productWorkItems";
-import { NonStandardColumnHint } from "@features/csm-cases/components/ProductIssueSlaStanding";
+import { NonStandardColumnHint } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 import {
-  ProductIssueActionsProvider,
-  ProductIssueActionStatus,
-  ProductIssueCommentBox,
-  ProductIssueStateMenu,
-} from "@features/csm-cases/components/ProductIssueWriteBack";
-import type { ProductIssueActionContext } from "@features/csm-cases/components/productIssueActionState";
-import ProductIssueOverview from "@features/csm-cases/components/ProductIssueOverview";
+  ProductDiscussionActionsProvider,
+  ProductDiscussionActionStatus,
+  ProductDiscussionCommentBox,
+  ProductDiscussionStateMenu,
+} from "@features/csm-cases/components/ProductDiscussionWriteBack";
+import type { ProductDiscussionActionContext } from "@features/csm-cases/components/productDiscussionActionState";
+import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
 import SemanticChip from "@components/SemanticChip";
 import { WorkItemSlaCard } from "@features/csm-sla/components/WorkItemSlaCard";
-import { productIssueSlaToRow } from "@features/csm-sla/utils/productIssueSlaRow";
-import { ProductIssueStatusTimeline } from "@features/csm-sla/components/ProductIssueStatusTimeline";
+import { productDiscussionSlaToRow } from "@features/csm-sla/utils/productDiscussionSlaRow";
+import { ProductDiscussionStatusTimeline } from "@features/csm-sla/components/ProductDiscussionStatusTimeline";
 import { useQueryParamTabs } from "@hooks/useSectionTabs";
-import { creatorOf, hasText, productPriorityRole } from "@features/csm-cases/utils/productIssueInfo";
+import { creatorOf, hasText, productPriorityRole } from "@features/csm-cases/utils/productDiscussionInfo";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
-import { useRetryProductIssueCommand } from "@features/csm-cases/api/useProductIssueActions";
+import { useRetryProductDiscussionCommand } from "@features/csm-cases/api/useProductDiscussionActions";
 import {
-  productIssueStatusColor,
-  productIssueStatusLabel,
+  productDiscussionStatusColor,
+  productDiscussionStatusLabel,
   productLinkStateLabel,
 } from "@features/csm-cases/utils/productWorkItems";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
@@ -54,12 +54,12 @@ import { formatAbsoluteForUser } from "@utils/dateTime";
 
 const DEFAULT_BACK_PATH = "/cases";
 
-type ProductIssueTabId = "activities" | "sla";
-const TAB_DEFS: Array<{ id: ProductIssueTabId; label: string; icon: JSX.Element }> = [
+type ProductDiscussionTabId = "activities" | "sla";
+const TAB_DEFS: Array<{ id: ProductDiscussionTabId; label: string; icon: JSX.Element }> = [
   { id: "activities", label: "Activities", icon: <Activity size={16} /> },
   { id: "sla", label: "SLA", icon: <Clock size={16} /> },
 ];
-const TAB_IDS: readonly ProductIssueTabId[] = TAB_DEFS.map((t) => t.id);
+const TAB_IDS: readonly ProductDiscussionTabId[] = TAB_DEFS.map((t) => t.id);
 
 /** One entry of the conversation: the issue description or a comment. `body`
  * is untrusted GitHub markdown, rendered as plain text only (line breaks kept,
@@ -104,7 +104,7 @@ function ConversationEntry({
 }
 
 /**
- * One product issue as a page (and as an in-app tab, see `CaseDetailRouteSync`),
+ * One product discussion as a page (and as an in-app tab, see `CaseDetailRouteSync`),
  * laid out like the support case page: header, Overview card, then Activities
  * (the description and the conversation) and SLA (the SLA table and the status
  * timeline) tabs kept in `?tab=`. The description and comment bodies are
@@ -112,7 +112,7 @@ function ConversationEntry({
  * kept via `white-space: pre-wrap`) — never as HTML and never through a
  * markdown renderer.
  */
-export default function ProductIssueDetailPage(): JSX.Element {
+export default function ProductDiscussionDetailPage(): JSX.Element {
   // Real router hooks are called unconditionally; their values are used only
   // when this instance is not part of an open tab (same pattern as
   // `CsmChangeRequestDetailPage`).
@@ -137,18 +137,18 @@ export default function ProductIssueDetailPage(): JSX.Element {
     subject: item?.title,
   });
   const [hasDraft, setHasDraft] = useState(false);
-  const { activeTab, setActiveTab } = useQueryParamTabs<ProductIssueTabId>(TAB_IDS, "activities");
+  const { activeTab, setActiveTab } = useQueryParamTabs<ProductDiscussionTabId>(TAB_IDS, "activities");
 
   const linkNote = item ? productLinkStateLabel(item.linkState) : null;
   const conversation = item?.conversation ?? [];
   const { canWrite } = usePortalAccess();
   // The comment box renders only for a writer on an ACTIVE link (same
-  // condition as `ProductIssueCommentBox`); once it unmounts its text is gone,
+  // condition as `ProductDiscussionCommentBox`); once it unmounts its text is gone,
   // so a stale `hasDraft` must not keep the tab's close-confirm armed.
   useReportCaseTabDraft(id, hasDraft && canWrite && item?.linkState === "ACTIVE");
-  const retry = useRetryProductIssueCommand(id ?? "");
+  const retry = useRetryProductDiscussionCommand(id ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
-  const ctx: ProductIssueActionContext = {
+  const ctx: ProductDiscussionActionContext = {
     setActionError,
     retrying: retry.isPending,
     retry: (commandId) => {
@@ -161,7 +161,7 @@ export default function ProductIssueDetailPage(): JSX.Element {
   /** Delivery of a portal comment: the command's live status wins over the
    * comment's own flag, which only refreshes with the next detail fetch. */
   const deliveryOf = (
-    comment: ProductIssueComment,
+    comment: ProductDiscussionComment,
   ): { status: "PENDING" | "FAILED" | "CANCELLED" | null; command?: ProductGitHubCommand } => {
     const command = commands.find(
       (c) => c.id === comment.commandId || (c.commentId && c.commentId === comment.id),
@@ -197,7 +197,7 @@ export default function ProductIssueDetailPage(): JSX.Element {
         {BackButton}
         <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 1 }}>
           <Typography variant="body2" color="error">
-            Could not load this product issue.
+            Could not load this product discussion.
           </Typography>
           <Button
             size="small"
@@ -217,9 +217,9 @@ export default function ProductIssueDetailPage(): JSX.Element {
     return (
       <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {BackButton}
-        <Typography variant="h5">Product issue not found</Typography>
+        <Typography variant="h5">Product discussion not found</Typography>
         <Typography variant="body2" color="text.secondary">
-          This product issue was not found.
+          This product discussion was not found.
         </Typography>
       </Box>
     );
@@ -231,11 +231,11 @@ export default function ProductIssueDetailPage(): JSX.Element {
     from: `${routeOverride ? routeOverride.pathname : routedLocation.pathname}${routeOverride ? routeOverride.search : routedLocation.search}`,
     parentState: backState,
   };
-  const slaRow = productIssueSlaToRow(item.sla);
+  const slaRow = productDiscussionSlaToRow(item.sla);
   const descriptionAuthor = creatorOf(item) ?? "Issue description";
 
   return (
-    <ProductIssueActionsProvider item={item} ctx={ctx}>
+    <ProductDiscussionActionsProvider item={item} ctx={ctx}>
       <Box sx={{ display: "flex", flexDirection: "column", gap: 2.5 }}>
         {BackButton}
 
@@ -264,11 +264,11 @@ export default function ProductIssueDetailPage(): JSX.Element {
               </Box>
             </Typography>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-              <Chip size="small" variant="outlined" label="Product Issue" sx={{ fontWeight: 600 }} />
+              <Chip size="small" variant="outlined" label="Product Discussion" sx={{ fontWeight: 600 }} />
               {item.priority && (
                 <SemanticChip role={productPriorityRole(item.priority)} label={item.priority} bold />
               )}
-              <SemanticChip role={productIssueStatusColor(item)} label={productIssueStatusLabel(item)} />
+              <SemanticChip role={productDiscussionStatusColor(item)} label={productDiscussionStatusLabel(item)} />
               {item.category && <Chip size="small" variant="outlined" label={item.category} />}
               {linkNote && (
                 <Typography variant="caption" color="text.secondary">
@@ -282,11 +282,11 @@ export default function ProductIssueDetailPage(): JSX.Element {
             </Typography>
           </Box>
           <Box sx={{ flexShrink: 0, alignSelf: { xs: "stretch", md: "flex-start" } }}>
-            <ProductIssueStateMenu item={item} />
+            <ProductDiscussionStateMenu item={item} />
           </Box>
         </Box>
 
-        <ProductIssueActionStatus />
+        <ProductDiscussionActionStatus />
         {/* Outside the tab panels: Change state works from every tab. */}
         {actionError && (
           <Alert severity="error" role="alert">
@@ -294,12 +294,12 @@ export default function ProductIssueDetailPage(): JSX.Element {
           </Alert>
         )}
 
-        <ProductIssueOverview item={item} caseLinkState={caseLinkState} />
+        <ProductDiscussionOverview item={item} caseLinkState={caseLinkState} />
 
         <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
           <Tabs
             value={activeTab}
-            onChange={(_, v) => setActiveTab(v as ProductIssueTabId)}
+            onChange={(_, v) => setActiveTab(v as ProductDiscussionTabId)}
             variant="scrollable"
             scrollButtons="auto"
           >
@@ -389,12 +389,12 @@ export default function ProductIssueDetailPage(): JSX.Element {
               </ConversationEntry>
             );
           })}
-          <ProductIssueCommentBox item={item} ctx={ctx} onDraftChange={setHasDraft} />
+          <ProductDiscussionCommentBox item={item} ctx={ctx} onDraftChange={setHasDraft} />
         </Box>
 
         {activeTab === "sla" && (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            {/* The work item SLA search never returns a product issue's clock, so
+            {/* The work item SLA search never returns a product discussion's clock, so
                 the one row comes from the detail's own standing. */}
             <WorkItemSlaCard
               slas={slaRow ? [slaRow] : []}
@@ -404,12 +404,12 @@ export default function ProductIssueDetailPage(): JSX.Element {
               isFetching={isFetching}
               dataUpdatedAt={dataUpdatedAt}
               onRefresh={() => void refetch()}
-              workItemLabel="product issue"
+              workItemLabel="product discussion"
             />
-            <ProductIssueStatusTimeline history={item.statusHistory ?? []} openedAt={item.createdOn} />
+            <ProductDiscussionStatusTimeline history={item.statusHistory ?? []} openedAt={item.createdOn} />
           </Box>
         )}
       </Box>
-    </ProductIssueActionsProvider>
+    </ProductDiscussionActionsProvider>
   );
 }

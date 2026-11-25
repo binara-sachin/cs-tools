@@ -4565,7 +4565,7 @@ export type BeWidgetResourceType =
   | "case_feedback"
   | "plg_organization"
   | "plg_registration"
-  | "product_issue";
+  | "product_discussion";
 
 /**
  * How a widget's resolved data should be rendered. `pie` and `bar` both

@@ -3030,7 +3030,7 @@ describe("CsmCaseDetailPage — case tags added once a Git issue is filed", () =
     expect(addedTags()).toEqual(["s_dip", "s_rg", "migration"]);
   });
 
-  describe("when the backend serves the product-issue routes (git internals on)", () => {
+  describe("when the backend serves the product-discussion routes (git internals on)", () => {
     const featureOn = (): void => {
       productWorkItemsResult.value = { data: [], isSuccess: true };
     };

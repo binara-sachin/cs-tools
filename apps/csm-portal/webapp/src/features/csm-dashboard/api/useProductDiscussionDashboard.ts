@@ -21,38 +21,38 @@ import {
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
 import type {
-  ProductIssueDashboard,
-  ProductIssueDashboardParams,
-} from "@features/csm-dashboard/types/productIssueDashboard";
+  ProductDiscussionDashboard,
+  ProductDiscussionDashboardParams,
+} from "@features/csm-dashboard/types/productDiscussionDashboard";
 
 /** The request path: the filter lists are omitted when empty. */
-export function productIssueDashboardPath(params: ProductIssueDashboardParams): string {
+export function productDiscussionDashboardPath(params: ProductDiscussionDashboardParams): string {
   const query = new URLSearchParams({ from: params.from, to: params.to, bucket: params.bucket });
   if (params.products.length > 0) query.set("products", params.products.join(","));
   return `/product-work-items/dashboard?${query.toString()}`;
 }
 
 /**
- * The Product issues lead dashboard, via `GET /product-work-items/dashboard`.
+ * The Product discussions lead dashboard, via `GET /product-work-items/dashboard`.
  * `null` means the route is not there (404, git internals off). A 403 (no
  * `cs_lead`/`admin` role) rejects with the `BackendApiError`; the page shows
  * the standard 403 page for it.
  */
-export function useProductIssueDashboard(
-  params: ProductIssueDashboardParams,
-): UseQueryResult<ProductIssueDashboard | null, Error> {
+export function useProductDiscussionDashboard(
+  params: ProductDiscussionDashboardParams,
+): UseQueryResult<ProductDiscussionDashboard | null, Error> {
   const api = useBackendApi();
-  const path = productIssueDashboardPath(params);
+  const path = productDiscussionDashboardPath(params);
 
-  return useQuery<ProductIssueDashboard | null, Error>({
+  return useQuery<ProductDiscussionDashboard | null, Error>({
     queryKey: [
-      ApiQueryKeys.CSM_PRODUCT_ISSUE_DASHBOARD,
+      ApiQueryKeys.CSM_PRODUCT_DISCUSSION_DASHBOARD,
       params.from,
       params.to,
       params.bucket,
       params.products,
     ],
-    queryFn: () => api.get<ProductIssueDashboard>(path),
+    queryFn: () => api.get<ProductDiscussionDashboard>(path),
     staleTime: 60_000,
   });
 }

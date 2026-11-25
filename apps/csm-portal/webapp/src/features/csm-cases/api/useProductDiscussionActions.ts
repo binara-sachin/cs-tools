@@ -21,7 +21,7 @@ import type {
   ProductAddCommentResponse,
   ProductCommandResponse,
   ProductGitHubCommand,
-  ProductIssueDetail,
+  ProductDiscussionDetail,
 } from "@features/csm-cases/types/productWorkItems";
 
 function path(workItemId: string, suffix: string): string {
@@ -40,7 +40,7 @@ function useRefreshAfterAction(workItemId: string): () => void {
       queryKey: [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, workItemId],
     });
     void queryClient.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_CASE_PRODUCT_WORK_ITEMS] });
-    void queryClient.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_MY_WOC_PRODUCT_ISSUES] });
+    void queryClient.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_MY_WOC_PRODUCT_DISCUSSIONS] });
   };
 }
 
@@ -48,7 +48,7 @@ function useRefreshAfterAction(workItemId: string): () => void {
 function useMergeIntoDetail(workItemId: string) {
   const queryClient = useQueryClient();
   return (comment: ProductAddCommentResponse["comment"] | null, command: ProductGitHubCommand) => {
-    queryClient.setQueryData<ProductIssueDetail | null>(
+    queryClient.setQueryData<ProductDiscussionDetail | null>(
       [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, workItemId],
       (old) => {
         if (!old) return old;
@@ -67,7 +67,7 @@ function useMergeIntoDetail(workItemId: string) {
   };
 }
 
-export function useAddProductIssueComment(
+export function useAddProductDiscussionComment(
   workItemId: string,
 ): UseMutationResult<ProductAddCommentResponse, Error, { body: string; idempotencyKey?: string }> {
   const api = useBackendApi();
@@ -89,7 +89,7 @@ export function useAddProductIssueComment(
   });
 }
 
-export function useMoveProductIssueToProductTeam(
+export function useMoveProductDiscussionToProductTeam(
   workItemId: string,
 ): UseMutationResult<ProductCommandResponse, Error, { idempotencyKey?: string }> {
   const api = useBackendApi();
@@ -110,7 +110,7 @@ export function useMoveProductIssueToProductTeam(
   });
 }
 
-export function useCloseProductIssue(
+export function useCloseProductDiscussion(
   workItemId: string,
 ): UseMutationResult<ProductCommandResponse, Error, { idempotencyKey?: string }> {
   const api = useBackendApi();
@@ -131,7 +131,7 @@ export function useCloseProductIssue(
   });
 }
 
-export function useRetryProductIssueCommand(
+export function useRetryProductDiscussionCommand(
   workItemId: string,
 ): UseMutationResult<ProductCommandResponse, Error, { commandId: string }> {
   const api = useBackendApi();

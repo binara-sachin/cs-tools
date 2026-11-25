@@ -35,24 +35,24 @@ import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { isHttpUrl } from "@utils/isHttpUrl";
 import { formatAbsoluteForUser } from "@utils/dateTime";
-import { useMyWocProductIssues } from "@features/csm-cases/api/useMyWocProductIssues";
+import { useMyWocProductDiscussions } from "@features/csm-cases/api/useMyWocProductDiscussions";
 import {
   NonStandardColumnHint,
-  ProductIssueSlaChip,
-} from "@features/csm-cases/components/ProductIssueSlaStanding";
+  ProductDiscussionSlaChip,
+} from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import MoreLinkedCasesHint from "@features/csm-cases/components/MoreLinkedCasesHint";
 
 const COLUMNS = ["Issue", "Title", "Case", "Waiting since", "SLA", "Last activity"];
 
 /**
- * "My WOC Git issues": the product issues waiting on CS that the signed-in user
+ * "My WOC Git issues": the product discussions waiting on CS that the signed-in user
  * opened or whose case is assigned to them, oldest wait first. Shown above the
  * Support cases list. Renders nothing when the product-work-items routes answer
  * 404 (feature off) or 403 (not an internal caller), like the case page's
- * Product issues card.
+ * Product discussions card.
  */
 export function MyWocGitIssuesPanel(): JSX.Element | null {
-  const { data, isLoading, isError, refetch, isFetching, dataUpdatedAt } = useMyWocProductIssues();
+  const { data, isLoading, isError, refetch, isFetching, dataUpdatedAt } = useMyWocProductDiscussions();
 
   if (data === null) return null;
 
@@ -157,7 +157,7 @@ export function MyWocGitIssuesPanel(): JSX.Element | null {
                       {since ? (formatAbsoluteForUser(since) ?? "—") : "—"}
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
-                      <ProductIssueSlaChip sla={item.sla} />
+                      <ProductDiscussionSlaChip sla={item.sla} />
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
                       {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}

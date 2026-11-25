@@ -78,9 +78,9 @@ import { StatusChip } from "@features/plg/components/common";
 import { CompanyName, MaskedEmail } from "@features/plg/components/CompanyIdentity";
 import type { OrganizationSummary, RegistrationItem } from "@features/plg/api/types";
 import type { Project } from "@features/csm-projects/types/csmProjects";
-import type { ProductIssueSummary } from "@features/csm-cases/types/productWorkItems";
-import { productIssueStatusColor, productIssueStatusLabel } from "@features/csm-cases/utils/productWorkItems";
-import { ProductIssueSlaChip } from "@features/csm-cases/components/ProductIssueSlaStanding";
+import type { ProductDiscussionSummary } from "@features/csm-cases/types/productWorkItems";
+import { productDiscussionStatusColor, productDiscussionStatusLabel } from "@features/csm-cases/utils/productWorkItems";
+import { ProductDiscussionSlaChip } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import ClosureStateChip from "@features/csm-projects/components/ClosureStateChip";
 import ProjectPreviewDrawer from "@features/csm-projects/components/ProjectPreviewDrawer";
 import { normalizeUser, type User, type SnUser } from "@features/csm-users/types/csmUsers";
@@ -865,18 +865,18 @@ function PlgRegistrationWidgetList({ items, isLoading }: WidgetListRendererProps
   );
 }
 
-/** Renderer for `product_issue` -- internal GitHub issues raised from cases:
+/** Renderer for `product_discussion` -- internal GitHub issues raised from cases:
  * issue, status, SLA, linked case and when it was last active. A row opens the
  * linked case with the dashboard's return state; an issue with no case
  * (unmatched) is not clickable. */
-function ProductIssueWidgetList({ items, isLoading }: WidgetListRendererProps): JSX.Element {
-  const issues = items as unknown as ProductIssueSummary[];
+function ProductDiscussionWidgetList({ items, isLoading }: WidgetListRendererProps): JSX.Element {
+  const issues = items as unknown as ProductDiscussionSummary[];
   const dashboardReturnState = useDashboardReturnState();
   const navigate = useNavTransition();
   return (
     <DashboardMiniTable
       isLoading={isLoading}
-      emptyMessage="No product issues match this widget's filters."
+      emptyMessage="No product discussions match this widget's filters."
       columns={[
         { label: "Issue", width: "minmax(160px, 3fr)" },
         { label: "Status", width: "minmax(110px, 1.2fr)" },
@@ -902,10 +902,10 @@ function ProductIssueWidgetList({ items, isLoading }: WidgetListRendererProps): 
               key="status"
               size="small"
               variant="outlined"
-              color={productIssueStatusColor(issue)}
-              label={productIssueStatusLabel(issue)}
+              color={productDiscussionStatusColor(issue)}
+              label={productDiscussionStatusLabel(issue)}
             />,
-            <ProductIssueSlaChip key="sla" sla={issue.sla} />,
+            <ProductDiscussionSlaChip key="sla" sla={issue.sla} />,
             <Typography key="case" variant="body2" noWrap>
               {issue.case?.number ?? "Unmatched"}
               <MoreLinkedCasesHint linkedCases={issue.linkedCases} />
@@ -1199,5 +1199,5 @@ export const WIDGET_LIST_RENDERERS: Record<
   case_feedback: CaseFeedbackWidgetList,
   plg_organization: PlgOrganizationWidgetList,
   plg_registration: PlgRegistrationWidgetList,
-  product_issue: ProductIssueWidgetList,
+  product_discussion: ProductDiscussionWidgetList,
 };

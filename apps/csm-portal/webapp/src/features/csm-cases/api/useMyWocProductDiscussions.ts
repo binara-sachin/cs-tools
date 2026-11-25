@@ -18,22 +18,22 @@ import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
 import type {
-  ProductIssueSearchRequest,
-  ProductIssueSearchResponse,
-  ProductIssueSummary,
+  ProductDiscussionSearchRequest,
+  ProductDiscussionSearchResponse,
+  ProductDiscussionSummary,
 } from "@features/csm-cases/types/productWorkItems";
 
 export const MY_WOC_PAGE_SIZE = 50;
 
 /** Search body of the "My WOC Git issues" view: waiting on CS, opened by the
  * signed-in user or on a case assigned to them, oldest pause first. */
-export const MY_WOC_SEARCH_BODY: ProductIssueSearchRequest = {
+export const MY_WOC_SEARCH_BODY: ProductDiscussionSearchRequest = {
   filters: { boardStatuses: ["WAITING_ON_CS"], mine: true, sort: "pausedSince" },
   pagination: { limit: MY_WOC_PAGE_SIZE, offset: 0 },
 };
 
-export interface MyWocProductIssues {
-  items: ProductIssueSummary[];
+export interface MyWocProductDiscussions {
+  items: ProductDiscussionSummary[];
   total: number;
 }
 
@@ -43,19 +43,19 @@ function isUnavailable(err: unknown): boolean {
 }
 
 /**
- * The signed-in user's product issues that wait on CS, via
+ * The signed-in user's product discussions that wait on CS, via
  * `POST /product-work-items/search`. `null` means the routes are not there
  * (404, `GIT_INTERNALS_ENABLED` off) or the caller is not internal (403): the
  * panel renders nothing. `[]` is a real empty answer.
  */
-export function useMyWocProductIssues(): UseQueryResult<MyWocProductIssues | null, Error> {
+export function useMyWocProductDiscussions(): UseQueryResult<MyWocProductDiscussions | null, Error> {
   const api = useBackendApi();
 
-  return useQuery<MyWocProductIssues | null, Error>({
-    queryKey: [ApiQueryKeys.CSM_MY_WOC_PRODUCT_ISSUES],
-    queryFn: async (): Promise<MyWocProductIssues | null> => {
+  return useQuery<MyWocProductDiscussions | null, Error>({
+    queryKey: [ApiQueryKeys.CSM_MY_WOC_PRODUCT_DISCUSSIONS],
+    queryFn: async (): Promise<MyWocProductDiscussions | null> => {
       try {
-        const res = await api.post<ProductIssueSearchRequest, ProductIssueSearchResponse>(
+        const res = await api.post<ProductDiscussionSearchRequest, ProductDiscussionSearchResponse>(
           "/product-work-items/search",
           MY_WOC_SEARCH_BODY,
         );

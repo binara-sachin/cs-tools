@@ -20,9 +20,9 @@ import OverviewCard, {
   OverviewCell as Cell,
   OverviewLink as LinkText,
 } from "@features/csm-cases/components/OverviewCard";
-import type { ProductIssueDetail } from "@features/csm-cases/types/productWorkItems";
-import { creatorOf, hasText, splitProductLabel } from "@features/csm-cases/utils/productIssueInfo";
-import { productIssueStatusLabel } from "@features/csm-cases/utils/productWorkItems";
+import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
+import { creatorOf, hasText, splitProductLabel } from "@features/csm-cases/utils/productDiscussionInfo";
+import { productDiscussionStatusLabel } from "@features/csm-cases/utils/productWorkItems";
 import { formatAbsoluteForUser } from "@utils/dateTime";
 import { isHttpUrl } from "@utils/isHttpUrl";
 
@@ -32,22 +32,22 @@ function text(value: string | null | undefined): string {
   return value?.trim() ? value : DASH;
 }
 
-interface ProductIssueOverviewProps {
-  item: ProductIssueDetail;
+interface ProductDiscussionOverviewProps {
+  item: ProductDiscussionDetail;
   /** Router state for the linked case's own Back button: it returns here. */
   caseLinkState: unknown;
 }
 
 /**
- * The product issue's facts band, the same collapsible Overview card as the
+ * The product discussion's facts band, the same collapsible Overview card as the
  * case page's. Every value comes from untrusted GitHub text or the backend and
  * is rendered as plain text; a missing value (an older backend sends no
  * `issueInfo`) shows a dash.
  */
-export default function ProductIssueOverview({
+export default function ProductDiscussionOverview({
   item,
   caseLinkState,
-}: ProductIssueOverviewProps): JSX.Element {
+}: ProductDiscussionOverviewProps): JSX.Element {
   const [collapsed, setCollapsed] = useState(false);
   const info = item.issueInfo;
   const { product, version } = splitProductLabel(info?.product);
@@ -65,7 +65,7 @@ export default function ProductIssueOverview({
   const collapsedSummary = [
     `${item.github.repository}#${item.github.issueNumber}`,
     product,
-    productIssueStatusLabel(item),
+    productDiscussionStatusLabel(item),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -75,7 +75,7 @@ export default function ProductIssueOverview({
       collapsed={collapsed}
       onToggleCollapsed={() => setCollapsed((v) => !v)}
       collapsedSummary={collapsedSummary}
-      toggleLabel={collapsed ? "Show product issue details" : "Hide product issue details"}
+      toggleLabel={collapsed ? "Show product discussion details" : "Hide product discussion details"}
     >
       {!collapsed && (
         <Box

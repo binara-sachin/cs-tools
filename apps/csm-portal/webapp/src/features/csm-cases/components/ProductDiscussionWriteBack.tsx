@@ -29,17 +29,17 @@ import {
 } from "@wso2/oxygen-ui";
 import { CheckCircle, ChevronDown, Clock } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
-import { useAddProductIssueComment } from "@features/csm-cases/api/useProductIssueActions";
+import { useAddProductDiscussionComment } from "@features/csm-cases/api/useProductDiscussionActions";
 import {
-  ProductIssueActionStateContext,
+  ProductDiscussionActionStateContext,
   useComposedKey,
-  useProductIssueActionContext,
-  useProductIssueActionState,
-  type ProductIssueActionContext,
-} from "@features/csm-cases/components/productIssueActionState";
+  useProductDiscussionActionContext,
+  useProductDiscussionActionState,
+  type ProductDiscussionActionContext,
+} from "@features/csm-cases/components/productDiscussionActionState";
 import type {
   ProductGitHubCommand,
-  ProductIssueDetail,
+  ProductDiscussionDetail,
 } from "@features/csm-cases/types/productWorkItems";
 import { requestWasAnswered } from "@features/csm-cases/utils/productWorkItems";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
@@ -47,20 +47,20 @@ import { usePortalAccess } from "@context/current-user/usePortalAccess";
 const MAX_COMMENT_CHARS = 60000;
 
 /** Comment box under the conversation. */
-export function ProductIssueCommentBox({
+export function ProductDiscussionCommentBox({
   item,
   ctx,
   onDraftChange,
 }: {
-  item: ProductIssueDetail;
-  ctx: ProductIssueActionContext;
+  item: ProductDiscussionDetail;
+  ctx: ProductDiscussionActionContext;
   /** Called when the text becomes non-empty or empty (the page reports an
    * unsent draft to its tab). */
   onDraftChange?: (hasText: boolean) => void;
 }): JSX.Element | null {
   const { canWrite } = usePortalAccess();
   const [text, setText] = useState("");
-  const add = useAddProductIssueComment(item.id);
+  const add = useAddProductDiscussionComment(item.id);
   const key = useComposedKey();
   if (!canWrite || item.linkState !== "ACTIVE") return null;
 
@@ -118,22 +118,22 @@ export function ProductIssueCommentBox({
   );
 }
 
-/** Shares one write-back state (see `useProductIssueActionState`) between the
+/** Shares one write-back state (see `useProductDiscussionActionState`) between the
  * header's "Change state" menu and the pending / failed rows elsewhere. */
-export function ProductIssueActionsProvider({
+export function ProductDiscussionActionsProvider({
   item,
   ctx,
   children,
 }: {
-  item: ProductIssueDetail;
-  ctx: ProductIssueActionContext;
+  item: ProductDiscussionDetail;
+  ctx: ProductDiscussionActionContext;
   children: ReactNode;
 }): JSX.Element {
-  const state = useProductIssueActionState(item, ctx);
+  const state = useProductDiscussionActionState(item, ctx);
   return (
-    <ProductIssueActionStateContext.Provider value={state}>
+    <ProductDiscussionActionStateContext.Provider value={state}>
       {children}
-    </ProductIssueActionStateContext.Provider>
+    </ProductDiscussionActionStateContext.Provider>
   );
 }
 
@@ -145,8 +145,8 @@ const STATE_ACTION_ICON = {
 /** "Change state" dropdown, styled like the case's: "Waiting on Product Team"
  * and "Close" (which opens a confirmation). A disabled item says why. Renders
  * nothing for a user who cannot write. */
-export function ProductIssueStateMenu({ item }: { item: ProductIssueDetail }): JSX.Element | null {
-  const state = useProductIssueActionContext();
+export function ProductDiscussionStateMenu({ item }: { item: ProductDiscussionDetail }): JSX.Element | null {
+  const state = useProductDiscussionActionContext();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (!state || !state.canWrite) return null;
   const { confirm } = state;
@@ -207,9 +207,9 @@ export function ProductIssueStateMenu({ item }: { item: ProductIssueDetail }): J
       <Dialog
         open={confirm.open}
         onClose={confirm.onCancel}
-        aria-labelledby="close-product-issue-title"
+        aria-labelledby="close-product-discussion-title"
       >
-        <DialogTitle id="close-product-issue-title">Close issue</DialogTitle>
+        <DialogTitle id="close-product-discussion-title">Close issue</DialogTitle>
         <DialogContent>
           <Typography variant="body2">
             Close {item.github.owner}/{item.github.repository}#{item.github.issueNumber} on GitHub?
@@ -246,7 +246,7 @@ function FailedRow({
   label: string;
   cmd: ProductGitHubCommand;
 }): JSX.Element | null {
-  const state = useProductIssueActionContext();
+  const state = useProductDiscussionActionContext();
   if (!state) return null;
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
@@ -268,8 +268,8 @@ function FailedRow({
 
 /** Pending, "waiting for GitHub" and failed (with Retry) rows of the state
  * changes. Renders nothing for a non-writer or when there is nothing to say. */
-export function ProductIssueActionStatus(): JSX.Element | null {
-  const state = useProductIssueActionContext();
+export function ProductDiscussionActionStatus(): JSX.Element | null {
+  const state = useProductDiscussionActionContext();
   if (!state || !state.canWrite) return null;
   const { movePending, closePending, showAwaiting, moveFailed, closeFailed } = state;
   if (!movePending && !closePending && !showAwaiting && !moveFailed && !closeFailed) return null;

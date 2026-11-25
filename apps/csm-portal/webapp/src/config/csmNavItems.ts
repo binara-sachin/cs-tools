@@ -203,14 +203,14 @@ export const CSM_NAV_ITEMS: CsmNavSection[] = [
         icon: UsersRound,
       },
       {
-        // Lead-only: hidden unless cs_lead or admin (canViewProductIssueDashboard),
+        // Lead-only: hidden unless cs_lead or admin (canViewProductDiscussionDashboard),
         // and, like every git internals page, absent when the flag is off (the
         // page then shows "Not available"). The static path outranks
         // /dashboard/:dashboardId.
-        id: "dashboard.product-issues",
-        label: "Product issues",
-        href: "/dashboard/product-issues",
-        requires: "canViewProductIssueDashboard",
+        id: "dashboard.product-discussions",
+        label: "Product discussions",
+        href: "/dashboard/product-discussions",
+        requires: "canViewProductDiscussionDashboard",
         icon: GitPullRequest,
       },
     ],

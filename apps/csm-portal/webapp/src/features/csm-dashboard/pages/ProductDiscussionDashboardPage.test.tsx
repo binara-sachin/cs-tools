@@ -47,7 +47,7 @@ vi.mock("@components/error/Error403Page", () => ({
   default: () => <div data-testid="error-403">403</div>,
 }));
 
-import ProductIssueDashboardPage from "@features/csm-dashboard/pages/ProductIssueDashboardPage";
+import ProductDiscussionDashboardPage from "@features/csm-dashboard/pages/ProductDiscussionDashboardPage";
 
 const SLA = {
   state: "BREACHED",
@@ -60,7 +60,7 @@ const SLA = {
 
 const ITEM = {
   id: "wi-1",
-  number: "PI0000001",
+  number: "PD0000001",
   title: "Token endpoint fails",
   productName: "Identity Server",
   owner: "wso2",
@@ -152,7 +152,7 @@ const DASHBOARD = {
         issues: [
           {
             id: "wi-2",
-            number: "PI0000002",
+            number: "PD0000002",
             title: "SSO broken",
             productName: "Identity Server",
             boardStatus: "WAITING_ON_PRODUCT_TEAM",
@@ -163,7 +163,7 @@ const DASHBOARD = {
       },
     ],
   },
-  breachedOpen: [{ ...ITEM, id: "wi-3", number: "PI0000003", title: "Breached one", wocSince: null, case: null }],
+  breachedOpen: [{ ...ITEM, id: "wi-3", number: "PD0000003", title: "Breached one", wocSince: null, case: null }],
 };
 
 function IssuePage() {
@@ -179,10 +179,10 @@ function renderPage() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={["/dashboard/product-issues"]}>
+      <MemoryRouter initialEntries={["/dashboard/product-discussions"]}>
         <Routes>
-          <Route path="/dashboard/product-issues" element={<ProductIssueDashboardPage />} />
-          <Route path="/product-issues/:id" element={<IssuePage />} />
+          <Route path="/dashboard/product-discussions" element={<ProductDiscussionDashboardPage />} />
+          <Route path="/product-discussions/:id" element={<IssuePage />} />
           <Route path="/cases/:id" element={<div data-testid="case-page" />} />
         </Routes>
       </MemoryRouter>
@@ -195,7 +195,7 @@ function lastPath(): URL {
   return new URL(String(calls[calls.length - 1][0]), "https://x.test");
 }
 
-describe("ProductIssueDashboardPage", () => {
+describe("ProductDiscussionDashboardPage", () => {
   beforeEach(() => {
     getMock.mockReset();
   });
@@ -213,7 +213,7 @@ describe("ProductIssueDashboardPage", () => {
       expect(lastPath().searchParams.get("to")).toBe("2026-11-19");
 
       vi.setSystemTime(new Date("2026-11-18T19:00:00Z")); // 00:30 IST, 19 Nov
-      fireEvent.click(screen.getByRole("button", { name: /refresh product issues/i }));
+      fireEvent.click(screen.getByRole("button", { name: /refresh product discussions/i }));
       await waitFor(() => expect(lastPath().searchParams.get("to")).toBe("2026-11-20"));
     });
   });
@@ -221,7 +221,7 @@ describe("ProductIssueDashboardPage", () => {
   it("shows a skeleton while loading", () => {
     getMock.mockReturnValue(new Promise(() => {}));
     renderPage();
-    expect(screen.getByTestId("pi-loading")).toBeInTheDocument();
+    expect(screen.getByTestId("pd-loading")).toBeInTheDocument();
   });
 
   it("renders every section from the response", async () => {
@@ -230,7 +230,7 @@ describe("ProductIssueDashboardPage", () => {
     expect(await screen.findByText("Opened and resolved")).toBeInTheDocument();
 
     // KPI tiles
-    const kpi = (label: string) => within(screen.getByTestId(`pi-kpi-${label}`));
+    const kpi = (label: string) => within(screen.getByTestId(`pd-kpi-${label}`));
     expect(kpi("Open").getByText("7")).toBeInTheDocument();
     expect(kpi("Opened in period").getByText("20")).toBeInTheDocument();
     expect(kpi("Resolved in period").getByText("15")).toBeInTheDocument();
@@ -258,7 +258,7 @@ describe("ProductIssueDashboardPage", () => {
     // Blocked cases
     expect(screen.getByText("CS0007")).toBeInTheDocument();
     expect(screen.getByText("Cannot sign in")).toBeInTheDocument();
-    expect(screen.getByText("PI0000002 (Identity Server)")).toBeInTheDocument();
+    expect(screen.getByText("PD0000002 (Identity Server)")).toBeInTheDocument();
 
     // Breached open
     expect(screen.getByText("Breached one")).toBeInTheDocument();
@@ -301,13 +301,13 @@ describe("ProductIssueDashboardPage", () => {
     await waitFor(() => expect(lastPath().searchParams.get("products")).toBe("Unmapped,Identity Server"));
   });
 
-  it("navigates to the product issue page, remembering this view, from an issue row", async () => {
+  it("navigates to the product discussion page, remembering this view, from an issue row", async () => {
     getMock.mockResolvedValue(DASHBOARD);
     renderPage();
     await screen.findByText("Opened and resolved");
 
-    fireEvent.click(screen.getAllByRole("button", { name: "View product issue PI0000001" })[0]);
-    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-issues/wi-1|/dashboard/product-issues");
+    fireEvent.click(screen.getAllByRole("button", { name: "View product discussion PD0000001" })[0]);
+    expect(screen.getByTestId("issue-page")).toHaveTextContent("/product-discussions/wi-1|/dashboard/product-discussions");
   });
 
   it("links a case number to the case page", async () => {
@@ -342,17 +342,17 @@ describe("ProductIssueDashboardPage", () => {
       breachedOpen: [],
     });
     renderPage();
-    expect(await screen.findByText("No product issues in this period.")).toBeInTheDocument();
+    expect(await screen.findByText("No product discussions in this period.")).toBeInTheDocument();
     expect(screen.getByText("No issues are waiting on CS.")).toBeInTheDocument();
     expect(screen.getByText("No cases are blocked by a product team.")).toBeInTheDocument();
     expect(screen.getByText("No open issue has breached its SLA.")).toBeInTheDocument();
-    expect(within(screen.getByTestId("pi-kpi-SLA compliance")).getByText("—")).toBeInTheDocument();
+    expect(within(screen.getByTestId("pd-kpi-SLA compliance")).getByText("—")).toBeInTheDocument();
   });
 
   it("says Not available on a 404 (feature off)", async () => {
     getMock.mockResolvedValue(null);
     renderPage();
-    expect(await screen.findByTestId("pi-not-available")).toHaveTextContent("Not available");
+    expect(await screen.findByTestId("pd-not-available")).toHaveTextContent("Not available");
   });
 
   it("shows the standard 403 page on a 403", async () => {
@@ -364,6 +364,6 @@ describe("ProductIssueDashboardPage", () => {
   it("shows an error message for a server error", async () => {
     getMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
     renderPage();
-    expect(await screen.findByText("Could not load the product issues dashboard.")).toBeInTheDocument();
+    expect(await screen.findByText("Could not load the product discussions dashboard.")).toBeInTheDocument();
   });
 });

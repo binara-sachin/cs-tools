@@ -42,18 +42,18 @@ import { useLocation } from "react-router";
 import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
-import LinkProductIssueDialog from "@features/csm-cases/components/LinkProductIssueDialog";
+import LinkProductDiscussionDialog from "@features/csm-cases/components/LinkProductDiscussionDialog";
 import {
-  productIssueLinkErrorMessage,
-  useUnlinkProductIssue,
-} from "@features/csm-cases/api/useProductIssueLinks";
-import type { ProductIssueSummary } from "@features/csm-cases/types/productWorkItems";
-import { NonStandardColumnHint } from "@features/csm-cases/components/ProductIssueSlaStanding";
+  productDiscussionLinkErrorMessage,
+  useUnlinkProductDiscussion,
+} from "@features/csm-cases/api/useProductDiscussionLinks";
+import type { ProductDiscussionSummary } from "@features/csm-cases/types/productWorkItems";
+import { NonStandardColumnHint } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
 import { useNavTransition } from "@hooks/useNavTransition";
 import {
-  productIssueStatusColor,
-  productIssueStatusLabel,
+  productDiscussionStatusColor,
+  productDiscussionStatusLabel,
   productLinkStateLabel,
 } from "@features/csm-cases/utils/productWorkItems";
 
@@ -66,20 +66,20 @@ const visuallyHidden = {
   whiteSpace: "nowrap",
 } as const;
 
-const PRODUCT_ISSUES_COLUMNS = ["Issue", "Status", "Last activity"];
-const COLUMN_COUNT = PRODUCT_ISSUES_COLUMNS.length + 1;
+const PRODUCT_DISCUSSIONS_COLUMNS = ["Issue", "Status", "Last activity"];
+const COLUMN_COUNT = PRODUCT_DISCUSSIONS_COLUMNS.length + 1;
 
 /** Confirm dialog; its own component so the mutation exists only while it is open. */
-function UnlinkProductIssueDialog({
+function UnlinkProductDiscussionDialog({
   caseId,
   item,
   onClose,
 }: {
   caseId: string;
-  item: ProductIssueSummary;
+  item: ProductDiscussionSummary;
   onClose: () => void;
 }): JSX.Element {
-  const unlink = useUnlinkProductIssue(caseId);
+  const unlink = useUnlinkProductDiscussion(caseId);
   const inFlight = useRef(false);
   const submit = (): void => {
     if (unlink.isPending || inFlight.current) return;
@@ -96,14 +96,14 @@ function UnlinkProductIssueDialog({
   };
   return (
     <Dialog open onClose={unlink.isPending ? undefined : onClose} maxWidth="xs" fullWidth>
-      <DialogTitle>Unlink product issue?</DialogTitle>
+      <DialogTitle>Unlink product discussion?</DialogTitle>
       <DialogContent>
         <Typography variant="body2">
           {`Unlink ${item.github.repository}#${item.github.issueNumber} from this case? A work note is added to the case. Nothing is posted on GitHub.`}
         </Typography>
         {unlink.isError && (
           <Alert severity="error" sx={{ mt: 1.5 }}>
-            {productIssueLinkErrorMessage(unlink.error, "Could not unlink the product issue. Try again.")}
+            {productDiscussionLinkErrorMessage(unlink.error, "Could not unlink the product discussion. Try again.")}
           </Alert>
         )}
       </DialogContent>
@@ -138,8 +138,8 @@ function LinkExistingButton({ onClick }: { onClick: () => void }): JSX.Element {
   );
 }
 
-interface ProductIssuesWidgetProps {
-  /** UUID of the case whose linked product issues are listed. */
+interface ProductDiscussionsWidgetProps {
+  /** UUID of the case whose linked product discussions are listed. */
   caseId: string;
   /** Show the link / unlink controls (caller: write permission and case not closed). */
   canWrite?: boolean;
@@ -148,26 +148,26 @@ interface ProductIssuesWidgetProps {
 }
 
 /** Whether this case is the issue's originating case (older backends send no `linkedCases`). */
-function isOriginatingHere(item: ProductIssueSummary, caseId: string): boolean {
+function isOriginatingHere(item: ProductDiscussionSummary, caseId: string): boolean {
   if (item.linkedCases) return item.linkedCases.some((c) => c.id === caseId && c.originating);
   return item.case?.id === caseId && item.linkSource === "CREATION";
 }
 
 /**
- * Read-only list of the product issues (GitHub issues raised from the case,
+ * Read-only list of the product discussions (GitHub issues raised from the case,
  * tracked as work items) linked to this case; a row opens the
- * product issue's own page (a tab inside a case tab). The backing routes exist only when the
+ * product discussion's own page (a tab inside a case tab). The backing routes exist only when the
  * backend's `GIT_INTERNALS_ENABLED` is on. With it off they answer 404 (the
  * hook yields `null`), and this widget renders nothing at all — no frame, no
  * error — so the case page is unchanged. A 403 (not an internal caller) is
  * treated the same way; any other failure shows an error state.
  */
-export function ProductIssuesWidget({
+export function ProductDiscussionsWidget({
   caseId,
   canWrite = false,
   caseNumber,
   productName,
-}: ProductIssuesWidgetProps): JSX.Element | null {
+}: ProductDiscussionsWidgetProps): JSX.Element | null {
   const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useCaseProductWorkItems(caseId);
   // Always the REAL router: inside a case tab the override's navigate only
@@ -181,10 +181,10 @@ export function ProductIssuesWidget({
   const from = `${routeOverride?.pathname ?? routedLocation.pathname}${routeOverride?.search ?? routedLocation.search}`;
   const parentState = (routeOverride ? routeOverride.state : routedLocation.state) ?? null;
   const openIssue = (id: string): void =>
-    navigate(`/product-issues/${encodeURIComponent(id)}`, { state: { from, parentState } });
+    navigate(`/product-discussions/${encodeURIComponent(id)}`, { state: { from, parentState } });
 
   const [linkOpen, setLinkOpen] = useState(false);
-  const [unlinkTarget, setUnlinkTarget] = useState<ProductIssueSummary | null>(null);
+  const [unlinkTarget, setUnlinkTarget] = useState<ProductDiscussionSummary | null>(null);
 
   if (data === null) return null;
   if (isError && (error as { status?: number } | null)?.status === 403) return null;
@@ -205,7 +205,7 @@ export function ProductIssuesWidget({
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
           <GitBranch size={16} />
           <Typography variant="subtitle2">
-            Product issues{items.length > 0 ? ` (${items.length})` : ""}
+            Product discussions{items.length > 0 ? ` (${items.length})` : ""}
           </Typography>
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
@@ -214,7 +214,7 @@ export function ProductIssuesWidget({
             onRefresh={() => void refetch()}
             isFetching={isFetching}
             updatedAt={dataUpdatedAt}
-            label="Refresh product issues"
+            label="Refresh product discussions"
           />
         </Box>
       </Box>
@@ -227,7 +227,7 @@ export function ProductIssuesWidget({
       ) : isError ? (
         <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, py: 2 }}>
           <Typography variant="body2" color="error">
-            Could not load product issues.
+            Could not load product discussions.
           </Typography>
           <Button
             size="small"
@@ -244,7 +244,7 @@ export function ProductIssuesWidget({
           <Table size="small" sx={{ width: "100%" }}>
             <TableHead>
               <TableRow>
-                {PRODUCT_ISSUES_COLUMNS.map((column) => (
+                {PRODUCT_DISCUSSIONS_COLUMNS.map((column) => (
                   <TableCell key={column} sx={{ whiteSpace: "nowrap" }}>
                     {column}
                   </TableCell>
@@ -261,7 +261,7 @@ export function ProductIssuesWidget({
                 <TableRow>
                   <TableCell colSpan={COLUMN_COUNT} align="center">
                     <Typography variant="body2" color="text.secondary">
-                      No product issues linked to this case.
+                      No product discussions linked to this case.
                     </Typography>
                     {canWrite && (
                       <Box sx={{ mt: 1 }}>
@@ -288,7 +288,7 @@ export function ProductIssuesWidget({
                             component="button"
                             type="button"
                             variant="body2"
-                            aria-label={`Open product issue ${repository}#${issueNumber}`}
+                            aria-label={`Open product discussion ${repository}#${issueNumber}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               openIssue(item.id);
@@ -303,8 +303,8 @@ export function ProductIssuesWidget({
                           <Chip
                             size="small"
                             variant="outlined"
-                            color={productIssueStatusColor(item)}
-                            label={productIssueStatusLabel(item)}
+                            color={productDiscussionStatusColor(item)}
+                            label={productDiscussionStatusLabel(item)}
                           />
                           {linkNote && (
                             <Typography variant="caption" color="text.secondary">
@@ -347,7 +347,7 @@ export function ProductIssuesWidget({
         </TableContainer>
       )}
       {linkOpen && (
-        <LinkProductIssueDialog
+        <LinkProductDiscussionDialog
           caseId={caseId}
           caseNumber={caseNumber}
           productName={productName}
@@ -356,7 +356,7 @@ export function ProductIssuesWidget({
       )}
 
       {unlinkTarget && (
-        <UnlinkProductIssueDialog
+        <UnlinkProductDiscussionDialog
           caseId={caseId}
           item={unlinkTarget}
           onClose={() => setUnlinkTarget(null)}
@@ -366,4 +366,4 @@ export function ProductIssuesWidget({
   );
 }
 
-export default ProductIssuesWidget;
+export default ProductDiscussionsWidget;

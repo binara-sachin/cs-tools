@@ -41,10 +41,10 @@ gating on top of a real server-side gate, by explicit choice rather than by the 
 default. If a future admin-only action is added, default to the show-and-reject norm unless there's a
 specific reason (as here) to also hide it.
 
-**The Product issues lead dashboard** (`/dashboard/product-issues`, `ProductIssueDashboardPage.tsx`, nav node
-`dashboard.product-issues`) is another such exception: hidden (nav tab and route, via the node's
-`requires: "canViewProductIssueDashboard"`) unless the caller holds `cs_lead` or `admin`. The backend
-enforces the same (`PermViewProductIssueDashboard`, 403 otherwise), so this is client-side hiding on top
+**The Product discussions lead dashboard** (`/dashboard/product-discussions`, `ProductDiscussionDashboardPage.tsx`, nav node
+`dashboard.product-discussions`) is another such exception: hidden (nav tab and route, via the node's
+`requires: "canViewProductDiscussionDashboard"`) unless the caller holds `cs_lead` or `admin`. The backend
+enforces the same (`PermViewProductDiscussionDashboard`, 403 otherwise), so this is client-side hiding on top
 of a real server-side gate. `cs_lead` is deliberately not in `ROLES_THAT_GRANT_ACCESS`: it opens only
 this page and grants no view access of its own.
 
@@ -424,8 +424,8 @@ Every attachment (case, incident, change request, deployment, comment image) is 
 
 `vite.config.ts` runs `babel-plugin-react-compiler`, which caches any call whose arguments never change. A
 component that reads "today" or "now" in render (`new Date()` behind a helper) keeps the first value forever:
-the product issue dashboard's date window stayed on yesterday after midnight until "now" became state
-(`ProductIssueDashboardPage.tsx`, refreshed on a timer and on Refresh). Keep the current time in state; an
+the product discussion dashboard's date window stayed on yesterday after midnight until "now" became state
+(`ProductDiscussionDashboardPage.tsx`, refreshed on a timer and on Refresh). Keep the current time in state; an
 `eslint-disable` comment above the code also makes the compiler skip the component, which hid the bug once.
 
 ## Data fetching

@@ -15,13 +15,13 @@
 // under the License.
 
 import { describe, expect, it } from "vitest";
-import type { ProductIssueSla } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionSla } from "@features/csm-cases/types/productWorkItems";
 import {
   formatBusinessDuration,
-  productIssueSlaToRow,
-} from "@features/csm-sla/utils/productIssueSlaRow";
+  productDiscussionSlaToRow,
+} from "@features/csm-sla/utils/productDiscussionSlaRow";
 
-function sla(over: Partial<ProductIssueSla> = {}): ProductIssueSla {
+function sla(over: Partial<ProductDiscussionSla> = {}): ProductDiscussionSla {
   return {
     state: "OK",
     budgetSeconds: 86400,
@@ -50,20 +50,20 @@ describe("formatBusinessDuration", () => {
   });
 });
 
-describe("productIssueSlaToRow", () => {
+describe("productDiscussionSlaToRow", () => {
   it("gives no row for no standing or state NONE", () => {
-    expect(productIssueSlaToRow(null)).toBeNull();
-    expect(productIssueSlaToRow(undefined)).toBeNull();
-    expect(productIssueSlaToRow(sla({ state: "NONE" }))).toBeNull();
+    expect(productDiscussionSlaToRow(null)).toBeNull();
+    expect(productDiscussionSlaToRow(undefined)).toBeNull();
+    expect(productDiscussionSlaToRow(sla({ state: "NONE" }))).toBeNull();
   });
 
   it("maps a running OK clock", () => {
     expect(
-      productIssueSlaToRow(
+      productDiscussionSlaToRow(
         sla({ policyName: "P2 resolution", startOn: "2026-01-01T00:00:00Z", endOn: null }),
       ),
     ).toEqual({
-      id: "product-issue-sla",
+      id: "product-discussion-sla",
       definition: "P2 resolution",
       target: "24 Hours",
       stage: "in_progress",
@@ -78,43 +78,43 @@ describe("productIssueSlaToRow", () => {
   });
 
   it("names the definition Resolution without a policy and keeps dates null when absent", () => {
-    const row = productIssueSlaToRow(sla({ policyName: null }));
+    const row = productDiscussionSlaToRow(sla({ policyName: null }));
     expect(row?.definition).toBe("Resolution");
     expect(row?.startTime).toBeNull();
     expect(row?.stopTime).toBeNull();
-    expect(productIssueSlaToRow(sla({ policyName: "  " }))?.definition).toBe("Resolution");
+    expect(productDiscussionSlaToRow(sla({ policyName: "  " }))?.definition).toBe("Resolution");
   });
 
   it("maps AT_RISK to the running stage", () => {
-    const row = productIssueSlaToRow(sla({ state: "AT_RISK", percentage: 80 }));
+    const row = productDiscussionSlaToRow(sla({ state: "AT_RISK", percentage: 80 }));
     expect(row).toMatchObject({ stage: "in_progress", hasBreached: false, businessElapsedPercent: 80 });
   });
 
   it("maps PAUSED to paused", () => {
-    const row = productIssueSlaToRow(sla({ state: "PAUSED", running: false, pausedSince: "2026-01-02T00:00:00Z" }));
+    const row = productDiscussionSlaToRow(sla({ state: "PAUSED", running: false, pausedSince: "2026-01-02T00:00:00Z" }));
     expect(row).toMatchObject({ stage: "paused", stageLabel: "Paused", hasBreached: false });
   });
 
   it("maps MET to completed with its stop time", () => {
-    const row = productIssueSlaToRow(
+    const row = productDiscussionSlaToRow(
       sla({ state: "MET", running: false, endOn: "2026-01-03T00:00:00Z" }),
     );
     expect(row).toMatchObject({ stage: "completed", stageLabel: "Completed", stopTime: "2026-01-03T00:00:00Z" });
   });
 
   it("gives no target for a zero budget", () => {
-    expect(productIssueSlaToRow(sla({ budgetSeconds: 0 }))?.target).toBeNull();
+    expect(productDiscussionSlaToRow(sla({ budgetSeconds: 0 }))?.target).toBeNull();
   });
 
   it("shows the stop time of a breached clock that has stopped", () => {
-    const row = productIssueSlaToRow(
+    const row = productDiscussionSlaToRow(
       sla({ state: "BREACHED", running: false, percentage: 130, endOn: "2026-01-05T00:00:00Z" }),
     );
     expect(row).toMatchObject({ stage: "breached", hasBreached: true, stopTime: "2026-01-05T00:00:00Z" });
   });
 
   it("maps BREACHED to breached with hasBreached", () => {
-    const row = productIssueSlaToRow(
+    const row = productDiscussionSlaToRow(
       sla({ state: "BREACHED", consumedSeconds: 90000, remainingSeconds: 0, percentage: 104 }),
     );
     expect(row).toMatchObject({

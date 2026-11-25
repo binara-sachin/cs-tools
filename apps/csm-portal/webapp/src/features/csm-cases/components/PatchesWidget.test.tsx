@@ -55,7 +55,7 @@ describe("PatchesWidget", () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
-  it("shows the placeholder when product issues exist", async () => {
+  it("shows the placeholder when product discussions exist", async () => {
     getMock.mockResolvedValue({ items: [{ id: "wi-1" }] });
     renderWidget();
     expect(await screen.findByText("Patches")).toBeInTheDocument();

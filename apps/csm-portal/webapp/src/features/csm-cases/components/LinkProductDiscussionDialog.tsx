@@ -33,20 +33,20 @@ import { useRef, useState, type JSX } from "react";
 import { useDebouncedValue } from "@hooks/useDebouncedValue";
 import { useGetProductRepoMapping } from "@features/csm-cases/api/useGetProductRepoMapping";
 import {
-  productIssueLinkErrorMessage,
-  useLinkProductIssue,
-  useSearchProductIssuesForLink,
-  type LinkProductIssueInput,
-} from "@features/csm-cases/api/useProductIssueLinks";
-import { ProductIssueSlaStanding } from "@features/csm-cases/components/ProductIssueSlaStanding";
-import type { ProductIssueSummary } from "@features/csm-cases/types/productWorkItems";
-import { parseProductIssueLinkQuery } from "@features/csm-cases/utils/productIssueLinkQuery";
+  productDiscussionLinkErrorMessage,
+  useLinkProductDiscussion,
+  useSearchProductDiscussionsForLink,
+  type LinkProductDiscussionInput,
+} from "@features/csm-cases/api/useProductDiscussionLinks";
+import { ProductDiscussionSlaStanding } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
+import type { ProductDiscussionSummary } from "@features/csm-cases/types/productWorkItems";
+import { parseProductDiscussionLinkQuery } from "@features/csm-cases/utils/productDiscussionLinkQuery";
 import {
-  productIssueStatusColor,
-  productIssueStatusLabel,
+  productDiscussionStatusColor,
+  productDiscussionStatusLabel,
 } from "@features/csm-cases/utils/productWorkItems";
 
-interface LinkProductIssueDialogProps {
+interface LinkProductDiscussionDialogProps {
   caseId: string;
   caseNumber?: string;
   /** The case's product, used to find the repository the search starts in. */
@@ -56,13 +56,13 @@ interface LinkProductIssueDialogProps {
 }
 
 type LinkOption =
-  | { kind: "item"; key: string; item: ProductIssueSummary }
+  | { kind: "item"; key: string; item: ProductDiscussionSummary }
   | { kind: "github"; key: string; owner: string; repository: string; issueNumber: number };
 
 const ALREADY_LINKED = "Already linked to this case";
 const RESOLVED_OR_CLOSED = "Resolved or closed";
 
-function itemOption(item: ProductIssueSummary): LinkOption {
+function itemOption(item: ProductDiscussionSummary): LinkOption {
   return { kind: "item", key: item.id, item };
 }
 
@@ -84,11 +84,11 @@ function disabledReason(option: LinkOption, caseId: string): string | null {
   return null;
 }
 
-function linkedCount(item: ProductIssueSummary): number {
+function linkedCount(item: ProductDiscussionSummary): number {
   return item.linkedCases?.length ?? (item.case ? 1 : 0);
 }
 
-function sameIssue(item: ProductIssueSummary, owner: string, repository: string, n: number): boolean {
+function sameIssue(item: ProductDiscussionSummary, owner: string, repository: string, n: number): boolean {
   return (
     item.github.owner.toLowerCase() === owner.toLowerCase() &&
     item.github.repository.toLowerCase() === repository.toLowerCase() &&
@@ -99,19 +99,19 @@ function sameIssue(item: ProductIssueSummary, owner: string, repository: string,
 const GITHUB_NOTICE = "A comment naming this case will be posted on the GitHub issue.";
 
 /**
- * Links an existing product issue (an internal GitHub issue) to this case, so
+ * Links an existing product discussion (an internal GitHub issue) to this case, so
  * one issue can serve many cases. Search starts in the case product's
  * repository; "All repositories" widens it. A GitHub issue the portal does
  * not know yet can be registered from its URL. Render it only while open so
  * its state resets.
  */
-export default function LinkProductIssueDialog({
+export default function LinkProductDiscussionDialog({
   caseId,
   caseNumber,
   productName,
   onClose,
   onLinked,
-}: LinkProductIssueDialogProps): JSX.Element {
+}: LinkProductDiscussionDialogProps): JSX.Element {
   const mapping = useGetProductRepoMapping(productName);
   const mappingPending = mapping.isLoading;
   const scope =
@@ -123,13 +123,13 @@ export default function LinkProductIssueDialog({
   const [term, setTerm] = useState("");
   const [selected, setSelected] = useState<LinkOption | null>(null);
   const debounced = useDebouncedValue(term, 300);
-  const link = useLinkProductIssue(caseId);
+  const link = useLinkProductDiscussion(caseId);
 
   const scoped = scope !== null && !allRepos;
-  const search = useSearchProductIssuesForLink(debounced, scoped ? scope : null, !mappingPending);
-  const parsed = parseProductIssueLinkQuery(term);
+  const search = useSearchProductDiscussionsForLink(debounced, scoped ? scope : null, !mappingPending);
+  const parsed = parseProductDiscussionLinkQuery(term);
 
-  const parsedDebounced = parseProductIssueLinkQuery(debounced);
+  const parsedDebounced = parseProductDiscussionLinkQuery(debounced);
   // The search matches the number as a substring too, so for a named issue keep only that issue.
   const namedIssue =
     parsedDebounced.kind === "url" || parsedDebounced.kind === "ref" ? parsedDebounced : null;
@@ -170,7 +170,7 @@ export default function LinkProductIssueDialog({
   const submit = (): void => {
     if (!selected || !canLink || link.isPending || inFlight.current) return;
     inFlight.current = true;
-    const input: LinkProductIssueInput =
+    const input: LinkProductDiscussionInput =
       selected.kind === "item"
         ? { workItemId: selected.item.id }
         : { owner: selected.owner, repository: selected.repository, issueNumber: selected.issueNumber };
@@ -200,7 +200,7 @@ export default function LinkProductIssueDialog({
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           {caseNumber && (
             <Typography variant="caption" color="text.secondary">
-              {`Links an existing product issue to case ${caseNumber}.`}
+              {`Links an existing product discussion to case ${caseNumber}.`}
             </Typography>
           )}
 
@@ -224,17 +224,17 @@ export default function LinkProductIssueDialog({
                   ? "Type to search."
                   : needsOwner
                     ? "Add the owner: owner/repo#n or paste the issue URL"
-                    : "No matching product issues."
+                    : "No matching product discussions."
             }
             disabled={link.isPending}
             renderInput={(params) => (
               <TextField
                 {...params}
                 autoFocus
-                label="Product issue"
-                placeholder="repo#123, PI number, title words, or a GitHub issue URL"
+                label="Product discussion"
+                placeholder="repo#123, PD number, title words, or a GitHub issue URL"
                 error={search.isError}
-                helperText={search.isError ? productIssueLinkErrorMessage(search.error, "The search failed.") : undefined}
+                helperText={search.isError ? productDiscussionLinkErrorMessage(search.error, "The search failed.") : undefined}
               />
             )}
             renderOption={(props, option) => {
@@ -264,8 +264,8 @@ export default function LinkProductIssueDialog({
                       <Chip
                         size="small"
                         variant="outlined"
-                        color={productIssueStatusColor(item)}
-                        label={productIssueStatusLabel(item)}
+                        color={productDiscussionStatusColor(item)}
+                        label={productDiscussionStatusLabel(item)}
                       />
                     </Box>
                     <Typography variant="caption" color="text.secondary">
@@ -322,10 +322,10 @@ export default function LinkProductIssueDialog({
                     <Chip
                       size="small"
                       variant="outlined"
-                      color={productIssueStatusColor(selected.item)}
-                      label={productIssueStatusLabel(selected.item)}
+                      color={productDiscussionStatusColor(selected.item)}
+                      label={productDiscussionStatusLabel(selected.item)}
                     />
-                    <ProductIssueSlaStanding sla={selected.item.sla} />
+                    <ProductDiscussionSlaStanding sla={selected.item.sla} />
                   </Box>
                   <Typography variant="body2">
                     {`Linked cases: ${
@@ -346,7 +346,7 @@ export default function LinkProductIssueDialog({
 
           {link.isError && (
             <Alert severity="error">
-              {productIssueLinkErrorMessage(link.error, "Could not link the product issue. Try again.")}
+              {productDiscussionLinkErrorMessage(link.error, "Could not link the product discussion. Try again.")}
             </Alert>
           )}
         </Box>

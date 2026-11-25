@@ -99,7 +99,7 @@ import CsmCaseCommentInput, {
 import { canDeleteAttachment } from "@features/csm-cases/utils/canDeleteAttachment";
 import { commentUploadProgress } from "@features/csm-cases/utils/commentUploadProgress";
 import { sendCommentWithAttachments } from "@features/csm-cases/utils/sendCommentWithAttachments";
-import LinkProductIssueDialog from "@features/csm-cases/components/LinkProductIssueDialog";
+import LinkProductDiscussionDialog from "@features/csm-cases/components/LinkProductDiscussionDialog";
 import CaseActionBar, {
   canAcknowledge,
 } from "@features/csm-cases/components/CaseActionBar";
@@ -153,7 +153,7 @@ import { LinkedChangeRequestsWidget } from "@features/csm-cases/components/Linke
 import { LinkedIncidentWidget } from "@features/csm-cases/components/LinkedIncidentWidget";
 import { LinkedIncidentsListWidget } from "@features/csm-cases/components/LinkedIncidentsListWidget";
 import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
-import { ProductIssuesWidget } from "@features/csm-cases/components/ProductIssuesWidget";
+import { ProductDiscussionsWidget } from "@features/csm-cases/components/ProductDiscussionsWidget";
 import { PatchesWidget } from "@features/csm-cases/components/PatchesWidget";
 import { useSearchLinkedIncidents } from "@features/csm-cases/api/useSearchLinkedIncidents";
 import { CreateGithubIssueDialog } from "@features/csm-cases/components/CreateGithubIssueDialog";
@@ -848,7 +848,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
   const [githubIssueResult, setGithubIssueResult] =
     useState<BeCreateCaseGithubIssueResponse | null>(null);
   const postGithubIssue = usePostCaseGithubIssue();
-  // Same query (same key) as the Product issues card, so react-query shares
+  // Same query (same key) as the Product discussions card, so react-query shares
   // the request. The routes exist only when git internals is on, and then the
   // server writes s_dip / patch itself. Only a succeeded query with a list
   // (not the 404 -> null "feature off" answer) counts; loading or any other
@@ -857,7 +857,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
   const serverManagesIssueTags =
     productWorkItems.isSuccess && productWorkItems.data != null;
   // "Link existing Git issue…" is offered only while the feature is on for this case.
-  const productIssuesFeatureOn = serverManagesIssueTags && canWrite;
+  const productDiscussionsFeatureOn = serverManagesIssueTags && canWrite;
   // One Idempotency-Key per open of the dialog, reused by every submit.
   const githubIssueKey = useOpenIdempotencyKey(githubIssueOpen);
   const postTimeCard = usePostTimeCard();
@@ -1633,8 +1633,8 @@ export default function CsmCaseDetailPage(): JSX.Element {
         return;
       }
 
-      // Link an existing product issue to this case. Offered only while the
-      // product issues feature is on (CaseActionBar's `showLinkGitIssue`).
+      // Link an existing product discussion to this case. Offered only while the
+      // product discussions feature is on (CaseActionBar's `showLinkGitIssue`).
       if (action.secondary === "link_git_issue") {
         setLinkGitIssueOpen(true);
         return;
@@ -2687,7 +2687,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
               onAcknowledge={onAcknowledge}
               isAcknowledging={isAcknowledging}
               commentsLoading={isCommentsLoading}
-              showLinkGitIssue={productIssuesFeatureOn}
+              showLinkGitIssue={productDiscussionsFeatureOn}
             />
           </Box>
         )}
@@ -3191,14 +3191,14 @@ export default function CsmCaseDetailPage(): JSX.Element {
             }}
           >
             {/* Renders nothing unless the backend has git internals enabled. */}
-            <ProductIssuesWidget
+            <ProductDiscussionsWidget
               key={c.id}
               caseId={c.id}
               canWrite={canWrite && !isClosed}
               caseNumber={c.caseNumber}
               productName={c.productCatalogueName || c.product}
             />
-            {/* Same visibility as the product issues widget (shares its query). */}
+            {/* Same visibility as the product discussions widget (shares its query). */}
             <PatchesWidget key={`patches-${c.id}`} caseId={c.id} />
             <ChildCasesWidget caseId={c.id} />
             <LinkedIncidentWidget
@@ -3641,7 +3641,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
       )}
 
       {linkGitIssueOpen && (
-        <LinkProductIssueDialog
+        <LinkProductDiscussionDialog
           caseId={c.id}
           caseNumber={c.caseNumber}
           productName={c.productCatalogueName || c.product}

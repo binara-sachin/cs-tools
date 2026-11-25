@@ -509,7 +509,7 @@ interface CaseActionBarProps {
    * case that actually has one, just not loaded yet.
    */
   commentsLoading?: boolean;
-  /** Offer "Link existing Git issue…" (the product issues feature is on for this case). */
+  /** Offer "Link existing Git issue…" (the product discussions feature is on for this case). */
   showLinkGitIssue?: boolean;
 }
 

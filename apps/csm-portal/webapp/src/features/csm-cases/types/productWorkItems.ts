@@ -15,8 +15,8 @@
 // under the License.
 
 /** Wire shapes of `GET /cases/{id}/product-work-items` and
- * `GET /product-work-items/{id}` (entity-service `ProductIssueSummary` /
- * `ProductIssueDetail`). */
+ * `GET /product-work-items/{id}` (entity-service `ProductDiscussionSummary` /
+ * `ProductDiscussionDetail`). */
 
 export type ProductBoardStatus =
   | "OPEN"
@@ -30,7 +30,7 @@ export type ProductBoardStatus =
 
 export type ProductLinkState = "ACTIVE" | "INACCESSIBLE" | "DELETED" | "TRANSFERRED";
 
-export interface ProductIssueGitHub {
+export interface ProductDiscussionGitHub {
   owner: string;
   repository: string;
   issueNumber: number;
@@ -40,13 +40,13 @@ export interface ProductIssueGitHub {
   labels?: string[];
 }
 
-export type ProductIssueSlaState = "NONE" | "OK" | "AT_RISK" | "PAUSED" | "MET" | "BREACHED";
+export type ProductDiscussionSlaState = "NONE" | "OK" | "AT_RISK" | "PAUSED" | "MET" | "BREACHED";
 
-/** Resolution-clock standing of a product issue, computed by entity-service at
+/** Resolution-clock standing of a product discussion, computed by entity-service at
  * read time. Always present; `state` NONE means no clock (numbers are 0 and
  * `pausedSince` / `policyName` / `schedule` are null). */
-export interface ProductIssueSla {
-  state: ProductIssueSlaState;
+export interface ProductDiscussionSla {
+  state: ProductDiscussionSlaState;
   budgetSeconds: number;
   consumedSeconds: number;
   remainingSeconds: number;
@@ -62,8 +62,8 @@ export interface ProductIssueSla {
   endOn?: string | null;
 }
 
-/** One active case link of a product issue; the originating case comes first. */
-export interface ProductIssueLinkedCase {
+/** One active case link of a product discussion; the originating case comes first. */
+export interface ProductDiscussionLinkedCase {
   id: string;
   number: string;
   linkSource: "CREATION" | "MANUAL" | "BACKFILL";
@@ -71,11 +71,11 @@ export interface ProductIssueLinkedCase {
   originating: boolean;
 }
 
-export interface ProductIssueSummary {
+export interface ProductDiscussionSummary {
   id: string;
   number: string;
   title: string;
-  github: ProductIssueGitHub;
+  github: ProductDiscussionGitHub;
   boardStatus?: ProductBoardStatus | null;
   boardStatusRaw?: string | null;
   priority?: string | null;
@@ -84,25 +84,25 @@ export interface ProductIssueSummary {
   linkSource?: "CREATION" | "MANUAL" | "BACKFILL" | null;
   linkedOn?: string | null;
   /** Every active case link, originating first. Absent on an older backend. */
-  linkedCases?: ProductIssueLinkedCase[];
+  linkedCases?: ProductDiscussionLinkedCase[];
   /** True when the issue is resolved or closed (cannot be linked any more). */
   resolvedOrClosed?: boolean;
   lastActivityOn?: string | null;
   linkState: ProductLinkState;
-  sla?: ProductIssueSla | null;
+  sla?: ProductDiscussionSla | null;
   /** True when the issue sits in a board column outside the standard set
    * (`boardStatus` OTHER; `boardStatusRaw` is the column name). */
   nonStandardColumn?: boolean;
 }
 
-export interface ProductIssueListResponse {
-  items?: ProductIssueSummary[];
+export interface ProductDiscussionListResponse {
+  items?: ProductDiscussionSummary[];
 }
 
-export type ProductIssueSearchSort = "created" | "pausedSince" | "slaPercentage";
+export type ProductDiscussionSearchSort = "created" | "pausedSince" | "slaPercentage";
 
 /** Body of `POST /product-work-items/search`. */
-export interface ProductIssueSearchRequest {
+export interface ProductDiscussionSearchRequest {
   filters: {
     query?: string;
     owner?: string;
@@ -110,19 +110,19 @@ export interface ProductIssueSearchRequest {
     caseId?: string;
     boardStatuses?: ProductBoardStatus[];
     mine?: boolean;
-    sort?: ProductIssueSearchSort;
+    sort?: ProductDiscussionSearchSort;
   };
   pagination?: { limit: number; offset: number };
 }
 
-export interface ProductIssueSearchResponse {
-  items?: ProductIssueSummary[];
+export interface ProductDiscussionSearchResponse {
+  items?: ProductDiscussionSummary[];
   total?: number;
   limit?: number;
   offset?: number;
 }
 
-export interface ProductIssueComment {
+export interface ProductDiscussionComment {
   id: string;
   type?: string | null;
   author: string;
@@ -155,7 +155,7 @@ export interface ProductGitHubCommand {
 }
 
 export interface ProductAddCommentResponse {
-  comment: ProductIssueComment;
+  comment: ProductDiscussionComment;
   command: ProductGitHubCommand;
 }
 
@@ -163,7 +163,7 @@ export interface ProductCommandResponse {
   command: ProductGitHubCommand;
 }
 
-export interface ProductIssueStatusEvent {
+export interface ProductDiscussionStatusEvent {
   id: string;
   fromStatus?: string | null;
   toStatus: string;
@@ -176,7 +176,7 @@ export interface ProductIssueStatusEvent {
 
 /** Facts parsed from the GitHub issue body by entity-service; every field is
  * null when the body did not carry it. Untrusted text, render as plain text. */
-export interface ProductIssueInfo {
+export interface ProductDiscussionInfo {
   /** Combined product and version label, e.g. `wso2is-6.1.0`. */
   product: string | null;
   updateLevel: string | null;
@@ -187,19 +187,19 @@ export interface ProductIssueInfo {
   openedBy: string | null;
 }
 
-export interface ProductIssueDetail extends ProductIssueSummary {
+export interface ProductDiscussionDetail extends ProductDiscussionSummary {
   /** The GitHub issue body. Untrusted plain text (markdown source), never rendered as HTML. */
   description?: string | null;
   /** Absent on an older backend. */
-  issueInfo?: ProductIssueInfo | null;
+  issueInfo?: ProductDiscussionInfo | null;
   openedByEmail?: string | null;
   abtTeam?: string | null;
   publicIssueUrl?: string | null;
   createdOn?: string;
   lastSyncedOn?: string | null;
-  conversation?: ProductIssueComment[];
+  conversation?: ProductDiscussionComment[];
   conversationTruncated?: boolean;
-  statusHistory?: ProductIssueStatusEvent[];
+  statusHistory?: ProductDiscussionStatusEvent[];
   /** Every PENDING or FAILED command plus the 10 newest others, newest first. */
   commands?: ProductGitHubCommand[];
 }

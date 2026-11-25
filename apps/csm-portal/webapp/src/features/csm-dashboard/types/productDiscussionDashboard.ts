@@ -14,14 +14,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import type { ProductIssueSla } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionSla } from "@features/csm-cases/types/productWorkItems";
 
 /** Wire shape of `GET /product-work-items/dashboard` (entity-service
- * `ProductIssueDashboard`, passed through unchanged by the backend). */
+ * `ProductDiscussionDashboard`, passed through unchanged by the backend). */
 
-export type ProductIssueDashboardBucket = "week" | "month";
+export type ProductDiscussionDashboardBucket = "week" | "month";
 
-export interface ProductIssueOpenBySla {
+export interface ProductDiscussionOpenBySla {
   ok: number;
   atRisk: number;
   breached: number;
@@ -29,7 +29,7 @@ export interface ProductIssueOpenBySla {
   none: number;
 }
 
-export interface ProductIssueDashboardTotals {
+export interface ProductDiscussionDashboardTotals {
   open: number;
   openedInPeriod: number;
   resolvedInPeriod: number;
@@ -37,21 +37,21 @@ export interface ProductIssueDashboardTotals {
   waitingOnProductTeam: number;
   unmatchedOpen: number;
   nonStandardColumnOpen: number;
-  openBySla: ProductIssueOpenBySla;
+  openBySla: ProductDiscussionOpenBySla;
   slaMet: number;
   slaBreached: number;
   /** `null` when no clock finished in the period. */
   compliancePercentage: number | null;
 }
 
-export interface ProductIssueTrendBucket {
+export interface ProductDiscussionTrendBucket {
   start: string;
   end: string;
   opened: number;
   resolved: number;
 }
 
-export interface ProductIssueProductRow {
+export interface ProductDiscussionProductRow {
   /** `null`: no product mapped to the issue's repository ("Unmapped"). */
   productName: string | null;
   owner: string;
@@ -61,13 +61,13 @@ export interface ProductIssueProductRow {
   resolvedInPeriod: number;
   waitingOnCs: number;
   waitingOnProductTeam: number;
-  openBySla: ProductIssueOpenBySla;
+  openBySla: ProductDiscussionOpenBySla;
   slaMet: number;
   slaBreached: number;
   compliancePercentage: number | null;
 }
 
-export interface ProductIssueDashboardItem {
+export interface ProductDiscussionDashboardItem {
   id: string;
   number: string;
   title: string;
@@ -84,15 +84,15 @@ export interface ProductIssueDashboardItem {
   /** Every case the issue is linked to; absent on an older backend. */
   linkedCases?: { id: string; number: string }[];
   openedByEmail?: string | null;
-  sla: ProductIssueSla;
+  sla: ProductDiscussionSla;
 }
 
-export interface ProductIssueWocBucket {
+export interface ProductDiscussionWocBucket {
   label: string;
   count: number;
 }
 
-export interface ProductIssueBlockedCaseIssue {
+export interface ProductDiscussionBlockedCaseIssue {
   id: string;
   number: string;
   title: string;
@@ -101,40 +101,40 @@ export interface ProductIssueBlockedCaseIssue {
   openedOn: string;
 }
 
-export interface ProductIssueBlockedCase {
+export interface ProductDiscussionBlockedCase {
   caseId: string;
   caseNumber: string;
   subject: string;
-  issues: ProductIssueBlockedCaseIssue[];
+  issues: ProductDiscussionBlockedCaseIssue[];
   oldestOpenedOn: string;
 }
 
-export interface ProductIssueDashboard {
+export interface ProductDiscussionDashboard {
   periodStart: string;
   periodEnd: string;
   generatedOn: string;
-  bucket: ProductIssueDashboardBucket;
+  bucket: ProductDiscussionDashboardBucket;
   products: string[];
-  totals: ProductIssueDashboardTotals;
-  trend: ProductIssueTrendBucket[];
-  byProduct: ProductIssueProductRow[];
+  totals: ProductDiscussionDashboardTotals;
+  trend: ProductDiscussionTrendBucket[];
+  byProduct: ProductDiscussionProductRow[];
   wocAgeing: {
-    buckets: ProductIssueWocBucket[];
-    oldest: ProductIssueDashboardItem[];
+    buckets: ProductDiscussionWocBucket[];
+    oldest: ProductDiscussionDashboardItem[];
   };
   blockedCases: {
     total: number;
     byProduct: { productName: string | null; owner: string; repository: string; cases: number }[];
-    cases: ProductIssueBlockedCase[];
+    cases: ProductDiscussionBlockedCase[];
   };
-  breachedOpen: ProductIssueDashboardItem[];
+  breachedOpen: ProductDiscussionDashboardItem[];
 }
 
 /** Query of the dashboard request. `from`/`to` are `YYYY-MM-DD` (Asia/Kolkata,
  * `to` exclusive); `products` are product names, `Unmapped` for none. */
-export interface ProductIssueDashboardParams {
+export interface ProductDiscussionDashboardParams {
   from: string;
   to: string;
-  bucket: ProductIssueDashboardBucket;
+  bucket: ProductDiscussionDashboardBucket;
   products: string[];
 }

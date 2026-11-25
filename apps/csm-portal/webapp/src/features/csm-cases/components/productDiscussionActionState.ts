@@ -16,12 +16,12 @@
 
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
-  useCloseProductIssue,
-  useMoveProductIssueToProductTeam,
-} from "@features/csm-cases/api/useProductIssueActions";
+  useCloseProductDiscussion,
+  useMoveProductDiscussionToProductTeam,
+} from "@features/csm-cases/api/useProductDiscussionActions";
 import type {
   ProductGitHubCommand,
-  ProductIssueDetail,
+  ProductDiscussionDetail,
 } from "@features/csm-cases/types/productWorkItems";
 import {
   AWAITING_GITHUB_GRACE_MS,
@@ -33,18 +33,18 @@ import { usePortalAccess } from "@context/current-user/usePortalAccess";
 
 /** What the write-back controls share: one error slot (the last action's
  * error replaces the previous one) and one retry. */
-export interface ProductIssueActionContext {
+export interface ProductDiscussionActionContext {
   setActionError: (message: string | null) => void;
   retry: (commandId: string) => void;
   retrying: boolean;
 }
 
-function hasPending(item: ProductIssueDetail, kind: ProductGitHubCommand["kind"]): boolean {
+function hasPending(item: ProductDiscussionDetail, kind: ProductGitHubCommand["kind"]): boolean {
   return (item.commands ?? []).some((c) => c.kind === kind && c.status === "PENDING");
 }
 
 function lastFailed(
-  item: ProductIssueDetail,
+  item: ProductDiscussionDetail,
   kind: ProductGitHubCommand["kind"],
 ): ProductGitHubCommand | undefined {
   const newest = (item.commands ?? []).find((c) => c.kind === kind);
@@ -52,7 +52,7 @@ function lastFailed(
 }
 
 function awaiting(
-  item: ProductIssueDetail,
+  item: ProductDiscussionDetail,
   kind: ProductGitHubCommand["kind"],
   now: number,
 ): boolean {
@@ -80,17 +80,17 @@ export function useComposedKey(): {
 
 /** One entry of the "Change state" menu. `disabledReason` is set exactly when
  * the entry cannot be used right now. */
-export interface ProductIssueStateAction {
+export interface ProductDiscussionStateAction {
   key: "move" | "close";
   label: string;
   disabledReason: string | null;
   run: () => void;
 }
 
-export interface ProductIssueActionState {
+export interface ProductDiscussionActionState {
   /** Only writers get the "Change state" menu. */
   canWrite: boolean;
-  actions: ProductIssueStateAction[];
+  actions: ProductDiscussionStateAction[];
   /** True while a move, close or retry request is in flight. */
   busy: boolean;
   movePending: boolean;
@@ -108,22 +108,22 @@ export interface ProductIssueActionState {
 }
 
 /**
- * The state-changing write-back of a product issue ("Waiting on Product Team"
+ * The state-changing write-back of a product discussion ("Waiting on Product Team"
  * and "Close"): enable rules, pending / awaiting / failed state, idempotency
- * keys and the close confirmation. Rendered by `ProductIssueStateMenu` and
- * `ProductIssueActionStatus`, which share one instance through
- * `ProductIssueActionsProvider`.
+ * keys and the close confirmation. Rendered by `ProductDiscussionStateMenu` and
+ * `ProductDiscussionActionStatus`, which share one instance through
+ * `ProductDiscussionActionsProvider`.
  */
-export function useProductIssueActionState(
-  item: ProductIssueDetail,
-  ctx: ProductIssueActionContext,
-): ProductIssueActionState {
+export function useProductDiscussionActionState(
+  item: ProductDiscussionDetail,
+  ctx: ProductDiscussionActionContext,
+): ProductDiscussionActionState {
   const { canWrite } = usePortalAccess();
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Refreshed whenever the commands change and when the waiting window ends.
   const [now, setNow] = useState(() => Date.now());
-  const move = useMoveProductIssueToProductTeam(item.id);
-  const close = useCloseProductIssue(item.id);
+  const move = useMoveProductDiscussionToProductTeam(item.id);
+  const close = useCloseProductDiscussion(item.id);
   const moveKey = useComposedKey();
   const closeKey = useComposedKey();
 
@@ -243,9 +243,9 @@ export function useProductIssueActionState(
   };
 }
 
-export const ProductIssueActionStateContext = createContext<ProductIssueActionState | null>(null);
+export const ProductDiscussionActionStateContext = createContext<ProductDiscussionActionState | null>(null);
 
-/** The shared write-back state; null outside a `ProductIssueActionsProvider`. */
-export function useProductIssueActionContext(): ProductIssueActionState | null {
-  return useContext(ProductIssueActionStateContext);
+/** The shared write-back state; null outside a `ProductDiscussionActionsProvider`. */
+export function useProductDiscussionActionContext(): ProductDiscussionActionState | null {
+  return useContext(ProductDiscussionActionStateContext);
 }

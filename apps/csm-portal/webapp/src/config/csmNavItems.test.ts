@@ -355,31 +355,31 @@ describe("rendersOwnWipPage", () => {
   });
 });
 
-describe("Product issues lead dashboard", () => {
-  it("is a Dashboards tab at /dashboard/product-issues, for the lead capability only", () => {
-    const node = navNodeById("dashboard.product-issues");
+describe("Product discussions lead dashboard", () => {
+  it("is a Dashboards tab at /dashboard/product-discussions, for the lead capability only", () => {
+    const node = navNodeById("dashboard.product-discussions");
     expect(node).toMatchObject({
-      label: "Product issues",
-      href: "/dashboard/product-issues",
-      requires: "canViewProductIssueDashboard",
+      label: "Product discussions",
+      href: "/dashboard/product-discussions",
+      requires: "canViewProductDiscussionDashboard",
     });
     expect(navNodeById("dashboard")?.children?.map((tab) => tab.id)).toEqual([
       "dashboard.system",
       "dashboard.my",
       "dashboard.shared",
-      "dashboard.product-issues",
+      "dashboard.product-discussions",
     ]);
   });
 
   it("resolves its own path to the tab, not to a system dashboard", () => {
-    expect(navNodeMatchForPath("/dashboard/product-issues")).toMatchObject({
-      node: { id: "dashboard.product-issues" },
+    expect(navNodeMatchForPath("/dashboard/product-discussions")).toMatchObject({
+      node: { id: "dashboard.product-discussions" },
     });
   });
 
   it("is visible to cs_lead and admin, not to cs_engineer or viewer", () => {
     const sees = (roles: string[]): boolean =>
-      isFeatureVisible("dashboard.product-issues", getPortalAccess(roles));
+      isFeatureVisible("dashboard.product-discussions", getPortalAccess(roles));
     expect(sees(["cs_lead"])).toBe(true);
     expect(sees(["cs_engineer", "cs_lead"])).toBe(true);
     expect(sees(["admin"])).toBe(true);
