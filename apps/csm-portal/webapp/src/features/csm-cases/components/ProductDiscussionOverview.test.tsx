@@ -67,17 +67,39 @@ describe("ProductDiscussionOverview linked cases", () => {
   });
 });
 
-describe("ProductDiscussionOverview priority", () => {
-  it("shows the priority label as a chip", () => {
-    renderOverview({ ...base, priority: "P2" });
-    expect(screen.getByText("Priority")).toBeInTheDocument();
-    expect(screen.getByText("P2 (Medium)")).toBeInTheDocument();
+describe("ProductDiscussionOverview repo", () => {
+  it("shows owner/repo without an issue number and links to the repository", () => {
+    renderOverview({ ...base, github: { ...base.github, owner: "owner", repository: "repo" } });
+    const link = screen.getByRole("link", { name: "owner/repo on GitHub" });
+    expect(link).toHaveTextContent("owner/repo");
+    expect(link).not.toHaveTextContent("#");
+    expect(link).toHaveAttribute("href", "https://github.com/owner/repo");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("shows a dash when there is no priority", () => {
-    renderOverview(base);
-    const cell = screen.getByText("Priority").parentElement as HTMLElement;
-    expect(cell).toHaveTextContent("—");
-    expect(screen.queryByText(/^P\d/)).not.toBeInTheDocument();
+  it("uses the host of a GitHub Enterprise issue URL", () => {
+    renderOverview({
+      ...base,
+      github: {
+        ...base.github,
+        owner: "o",
+        repository: "r",
+        htmlUrl: "https://git.example.com/o/r/issues/3",
+      },
+    });
+    expect(screen.getByRole("link", { name: "o/r on GitHub" })).toHaveAttribute(
+      "href",
+      "https://git.example.com/o/r",
+    );
+  });
+});
+
+describe("ProductDiscussionOverview removed fields", () => {
+  it("does not show ABT team, Category or Priority", () => {
+    renderOverview({ ...base, priority: "P2", category: "Bug", abtTeam: "Team" });
+    expect(screen.queryByText("ABT team")).not.toBeInTheDocument();
+    expect(screen.queryByText("Category")).not.toBeInTheDocument();
+    expect(screen.queryByText("Priority")).not.toBeInTheDocument();
   });
 });

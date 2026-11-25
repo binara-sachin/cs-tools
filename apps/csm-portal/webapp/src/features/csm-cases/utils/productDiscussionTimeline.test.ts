@@ -25,6 +25,7 @@ import {
   buildDiscussionTimeline,
   descriptionToCaseComment,
   discussionCommentToCaseComment,
+  displayIssueInfoFooter,
 } from "@features/csm-cases/utils/productDiscussionTimeline";
 
 const comment = (id: string, createdOn: string, extra: Partial<ProductDiscussionComment> = {}): ProductDiscussionComment => ({
@@ -42,7 +43,7 @@ const status = (id: string, occurredOn: string): ProductDiscussionStatusEvent =>
 });
 
 const ids = (list: ReturnType<typeof buildDiscussionTimeline>): string[] =>
-  list.map((e) => (e.kind === "comment" ? e.comment.id : e.event.id));
+  list.map((e) => (e.kind === "comment" ? e.comment.id : e.kind === "status" ? e.event.id : "description"));
 
 describe("buildDiscussionTimeline", () => {
   const comments = [comment("c1", "2026-01-01T10:00:00Z"), comment("c2", "2026-01-01T12:00:00Z")];
@@ -69,6 +70,50 @@ describe("buildDiscussionTimeline", () => {
   it("treats an unparsable time as 0 and handles absent lists", () => {
     expect(ids(buildDiscussionTimeline([comment("c1", "nope"), comment("c2", "2026-01-01T00:00:00Z")], undefined, "oldest"))).toEqual(["c1", "c2"]);
     expect(buildDiscussionTimeline(undefined, undefined, "newest")).toEqual([]);
+  });
+});
+
+describe("buildDiscussionTimeline with a description", () => {
+  const comments = [comment("c1", "2026-01-01T10:00:00Z"), comment("c2", "2026-01-01T12:00:00Z")];
+  const events = [status("s1", "2026-01-01T11:00:00Z")];
+
+  it("sorts the description by time in both orders", () => {
+    const opts = { descriptionAt: "2026-01-01T10:30:00Z" };
+    expect(ids(buildDiscussionTimeline(comments, events, "oldest", opts))).toEqual(["c1", "description", "s1", "c2"]);
+    expect(ids(buildDiscussionTimeline(comments, events, "newest", opts))).toEqual(["c2", "s1", "description", "c1"]);
+  });
+
+  it("puts the description first on a tie in oldest order and last in newest order", () => {
+    const t = "2026-01-01T10:00:00Z";
+    const cs = [comment("c", t)];
+    const ss = [status("s", t)];
+    expect(ids(buildDiscussionTimeline(cs, ss, "oldest", { descriptionAt: t }))).toEqual(["description", "s", "c"]);
+    expect(ids(buildDiscussionTimeline(cs, ss, "newest", { descriptionAt: t }))).toEqual(["c", "s", "description"]);
+  });
+
+  it("adds no description entry for a 3-arg call or an absent option", () => {
+    expect(ids(buildDiscussionTimeline(comments, events, "oldest"))).toEqual(["c1", "s1", "c2"]);
+    expect(ids(buildDiscussionTimeline(comments, events, "oldest", {}))).toEqual(["c1", "s1", "c2"]);
+  });
+});
+
+describe("displayIssueInfoFooter", () => {
+  const labels = ["Product", "Update level", "WSO2 case id", "Case number", "Public Git Issue", "ABT Team", "Opened by"];
+
+  it("turns all seven undefined footer values into an em dash", () => {
+    const md = labels.map((l) => `${l} : undefined`).join("\n");
+    expect(displayIssueInfoFooter(md)).toBe(labels.map((l) => `${l} : —`).join("\n"));
+  });
+
+  it("leaves everything else alone", () => {
+    const md = "Product : undefined-ish\nNote: undefined\nsee Product : undefined here\nFoo : undefined\nProduct : IS 7.0";
+    expect(displayIssueInfoFooter(md)).toBe(md);
+  });
+
+  it("handles CRLF line endings", () => {
+    expect(displayIssueInfoFooter("Product : undefined\r\nOpened by : undefined\r\n")).toBe(
+      "Product : —\r\nOpened by : —\r\n",
+    );
   });
 });
 
@@ -116,6 +161,12 @@ describe("descriptionToCaseComment", () => {
   it("is null without text", () => {
     expect(descriptionToCaseComment({ ...item, description: "  " }, "x")).toBeNull();
     expect(descriptionToCaseComment({ ...item, description: null }, "x")).toBeNull();
+  });
+
+  it("applies the footer display rule", () => {
+    expect(descriptionToCaseComment({ ...item, description: "x\nProduct : undefined" }, "o")?.bodyHtml).toBe(
+      "x\nProduct : —",
+    );
   });
 
   it("builds a synthetic markdown entry", () => {

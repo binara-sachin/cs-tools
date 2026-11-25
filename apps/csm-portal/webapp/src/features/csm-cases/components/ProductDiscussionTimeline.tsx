@@ -62,18 +62,16 @@ export function useDiscussionAuthorName(c: ProductDiscussionComment): string {
   return resolved ?? c.author;
 }
 
-/** Entries in the timeline: comments plus status changes. */
+/** Entries in the timeline: comments, status changes and the description (when it has text). */
 // eslint-disable-next-line react-refresh/only-export-components -- hook/helper colocated with the timeline components it serves (fast-refresh DX only)
 export function discussionTimelineCount(item: ProductDiscussionDetail): number {
-  return (item.conversation?.length ?? 0) + (item.statusHistory?.length ?? 0);
+  return (
+    (item.conversation?.length ?? 0) + (item.statusHistory?.length ?? 0) + (hasText(item.description) ? 1 : 0)
+  );
 }
 
-/** The issue description, rendered as sanitized Markdown in a comment bubble; nothing when there is none. */
-export function ProductDiscussionDescriptionCard({
-  item,
-}: {
-  item: ProductDiscussionDetail;
-}): JSX.Element | null {
+/** The issue description as a timeline entry, rendered as sanitized Markdown in a comment bubble. */
+function DiscussionDescriptionEntry({ item }: { item: ProductDiscussionDetail }): JSX.Element | null {
   const resolved = useResolvedPersonName(creatorOf(item));
   const comment = descriptionToCaseComment(item, resolved ?? "Discussion description");
   if (!comment) return null;
@@ -81,6 +79,7 @@ export function ProductDiscussionDescriptionCard({
     <CsmCaseCommentBubble
       comment={comment}
       badge={<Chip size="small" variant="outlined" label="Discussion description" />}
+      bodyStyle="github-markdown"
     />
   );
 }
@@ -102,6 +101,7 @@ function DiscussionCommentEntry({
         comment.origin === "GITHUB" ? <Chip size="small" variant="outlined" label="GitHub" /> : undefined
       }
       footer={footer}
+      bodyStyle="github-markdown"
     />
   );
 }
@@ -150,6 +150,7 @@ export function ProductDiscussionTimelineCard({
     item.conversation,
     item.statusHistory,
     newestFirst ? "newest" : "oldest",
+    hasText(item.description) ? { descriptionAt: item.createdOn ?? null } : undefined,
   );
 
   return (
@@ -180,7 +181,9 @@ export function ProductDiscussionTimelineCard({
       ) : (
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           {entries.map((e) =>
-            e.kind === "comment" ? (
+            e.kind === "description" ? (
+              <DiscussionDescriptionEntry key="description" item={item} />
+            ) : e.kind === "comment" ? (
               <DiscussionCommentEntry
                 key={`c-${e.comment.id}`}
                 comment={e.comment}

@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Box, Button, Card, Chip, Tooltip, Typography } from "@wso2/oxygen-ui";
+import { Box, Card, Chip, Tooltip, Typography } from "@wso2/oxygen-ui";
 import { CircleCheck, GitBranch, Headset, History } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX } from "react";
 import type { ProductDiscussionStatusEvent } from "@features/csm-cases/types/productWorkItems";
@@ -113,6 +113,7 @@ function Marker({ marker, trackY }: { marker: SlaTrackMarker<ProductTimelineEven
   const centerY = trackY + offset;
   const label = [
     event.title,
+    SIDE_LABEL[sideOfEvent(event)],
     formatAbsoluteForUser(event.at),
     productHistorySourceLabel(event.source.source),
     event.actor,
@@ -176,7 +177,13 @@ function Track({
 }): JSX.Element {
   // Fixed per mount: the track's right edge is "now" as of when the tab opened.
   const [nowMs] = useState(() => Date.now());
-  const layout = layoutSlaTrack({ events, openedAt, nowMs, formatTick: tickLabel });
+  const layout = layoutSlaTrack({
+    events,
+    openedAt,
+    nowMs,
+    formatTick: tickLabel,
+    spacing: "even",
+  });
   const aboveLevels = Math.ceil(layout.maxLane / 2);
   const belowLevels = Math.floor(layout.maxLane / 2);
   const trackY = aboveLevels * LANE_STEP_PX + MARKER_PX / 2 + 4;
@@ -219,7 +226,7 @@ function Track({
           </Box>
           {layout.ticks.map((t) => (
             <Box
-              key={t.leftPct}
+              key={`${t.leftPct}-${t.label}`}
               aria-hidden
               sx={{ position: "absolute", left: `${t.leftPct}%`, top: tickY, width: 0 }}
             >
@@ -258,13 +265,14 @@ interface ProductDiscussionStatusTimelineProps {
  * Horizontal track, open to now (or closure), of a product discussion's status
  * changes, coloured by whose side holds the issue (product team, CS, closed)
  * with a marker per change. Looks like the case's `SlaImpactTimeline` and uses
- * the same track layout. The plain list of changes sits under "Show details".
+ * the same track layout. Markers are equally spaced in event order, each
+ * labelled with its date and time; the open track ends at "Now". Each marker's
+ * tooltip and accessible name give the status, side, source, actor and time.
  */
 export function ProductDiscussionStatusTimeline({
   history,
   openedAt,
 }: ProductDiscussionStatusTimelineProps): JSX.Element {
-  const [showDetails, setShowDetails] = useState(false);
   const events = buildProductStatusTimeline(history);
 
   return (
@@ -296,33 +304,6 @@ export function ProductDiscussionStatusTimeline({
             ))}
           </Box>
           <Track events={events} openedAt={openedAt} />
-          <Box>
-            <Button
-              size="small"
-              variant="text"
-              aria-expanded={showDetails}
-              onClick={() => setShowDetails((v) => !v)}
-              sx={{ textTransform: "none" }}
-            >
-              {showDetails ? "Hide details" : "Show details"}
-            </Button>
-            {showDetails && (
-              <Box component="ul" sx={{ m: 0, mt: 0.5, pl: 2.5, display: "flex", flexDirection: "column", gap: 0.5 }}>
-                {events.map((e) => (
-                  <Typography component="li" variant="body2" key={e.id}>
-                    {e.title}
-                    <Typography component="span" variant="caption" color="text.secondary">
-                      {" · "}
-                      {formatAbsoluteForUser(e.at) ?? "—"}
-                      {" · "}
-                      {productHistorySourceLabel(e.source.source)}
-                      {e.actor ? ` · ${e.actor}` : ""}
-                    </Typography>
-                  </Typography>
-                ))}
-              </Box>
-            )}
-          </Box>
         </>
       )}
     </Card>

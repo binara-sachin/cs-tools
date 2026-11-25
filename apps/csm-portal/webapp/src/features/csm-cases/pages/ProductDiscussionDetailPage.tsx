@@ -16,17 +16,13 @@
 
 import { Alert, Box, Button, Chip, Skeleton, Tab, Tabs, Typography } from "@wso2/oxygen-ui";
 import { Activity, ArrowLeft, Clock, RefreshCw } from "@wso2/oxygen-ui-icons-react";
-import { useEffect, useId, useRef, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import { useLocation } from "react-router";
 import type {
   ProductGitHubCommand,
   ProductDiscussionComment,
-  ProductDiscussionSla,
 } from "@features/csm-cases/types/productWorkItems";
-import {
-  NonStandardColumnHint,
-  ProductDiscussionSlaStanding,
-} from "@features/csm-cases/components/ProductDiscussionSlaStanding";
+import { NonStandardColumnHint } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 import {
   ProductDiscussionActionsProvider,
@@ -39,17 +35,13 @@ import {
   type ProductDiscussionActionContext,
 } from "@features/csm-cases/components/productDiscussionActionState";
 import {
-  ProductDiscussionDescriptionCard,
   ProductDiscussionTimelineCard,
   discussionTimelineCount,
 } from "@features/csm-cases/components/ProductDiscussionTimeline";
 import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
 import SemanticChip from "@components/SemanticChip";
 import { WorkItemSlaCard } from "@features/csm-sla/components/WorkItemSlaCard";
-import {
-  formatBusinessDuration,
-  productDiscussionSlaToRow,
-} from "@features/csm-sla/utils/productDiscussionSlaRow";
+import { productDiscussionSlaToRow } from "@features/csm-sla/utils/productDiscussionSlaRow";
 import { ProductDiscussionStatusTimeline } from "@features/csm-sla/components/ProductDiscussionStatusTimeline";
 import { useQueryParamTabs } from "@hooks/useSectionTabs";
 import {
@@ -398,7 +390,6 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
             onSourceModeChange={setDraftSourceMode}
             composedKey={composedKey}
           />
-          <ProductDiscussionDescriptionCard item={item} />
           <ProductDiscussionTimelineCard
             item={item}
             isFetching={isFetching}
@@ -412,102 +403,35 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
             {/* The work item SLA search never returns a product discussion's clock, so
                 the rows come from the detail's own standings: the response clock
                 (Response for P0, Acknowledgement for P1-P3) and the resolution clock
-                (none for P0). A Feature Request has no priority and so no SLA. */}
+                (none for P0, so its table has only the Response row). A Feature
+                Request has no priority and so no SLA. */}
             {hasKnownPriority ? (
-              <Box sx={{ display: "flex", flexDirection: { xs: "column", md: "row" }, gap: 2 }}>
-                <SlaStandingSection title={responseName} sla={item.responseSla} />
-                <SlaStandingSection
-                  title="Resolution"
-                  sla={item.sla}
-                  emptyText={isP0 ? "No resolution SLA for P0" : undefined}
+              <>
+                <WorkItemSlaCard
+                  slas={slaRows}
+                  count={slaRows.length}
+                  isLoading={false}
+                  isError={false}
+                  isFetching={isFetching}
+                  dataUpdatedAt={dataUpdatedAt}
+                  onRefresh={() => void refetch()}
+                  workItemLabel="product discussion"
                 />
-              </Box>
+                {isP0 && (
+                  <Typography variant="body2" color="text.secondary">
+                    No resolution SLA for P0
+                  </Typography>
+                )}
+              </>
             ) : (
               <Typography variant="body2" color="text.secondary">
                 {noSlaText}
               </Typography>
-            )}
-            {hasKnownPriority && (
-            <WorkItemSlaCard
-              slas={slaRows}
-              count={slaRows.length}
-              isLoading={false}
-              isError={false}
-              isFetching={isFetching}
-              dataUpdatedAt={dataUpdatedAt}
-              onRefresh={() => void refetch()}
-              workItemLabel="product discussion"
-            />
             )}
             <ProductDiscussionStatusTimeline history={item.statusHistory ?? []} openedAt={item.createdOn} />
           </Box>
         )}
       </Box>
     </ProductDiscussionActionsProvider>
-  );
-}
-
-/** One SLA clock's standing: heading, state chip and the numbers. State NONE shows
- * no numbers, only `emptyText` when given. */
-function SlaStandingSection({
-  title,
-  sla,
-  emptyText,
-}: {
-  title: string;
-  sla: ProductDiscussionSla | null | undefined;
-  emptyText?: string;
-}): JSX.Element {
-  const titleId = useId();
-  const hasClock = !!sla && sla.state !== "NONE";
-  const lines: Array<[string, string]> = hasClock
-    ? [
-        ["Budget", formatBusinessDuration(sla.budgetSeconds)],
-        ["Consumed", formatBusinessDuration(sla.consumedSeconds)],
-        ["Remaining", formatBusinessDuration(sla.remainingSeconds)],
-        ["Policy", sla.policyName?.trim() || "—"],
-        ["Calendar", sla.schedule?.trim() || "—"],
-      ]
-    : [];
-  return (
-    <Box
-      role="region"
-      aria-labelledby={titleId}
-      sx={{
-        flex: 1,
-        border: 1,
-        borderColor: "divider",
-        borderRadius: 1,
-        p: 2,
-        display: "flex",
-        flexDirection: "column",
-        gap: 1,
-      }}
-    >
-      <Typography id={titleId} variant="subtitle2" component="h2">
-        {title}
-      </Typography>
-      {emptyText && !hasClock ? (
-        <Typography variant="body2" color="text.secondary">
-          {emptyText}
-        </Typography>
-      ) : (
-        <ProductDiscussionSlaStanding sla={sla} />
-      )}
-      {lines.length > 0 && (
-        <Box component="dl" sx={{ m: 0, display: "flex", flexDirection: "column", gap: 1 }}>
-          {lines.map(([label, value]) => (
-            <Box key={label} sx={{ display: "flex", gap: 1 }}>
-              <Typography component="dt" variant="body2" color="text.secondary" sx={{ minWidth: 88 }}>
-                {label}
-              </Typography>
-              <Typography component="dd" variant="body2" sx={{ m: 0 }}>
-                {value}
-              </Typography>
-            </Box>
-          ))}
-        </Box>
-      )}
-    </Box>
   );
 }

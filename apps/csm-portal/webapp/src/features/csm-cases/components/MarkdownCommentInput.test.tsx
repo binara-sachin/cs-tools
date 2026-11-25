@@ -151,6 +151,26 @@ describe("MarkdownCommentInput", () => {
     expect(seen.mock.calls[seen.mock.calls.length - 1]?.[0]).toBe(next);
   });
 
+  it("captions the rich editor with the discussion hint and the source mode with the source hint", () => {
+    render(<Harness initial="x" />);
+    expect(screen.getAllByText("Comment on the GitHub discussion…").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Markdown source — edit the raw Markdown directly.")).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+    expect(screen.getByText("Markdown source — edit the raw Markdown directly.")).toBeInTheDocument();
+    expect(screen.queryByText("Comment on the GitHub discussion…")).toBeNull();
+  });
+
+  it.each(["a\nb", "a\n\nb"])("round-trips %j through the Markdown source toggle", async (md) => {
+    const seen = vi.fn();
+    render(<Harness initial={md} onValue={seen} />);
+    await waitFor(() => expect(seen).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+    expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue(md);
+    fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+    await waitFor(() => expect(screen.getByTestId("case-description-editor")).toBeInTheDocument());
+    await waitFor(() => expect(seen.mock.calls[seen.mock.calls.length - 1]?.[0]).toBe(md));
+  });
+
   it("has no internal-note switch and no underline, attach or image controls", () => {
     render(<Harness initial="x" />);
     expect(screen.queryByText("Internal note")).toBeNull();

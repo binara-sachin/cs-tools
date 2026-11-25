@@ -809,3 +809,30 @@ describe("CsmCaseCommentBubble", () => {
     });
   });
 });
+
+describe("CsmCaseCommentBubble bodyStyle", () => {
+  const md = makeComment({ bodyFormat: "markdown", bodyHtml: "# Title\n\nBody text" });
+
+  it("github-markdown makes a markdown body wrap normally", () => {
+    const { container } = renderWithProviders(<CsmCaseCommentBubble comment={md} bodyStyle="github-markdown" />);
+    const inner = container.querySelector(".github-markdown-body") as HTMLElement;
+    expect(inner).not.toBeNull();
+    expect(getComputedStyle(inner.parentElement as HTMLElement).whiteSpace).toBe("normal");
+  });
+
+  it("keeps pre-wrap for the same markdown comment without the prop", () => {
+    const { container } = renderWithProviders(<CsmCaseCommentBubble comment={md} />);
+    expect(container.querySelector(".github-markdown-body")).toBeNull();
+    const body = screen.getByText("Body text").closest("div");
+    expect(getComputedStyle(body?.parentElement as HTMLElement).whiteSpace).toBe("pre-wrap");
+  });
+
+  it("ignores github-markdown for a non-markdown comment", () => {
+    const { container } = renderWithProviders(
+      <CsmCaseCommentBubble comment={makeComment({ bodyHtml: "<p>Plain</p>" })} bodyStyle="github-markdown" />,
+    );
+    expect(container.querySelector(".github-markdown-body")).toBeNull();
+    const body = screen.getByText("Plain").closest("div");
+    expect(getComputedStyle(body?.parentElement as HTMLElement).whiteSpace).toBe("pre-wrap");
+  });
+});

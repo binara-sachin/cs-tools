@@ -47,7 +47,21 @@ export function discussionCommentToCaseComment(
   };
 }
 
-/** The issue description as a pinned, synthetic Markdown comment; null when it has no text. */
+/**
+ * Display-only: a footer line of one of the seven known labels whose value is
+ * exactly "undefined" shows an em dash instead. The backend writes a blank value
+ * as "undefined" on purpose (issueInfoBlankValue, entity-service
+ * product_discussion_github_body.go); we never change what is stored or sent,
+ * only what is shown.
+ */
+export function displayIssueInfoFooter(markdown: string): string {
+  return markdown.replace(
+    /^(Product|Update level|WSO2 case id|Case number|Public Git Issue|ABT Team|Opened by) : undefined[ \t]*(\r?)$/gm,
+    "$1 : —$2",
+  );
+}
+
+/** The issue description as a synthetic Markdown comment (a timeline entry); null when it has no text. */
 export function descriptionToCaseComment(
   item: ProductDiscussionDetail,
   authorName: string,
@@ -58,7 +72,7 @@ export function descriptionToCaseComment(
     caseId: item.id,
     authorName,
     authorRole: "wso2_engineer",
-    bodyHtml: item.description,
+    bodyHtml: displayIssueInfoFooter(item.description),
     createdAt: item.createdOn ?? "",
     synthetic: true,
     bodyFormat: "markdown",
@@ -67,7 +81,8 @@ export function descriptionToCaseComment(
 
 export type DiscussionTimelineEntry =
   | { kind: "comment"; at: number; comment: ProductDiscussionComment }
-  | { kind: "status"; at: number; event: ProductDiscussionStatusEvent };
+  | { kind: "status"; at: number; event: ProductDiscussionStatusEvent }
+  | { kind: "description"; at: number };
 
 function toEpoch(iso: string | null | undefined): number {
   const t = Date.parse(iso ?? "");
@@ -75,23 +90,27 @@ function toEpoch(iso: string | null | undefined): number {
 }
 
 function entryId(e: DiscussionTimelineEntry): string {
+  if (e.kind === "description") return "description";
   return e.kind === "comment" ? e.comment.id : e.event.id;
 }
 
-/** Oldest-first order: by time, then status before comment, then id. */
+const KIND_RANK: Record<DiscussionTimelineEntry["kind"], number> = { description: 0, status: 1, comment: 2 };
+
+/** Oldest-first order: by time, then description, status, comment, then id. */
 function compareOldest(a: DiscussionTimelineEntry, b: DiscussionTimelineEntry): number {
   if (a.at !== b.at) return a.at - b.at;
-  if (a.kind !== b.kind) return a.kind === "status" ? -1 : 1;
+  if (a.kind !== b.kind) return KIND_RANK[a.kind] - KIND_RANK[b.kind];
   const ia = entryId(a);
   const ib = entryId(b);
   return ia < ib ? -1 : ia > ib ? 1 : 0;
 }
 
-/** Merges comments and status events into one time-ordered list. Newest-first is the exact reverse of oldest-first. */
+/** Merges the description (only when `opts.descriptionAt` is given), comments and status events into one time-ordered list. Newest-first is the exact reverse of oldest-first. */
 export function buildDiscussionTimeline(
   conversation: ProductDiscussionComment[] | undefined,
   statusHistory: ProductDiscussionStatusEvent[] | undefined,
   order: "newest" | "oldest",
+  opts?: { descriptionAt?: string | null },
 ): DiscussionTimelineEntry[] {
   const entries: DiscussionTimelineEntry[] = [
     ...(conversation ?? []).map(
@@ -101,6 +120,9 @@ export function buildDiscussionTimeline(
       (event): DiscussionTimelineEntry => ({ kind: "status", at: toEpoch(event.occurredOn), event }),
     ),
   ];
+  if (opts?.descriptionAt !== undefined) {
+    entries.push({ kind: "description", at: toEpoch(opts.descriptionAt) });
+  }
   entries.sort(compareOldest);
   return order === "newest" ? entries.reverse() : entries;
 }

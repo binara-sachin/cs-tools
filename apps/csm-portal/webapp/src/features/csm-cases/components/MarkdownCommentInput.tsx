@@ -94,7 +94,7 @@ export function MarkdownCommentInput({
     <Box data-testid="markdown-comment-composer" sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, flexWrap: "wrap" }}>
         <Typography variant="caption" color="text.secondary">
-          {sourceMode ? "Markdown source — edit the raw Markdown directly." : "GitHub-flavoured Markdown."}
+          {sourceMode ? "Markdown source — edit the raw Markdown directly." : "Comment on the GitHub discussion…"}
         </Typography>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
           <FormControlLabel

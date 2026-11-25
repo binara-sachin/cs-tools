@@ -22,7 +22,6 @@ import "@testing-library/jest-dom/vitest";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import {
-  ProductDiscussionDescriptionCard,
   ProductDiscussionTimelineCard,
   discussionTimelineCount,
 } from "@features/csm-cases/components/ProductDiscussionTimeline";
@@ -164,21 +163,45 @@ describe("markdown safety", () => {
   });
 });
 
-describe("ProductDiscussionDescriptionCard", () => {
+describe("description as a timeline entry", () => {
+  const withDesc = {
+    description: "# Title\n\nBody\n\nProduct : undefined",
+    createdOn: "2026-01-01T09:00:00Z",
+    issueInfo: { openedBy: "octocat" } as ProductDiscussionDetail["issueInfo"],
+    conversation: [gh("c1", "2026-01-01T10:00:00Z")],
+  };
+  const DESC = "description-wi-1";
+
   it("renders the description as Markdown with a chip", () => {
-    const { container } = renderWithProviders(
-      <ProductDiscussionDescriptionCard
-        item={{ ...base, description: "# Title\n\nBody", createdOn: "2026-01-01T00:00:00Z", issueInfo: { openedBy: "octocat" } as ProductDiscussionDetail["issueInfo"] }}
-      />,
-    );
+    const { container } = renderTimeline(withDesc);
     expect(container.querySelector("h1")).toHaveTextContent("Title");
     expect(screen.getByText("Discussion description")).toBeInTheDocument();
-    expect(screen.getByText("octocat")).toBeInTheDocument();
   });
 
-  it("renders nothing without a description", () => {
-    const { container } = renderWithProviders(<ProductDiscussionDescriptionCard item={{ ...base, description: " " }} />);
-    expect(container).toBeEmptyDOMElement();
+  it("moves to the other end when the sort is reversed", () => {
+    const { container } = renderTimeline(withDesc);
+    expect(order(container, [DESC, "c1"])).toEqual(["c1", DESC]);
+    fireEvent.click(screen.getByRole("button", { name: /Sort: newest first/ }));
+    expect(order(container, [DESC, "c1"])).toEqual([DESC, "c1"]);
+  });
+
+  it("is counted in the entries", () => {
+    renderTimeline(withDesc);
+    expect(screen.getByText("2 entries")).toBeInTheDocument();
+    expect(discussionTimelineCount({ ...base, ...withDesc })).toBe(2);
+    expect(discussionTimelineCount({ ...base, description: " " })).toBe(0);
+  });
+
+  it("shows no description entry and the empty state without text", () => {
+    renderTimeline({ description: " " });
+    expect(screen.queryByText("Discussion description")).toBeNull();
+    expect(screen.getByText("No comments yet.")).toBeInTheDocument();
+  });
+
+  it("shows a blank footer value as an em dash", () => {
+    const { container } = renderTimeline(withDesc);
+    expect(container).toHaveTextContent("Product : —");
+    expect(container).not.toHaveTextContent("Product : undefined");
   });
 });
 

@@ -20,7 +20,6 @@ import { type JSX } from "react";
 import { useSearchParams } from "react-router";
 
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
-import MyWocGitIssuesPanel from "@features/csm-cases/components/MyWocGitIssuesPanel";
 import CsmIssuesView from "@features/csm-cases/components/CsmIssuesView";
 import { readWidgetTitleParam } from "@features/csm-dashboard/utils/widgetPreviewUrl";
 import { useNavTransition } from "@hooks/useNavTransition";
@@ -51,7 +50,6 @@ export default function CsmCasesPage(): JSX.Element {
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-      <MyWocGitIssuesPanel />
       <CsmIssuesView
         title={title}
         entityNoun="cases"

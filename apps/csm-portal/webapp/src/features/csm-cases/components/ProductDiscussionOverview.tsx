@@ -23,17 +23,23 @@ import OverviewCard, {
 import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 import {
   creatorOf,
-  hasText,
-  productPriorityLabel,
-  productPriorityRole,
   splitProductLabel,
 } from "@features/csm-cases/utils/productDiscussionInfo";
 import { productDiscussionStatusLabel } from "@features/csm-cases/utils/productWorkItems";
-import SemanticChip from "@components/SemanticChip";
 import { formatAbsoluteForUser } from "@utils/dateTime";
 import { isHttpUrl } from "@utils/isHttpUrl";
 
 const DASH = "—";
+
+function repositoryUrl(owner: string, repository: string, htmlUrl: string | null | undefined): string | null {
+  if (!owner.trim() || !repository.trim()) return null;
+  let origin = "https://github.com";
+  if (htmlUrl && isHttpUrl(htmlUrl)) {
+    const parsed = new URL(htmlUrl);
+    if (parsed.hostname !== "github.com") origin = parsed.origin;
+  }
+  return `${origin}/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`;
+}
 
 function text(value: string | null | undefined): string {
   return value?.trim() ? value : DASH;
@@ -58,10 +64,9 @@ export default function ProductDiscussionOverview({
   const [collapsed, setCollapsed] = useState(false);
   const info = item.issueInfo;
   const { product, version } = splitProductLabel(info?.product);
-  const repo = `${item.github.owner}/${item.github.repository}#${item.github.issueNumber}`;
-  const url = item.github.htmlUrl;
+  const repoName = `${item.github.owner}/${item.github.repository}`;
+  const repoUrl = repositoryUrl(item.github.owner, item.github.repository, item.github.htmlUrl);
   const createdBy = creatorOf(item);
-  const priorityLabel = productPriorityLabel(item.priority);
   // Every active link, originating first; an older backend sends only `case`.
   const linkedCases: { id: string; number: string; originating: boolean }[] =
     item.linkedCases && item.linkedCases.length > 0
@@ -69,7 +74,6 @@ export default function ProductDiscussionOverview({
       : item.case
         ? [{ ...item.case, originating: item.linkSource === "CREATION" }]
         : [];
-  const abtTeam = hasText(item.abtTeam) ? item.abtTeam : info?.abtTeam;
   const collapsedSummary = [
     `${item.github.repository}#${item.github.issueNumber}`,
     product,
@@ -96,7 +100,6 @@ export default function ProductDiscussionOverview({
             display: "grid",
             gridTemplateColumns: {
               xs: "repeat(2, minmax(0, 1fr))",
-              sm: "repeat(3, minmax(0, 1fr))",
               md: "repeat(4, minmax(0, 1fr))",
             },
             gap: 2,
@@ -118,21 +121,21 @@ export default function ProductDiscussionOverview({
             </Typography>
           </Cell>
           <Cell label="Repo">
-            {url && isHttpUrl(url) ? (
+            {repoUrl ? (
               <Link
-                href={url}
+                href={repoUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 variant="body2"
                 noWrap
                 sx={{ display: "block" }}
-                aria-label={`${item.number} on GitHub`}
+                aria-label={`${repoName} on GitHub`}
               >
-                {repo}
+                {repoName}
               </Link>
             ) : (
               <Typography variant="body2" noWrap>
-                {repo}
+                {repoName}
               </Typography>
             )}
           </Cell>
@@ -158,25 +161,6 @@ export default function ProductDiscussionOverview({
                   </Box>
                 ))}
               </Box>
-            ) : (
-              <Typography variant="body2" noWrap>
-                {DASH}
-              </Typography>
-            )}
-          </Cell>
-          <Cell label="ABT team">
-            <Typography variant="body2" noWrap>
-              {text(abtTeam)}
-            </Typography>
-          </Cell>
-          <Cell label="Category">
-            <Typography variant="body2" noWrap>
-              {text(item.category)}
-            </Typography>
-          </Cell>
-          <Cell label="Priority">
-            {priorityLabel ? (
-              <SemanticChip role={productPriorityRole(item.priority)} label={priorityLabel} bold />
             ) : (
               <Typography variant="body2" noWrap>
                 {DASH}

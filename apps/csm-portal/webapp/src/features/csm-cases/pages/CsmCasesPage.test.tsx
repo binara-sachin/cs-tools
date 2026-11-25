@@ -32,10 +32,6 @@ vi.mock("@features/csm-cases/components/CsmIssuesView", () => ({
   },
 }));
 
-vi.mock("@features/csm-cases/components/MyWocGitIssuesPanel", () => ({
-  default: () => null,
-}));
-
 // CsmCasesPage now reads usePortalAccess (to gate its "Create case" button),
 // which transitively imports the real backend client/config — mock both so
 // this test doesn't need real window.config. Defaults to full write access;
@@ -88,6 +84,18 @@ describe("CsmCasesPage — Create case button gating", () => {
 
     const props = issuesViewSpy.mock.calls[0][0] as Record<string, unknown>;
     expect(props.actions).toBeUndefined();
+  });
+});
+
+describe("CsmCasesPage — no WOC Git issues panel", () => {
+  it("renders no 'My WOC Git issues' text", () => {
+    mockCanWrite = true;
+    render(
+      <MemoryRouter>
+        <CsmCasesPage />
+      </MemoryRouter>,
+    );
+    expect(screen.queryByText(/My WOC Git issues/i)).not.toBeInTheDocument();
   });
 });
 

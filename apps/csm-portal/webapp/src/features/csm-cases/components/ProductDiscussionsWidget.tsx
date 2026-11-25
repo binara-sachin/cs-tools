@@ -263,11 +263,6 @@ export function ProductDiscussionsWidget({
                     <Typography variant="body2" color="text.secondary">
                       No product discussions linked to this case.
                     </Typography>
-                    {canWrite && (
-                      <Box sx={{ mt: 1 }}>
-                        <LinkExistingButton onClick={() => setLinkOpen(true)} />
-                      </Box>
-                    )}
                   </TableCell>
                 </TableRow>
               ) : (

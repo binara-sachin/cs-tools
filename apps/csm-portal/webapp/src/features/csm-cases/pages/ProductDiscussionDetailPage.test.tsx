@@ -208,8 +208,8 @@ describe("ProductDiscussionDetailPage", () => {
   it("links to GitHub safely", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
-    const link = await screen.findByRole("link", { name: "PD0000001 on GitHub" });
-    expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is/issues/12");
+    const link = await screen.findByRole("link", { name: "wso2/product-is on GitHub" });
+    expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
@@ -243,8 +243,10 @@ describe("ProductDiscussionDetailPage", () => {
     expect(screen.getByText("1 total")).toBeInTheDocument();
     // the search endpoint never holds a product discussion's clock: it is not asked
     expect(postMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
-    expect(within(screen.getByLabelText("Status timeline")).getByText(/Open → In progress/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show details" })).toBeNull();
+    expect(
+      within(screen.getByLabelText("Status timeline")).getByRole("button", { name: /Open → In progress/ }),
+    ).toBeInTheDocument();
   });
 
   it("shows a MET clock as a Completed row with its stop time", async () => {
@@ -294,45 +296,27 @@ describe("ProductDiscussionDetailPage", () => {
       clock({ budgetSeconds: 28800, consumedSeconds: 1200, remainingSeconds: 27600, policyName: "P1 Acknowledgement", schedule: "CS 24x7", ...over });
     const res = (over: Record<string, unknown> = {}) =>
       clock({ policyName: "P1 Resolution", schedule: "CS 12x5 IST", ...over });
-    const region = (name: string) => within(screen.getByRole("region", { name }));
 
-    it("keeps each clock in its own section and shows two table rows for P1", async () => {
+    it("shows the clocks only as table rows for P1, with no per-clock sections", async () => {
       getMock.mockResolvedValue(detail({ priority: "P1", responseSla: ack(), sla: res() }));
       renderPage(undefined, "?tab=sla");
-      await screen.findByRole("region", { name: "Acknowledgement" });
-      const a = region("Acknowledgement");
-      expect(a.getByText("P1 Acknowledgement")).toBeInTheDocument();
-      expect(a.getByText("CS 24x7")).toBeInTheDocument();
-      expect(a.getByText("8 Hours")).toBeInTheDocument();
-      expect(a.getByText("20 Minutes")).toBeInTheDocument();
-      expect(a.getByText("7 Hours 40 Minutes")).toBeInTheDocument();
-      const r = region("Resolution");
-      expect(r.getByText("P1 Resolution")).toBeInTheDocument();
-      expect(r.getByText("CS 12x5 IST")).toBeInTheDocument();
-      expect(r.getByText("24 Hours")).toBeInTheDocument();
-      expect(r.getByText("10 Minutes")).toBeInTheDocument();
-      expect(r.getByText("23 Hours 50 Minutes")).toBeInTheDocument();
-      expect(screen.getByRole("heading", { level: 2, name: "Resolution" })).toBeInTheDocument();
-      expect(screen.getByText("2 total")).toBeInTheDocument();
-      expect(screen.getByRole("row", { name: "P1 Acknowledgement 1% elapsed" })).toBeInTheDocument();
+      await screen.findByRole("row", { name: "P1 Acknowledgement 1% elapsed" });
       expect(screen.getByRole("row", { name: "P1 Resolution 1% elapsed" })).toBeInTheDocument();
+      expect(screen.getByText("2 total")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /Acknowledgement|Response|Resolution/ })).toBeNull();
+      expect(screen.queryByText("No resolution SLA for P0")).toBeNull();
       expect(screen.getByRole("tab", { name: "SLAs (2)" })).toBeInTheDocument();
     });
 
-    it("shows Response for P0 with its numbers and no resolution SLA", async () => {
+    it("shows only the Response row for P0 and says there is no resolution SLA", async () => {
       getMock.mockResolvedValue(
         detail({ priority: "P0", responseSla: ack({ budgetSeconds: 3600, remainingSeconds: 3000, policyName: "P0 Response" }), sla: none }),
       );
       renderPage(undefined, "?tab=sla");
-      await screen.findByRole("region", { name: "Response" });
-      const a = region("Response");
-      expect(a.getByText("P0 Response")).toBeInTheDocument();
-      expect(a.getByText("1 Hour")).toBeInTheDocument();
-      expect(region("Resolution").getByText("No resolution SLA for P0")).toBeInTheDocument();
-      expect(region("Resolution").queryByText("Budget")).toBeNull();
-      expect(screen.queryByRole("region", { name: "Acknowledgement" })).toBeNull();
+      await screen.findByRole("row", { name: "P0 Response 1% elapsed" });
+      expect(screen.getByText("No resolution SLA for P0")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /Acknowledgement|Response|Resolution/ })).toBeNull();
       expect(screen.getByText("1 total")).toBeInTheDocument();
-      expect(screen.getByRole("row", { name: "P0 Response 1% elapsed" })).toBeInTheDocument();
     });
 
     it("shows one line, no table and a bare tab for a blank priority even with clocks in the payload", async () => {
@@ -356,8 +340,8 @@ describe("ProductDiscussionDetailPage", () => {
     it("still gives standings to a lowercase padded priority", async () => {
       getMock.mockResolvedValue(detail({ priority: " p1 ", responseSla: ack(), sla: res() }));
       renderPage(undefined, "?tab=sla");
-      await screen.findByRole("region", { name: "Acknowledgement" });
-      expect(screen.getByRole("region", { name: "Resolution" })).toBeInTheDocument();
+      expect(await screen.findByRole("row", { name: "P1 Acknowledgement 1% elapsed" })).toBeInTheDocument();
+      expect(screen.getByRole("row", { name: "P1 Resolution 1% elapsed" })).toBeInTheDocument();
     });
 
     it("shows a Met acknowledgement while Resolution runs", async () => {
@@ -369,19 +353,17 @@ describe("ProductDiscussionDetailPage", () => {
         }),
       );
       renderPage(undefined, "?tab=sla");
-      await screen.findByRole("region", { name: "Acknowledgement" });
-      expect(region("Acknowledgement").getByText("Met")).toBeInTheDocument();
-      expect(region("Resolution").queryByText("Met")).toBeNull();
-      expect(region("Resolution").getByText("OK")).toBeInTheDocument();
+      const ackRow = await screen.findByRole("row", { name: /P1 Acknowledgement/ });
+      const resRow = screen.getByRole("row", { name: /P1 Resolution/ });
+      expect(within(ackRow).getByText("Completed")).toBeInTheDocument();
+      expect(within(resRow).queryByText("Completed")).toBeNull();
     });
 
-    it("shows a NONE acknowledgement when responseSla is absent", async () => {
+    it("shows only the resolution row when responseSla is absent", async () => {
       getMock.mockResolvedValue(detail({ priority: "P1", sla: res() }));
       renderPage(undefined, "?tab=sla");
-      await screen.findByRole("region", { name: "Acknowledgement" });
-      expect(region("Acknowledgement").getByText("No SLA")).toBeInTheDocument();
-      expect(region("Acknowledgement").queryByText("Budget")).toBeNull();
-      expect(region("Resolution").getByText("P1 Resolution")).toBeInTheDocument();
+      expect(await screen.findByRole("row", { name: "P1 Resolution 1% elapsed" })).toBeInTheDocument();
+      expect(screen.queryByRole("row", { name: /Acknowledgement/ })).toBeNull();
       expect(screen.getByText("1 total")).toBeInTheDocument();
     });
   });
@@ -502,8 +484,8 @@ describe("ProductDiscussionDetailPage", () => {
       expect(screen.getByText("Product Discussion")).toBeInTheDocument();
       expect(screen.getAllByText("P1 (High)")[0]).toBeInTheDocument();
       expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
-      // the category chip, and the Overview's Category cell
-      expect(screen.getAllByText("Type/Incident")).toHaveLength(2);
+      // the category chip only: the Overview has no Category cell any more
+      expect(screen.getAllByText("Type/Incident")).toHaveLength(1);
       // id line above chips above the title
       expect(idLine.compareDocumentPosition(screen.getByText("Product Discussion")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(screen.getAllByText("P1 (High)")[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -556,22 +538,28 @@ describe("ProductDiscussionDetailPage", () => {
       expect(cell("Product")).toHaveTextContent("wso2is");
       expect(cell("Product version")).toHaveTextContent("6.1.0");
       expect(cell("Update level")).toHaveTextContent("U12");
-      expect(cell("Repo")).toHaveTextContent("wso2/product-is#12");
+      expect(cell("Repo")).toHaveTextContent("wso2/product-is");
+      expect(cell("Repo")).not.toHaveTextContent("#12");
+      expect(within(cell("Repo")).getByRole("link", { name: "wso2/product-is on GitHub" })).toHaveAttribute(
+        "href",
+        "https://github.com/wso2/product-is",
+      );
       expect(cell("Created by")).toHaveTextContent("alice@example.com");
-      expect(cell("ABT team")).toHaveTextContent("ABT-Info");
-      expect(cell("Category")).toHaveTextContent("Type/Incident");
+      // ABT team, Category and Priority are header chips, not Overview cells
+      expect(screen.queryByText("ABT team")).toBeNull();
+      expect(screen.queryByText("Category")).toBeNull();
+      expect(screen.queryByText("Priority")).toBeNull();
       expect(cell("Created on")).not.toHaveTextContent("—");
       expect(cell("Last synced")).not.toHaveTextContent("—");
       const link = within(cell("Linked cases (1)")).getByRole("link", { name: "CS0009" });
       expect(link).toHaveAttribute("href", "/cases/case-9");
     });
 
-    it("falls back to issueInfo for created-by and ABT team", async () => {
+    it("falls back to issueInfo for created-by", async () => {
       getMock.mockResolvedValue(detail({ issueInfo }));
       renderPage();
       await screen.findByText("Login fails");
       expect(cell("Created by")).toHaveTextContent("gh-alice");
-      expect(cell("ABT team")).toHaveTextContent("ABT-Info");
     });
 
     it("takes a product label without a version as all product", async () => {
@@ -593,8 +581,6 @@ describe("ProductDiscussionDetailPage", () => {
         "Created by",
         "Created on",
         "Linked cases (0)",
-        "ABT team",
-        "Category",
         "Last synced",
       ]) {
         expect(cell(label)).toHaveTextContent("—");
@@ -625,7 +611,7 @@ describe("ProductDiscussionDetailPage", () => {
   });
 
   describe("description", () => {
-    it("is the first entry of Activities, before the comments, rendered as sanitized Markdown", async () => {
+    it("is an entry of the Activities timeline (after a later comment when newest first), rendered as sanitized Markdown", async () => {
       getMock.mockResolvedValue(
         detail({
           description: "<b>x</b> **bold**\nsecond line",
@@ -643,9 +629,11 @@ describe("ProductDiscussionDetailPage", () => {
       const entry = descriptionCardOf(body);
       expect(within(entry).getByText("Discussion description")).toBeInTheDocument();
       expect(within(entry).getByText("gh-alice")).toBeInTheDocument();
+      // newest first by default: the later comment comes before the description
       expect(
-        body.compareDocumentPosition(screen.getByText("a comment")) & Node.DOCUMENT_POSITION_FOLLOWING,
+        screen.getByText("a comment").compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
+      expect(screen.getByText("2 entries")).toBeInTheDocument();
     });
 
     it("is labelled with the opener's email when issueInfo has no opener", async () => {
@@ -826,7 +814,7 @@ describe("ProductDiscussionDetailPage", () => {
       expect(tip).toHaveTextContent(/2026/);
     });
 
-    it("lists the three sides in the legend and keeps the plain list under Show details", async () => {
+    it("lists the three sides in the legend and has no Show details list", async () => {
       getMock.mockResolvedValue(detail({ statusHistory: history }));
       renderPage(undefined, "?tab=sla");
       const card = await screen.findByLabelText("Status timeline");
@@ -834,9 +822,10 @@ describe("ProductDiscussionDetailPage", () => {
         expect(within(card).getByText(label)).toBeInTheDocument();
       }
       expect(within(card).queryByRole("list")).toBeNull();
-      fireEvent.click(within(card).getByRole("button", { name: "Show details" }));
-      expect(within(card).getAllByRole("listitem")).toHaveLength(3);
-      expect(within(card).getByText(/Waiting on product team → Closed/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Show details" })).toBeNull();
+      expect(
+        within(card).getByRole("button", { name: /Waiting on product team → Closed/ }),
+      ).toBeInTheDocument();
     });
 
     it("says so when there are no status changes", async () => {
@@ -941,6 +930,17 @@ describe("ProductDiscussionDetailPage", () => {
       renderPage();
       expect(await screen.findByRole("tab", { name: "Activities (2)" })).toBeInTheDocument();
       expect(screen.getByRole("tab", { name: "SLAs" })).toBeInTheDocument();
+    });
+
+    it("counts the description as an entry in the Activities tab label", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          description: "text",
+          conversation: [{ id: "c1", author: "bob", body: "hi", createdOn: "2026-01-02T00:00:00Z", origin: "GITHUB" }],
+        }),
+      );
+      renderPage();
+      expect(await screen.findByRole("tab", { name: "Activities (2)" })).toBeInTheDocument();
     });
 
     it("counts one SLA when the discussion has a clock", async () => {

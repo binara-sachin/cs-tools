@@ -106,6 +106,7 @@ import {
   INSERT_LINE_BREAK_COMMAND,
   $isParagraphNode,
   $isElementNode,
+  $isLineBreakNode,
   PASTE_COMMAND,
   PASTE_TAG,
   $createTabNode,
@@ -386,6 +387,95 @@ const EnterLineBreakPlugin = () => {
         $caretOnRootIntoBlock();
         if (!$selectionInPlainParagraphs()) return false;
         editor.dispatchCommand(INSERT_LINE_BREAK_COMMAND, false);
+        return true;
+      },
+      COMMAND_PRIORITY_HIGH,
+    );
+
+    return () => {
+      unregKey();
+      unregParagraph();
+    };
+  }, [editor]);
+
+  return null;
+};
+
+/**
+ * Markdown mode Enter (GitHub-style): Enter inserts a line break inside the
+ * paragraph (exported as a single "\n"); Enter on an empty line (the second
+ * Enter in a row) starts a new paragraph (exported as "\n\n"). An empty line is
+ * a caret directly after a `<br>` that sits at the end of the paragraph or right
+ * before another `<br>`; the `<br>` just typed is removed again, so the blank
+ * line becomes the paragraph gap rather than an extra line.
+ *
+ * Like `EnterLineBreakPlugin`, only a selection entirely in plain paragraphs is
+ * handled; lists, quotes, headings, code blocks and table cells keep Lexical's
+ * own Enter. Shift/Ctrl/Cmd/Alt+Enter and IME composition are left alone, and
+ * Safari/iOS Enter arrives through INSERT_PARAGRAPH_COMMAND (also handled).
+ * Registered at COMMAND_PRIORITY_HIGH. It never dispatches
+ * INSERT_PARAGRAPH_COMMAND itself (it would recurse into this handler).
+ */
+function $markdownEnter(): void {
+  let selection = $getSelection();
+  if (!$isRangeSelection(selection)) return;
+  if (!selection.isCollapsed()) {
+    selection.removeText();
+    selection = $getSelection();
+    if (!$isRangeSelection(selection)) return;
+  }
+  const anchor = selection.anchor;
+  const node = anchor.getNode();
+  if (anchor.type === "element" && $isElementNode(node)) {
+    if (node.isEmpty()) {
+      selection.insertParagraph();
+      return;
+    }
+    const k = anchor.offset;
+    const prev = k > 0 ? node.getChildAtIndex(k - 1) : null;
+    const next = node.getChildAtIndex(k);
+    if (prev !== null && $isLineBreakNode(prev) && (next === null || $isLineBreakNode(next))) {
+      // A line break after the empty line too (`a<br>|<br>b`) is the new paragraph's
+      // leading break; drop it so the split gives `a` and `b`, not an empty first line.
+      if (next !== null) next.remove();
+      prev.remove();
+      node.select(k - 1, k - 1);
+      const fresh = $getSelection();
+      if ($isRangeSelection(fresh)) fresh.insertParagraph();
+      return;
+    }
+  }
+  selection.insertLineBreak();
+}
+
+const MarkdownEnterPlugin = () => {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    const unregKey = editor.registerCommand(
+      KEY_ENTER_COMMAND,
+      (event: KeyboardEvent | null) => {
+        if (event === null) return false;
+        if (event.isComposing || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) {
+          return false;
+        }
+        if ((IS_IOS || IS_SAFARI || IS_APPLE_WEBKIT) && CAN_USE_BEFORE_INPUT) return false;
+        $caretOnRootIntoBlock();
+        if (!$selectionInPlainParagraphs()) return false;
+        event.preventDefault();
+        $markdownEnter();
+        return true;
+      },
+      COMMAND_PRIORITY_HIGH,
+    );
+
+    const unregParagraph = editor.registerCommand(
+      INSERT_PARAGRAPH_COMMAND,
+      () => {
+        if (editor.isComposing()) return false;
+        $caretOnRootIntoBlock();
+        if (!$selectionInPlainParagraphs()) return false;
+        $markdownEnter();
         return true;
       },
       COMMAND_PRIORITY_HIGH,
@@ -1392,6 +1482,7 @@ const Editor = ({
               <MarkdownInitialValuePlugin markdown={value} />
               <MarkdownFormatGuardPlugin />
               <MarkdownOnChangePlugin onChange={onChange} />
+              {!enterToSubmit && <MarkdownEnterPlugin />}
             </>
           ) : (
             <>

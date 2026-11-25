@@ -265,11 +265,12 @@ describe("ProductDiscussionsWidget — linking and unlinking", () => {
     expect(await screen.findByRole("button", { name: "Link existing discussion" })).toBeInTheDocument();
   });
 
-  it("offers the link button in the empty state too", async () => {
+  it("offers a single link button in the empty state", async () => {
     getMock.mockResolvedValue({ items: [] });
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
     await screen.findByText("No product discussions linked to this case.");
-    expect(screen.getAllByRole("button", { name: "Link existing discussion" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Link existing discussion" })).toHaveLength(1);
+    expect(screen.getByText("No product discussions linked to this case.")).toBeInTheDocument();
   });
 
   it("marks the originating row 'Raised here' with no unlink button, even without canWrite", async () => {
