@@ -404,6 +404,17 @@ var validCaseType = map[string]bool{
 	"engagement":               true,
 }
 
+// validCaseSearchType is the type filter allow-list of case search, aggregate and
+// volume trend: every validCaseType plus product_discussion, which is a work item
+// a search may list but not a type a case can be created as or transferred to.
+var validCaseSearchType = func() map[string]bool {
+	m := map[string]bool{"product_discussion": true}
+	for t := range validCaseType {
+		m[t] = true
+	}
+	return m
+}()
+
 // caseTypeAliases maps caller-supplied case type values this API does not
 // consider canonical to the value it actually recognises. "default_case" is
 // the real, currently-in-production customer-portal frontend's value for
@@ -3508,7 +3519,7 @@ func validateCaseFieldValues(g domain.CaseFilterGroup) error {
 		return err
 	}
 	for _, t := range g.Types {
-		if !validCaseType[t] {
+		if !validCaseSearchType[t] {
 			return &apierror.ValidationError{Msg: "type contains invalid value: " + t}
 		}
 	}

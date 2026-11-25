@@ -25829,7 +25829,9 @@ components:
         field with an incompatible op, is rejected with a validation error.
 
         - **type** (in): case type, one of case/service_request/
-          security_report_analysis/announcement/engagement.
+          security_report_analysis/announcement/engagement, or
+          product_discussion (search only, internal callers only; its state
+          is open or closed).
         - **state** (in / notIn): one of open/work_in_progress/
           waiting_on_wso2/awaiting_info/reopened/solution_proposed/closed. in
           matches cases in any of the given states; notIn matches cases in
