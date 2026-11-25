@@ -7258,7 +7258,7 @@ paths:
       summary: List the product discussions linked to a case.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Untracked patches (Type/Patch issues) are not listed.
-        Every issue carries `sla` (always present) and `nonStandardColumn`. `sla` has `state` (`NONE` no clock: no priority or not measured, numbers 0 and `pausedSince`, `policyName`, `schedule` null; `OK`; `AT_RISK` at 75% or more consumed; `PAUSED` waiting on CS, the clock is paused; `MET`; `BREACHED`), `budgetSeconds`, `consumedSeconds`, `remainingSeconds`, `percentage`, `running`, `pausedSince`, `priority`, `policyName` and `schedule`. `nonStandardColumn` is true when the issue sits in a board column outside the standard set (`boardStatus` OTHER, the column name in `boardStatusRaw`).
+        Every issue carries `sla` (the RESOLUTION clock: P1 24 h CS 24x7, P2 24 h CS 12x5 IST, P3 60 h CS 12x5 IST; P0 has none, so `sla.state` is `NONE` for P0), `responseSla` (the acknowledgement/response clock, always present, same shape as `sla`, `state` `NONE` when the issue has no response clock: P0 "Product Discussion P0 Response" 1 h CS 24x7; P1-P3 "Product Discussion Pn Acknowledgement" 8 h CS 24x7 / 12 h CS 12x5 IST / 12 h CS 12x5 IST; met by the first comment written on GitHub by a non-bot login) and `nonStandardColumn`. `priority` is P0, P1, P2 or P3 (an unrecognised label is kept as written); a Feature Request has no priority, so both clocks are `NONE`. `sla` has `state` (`NONE` no clock: no priority or not measured, numbers 0 and `pausedSince`, `policyName`, `schedule` null; `OK`; `AT_RISK` at 75% or more consumed; `PAUSED` waiting on CS, the clock is paused; `MET`; `BREACHED`), `budgetSeconds`, `consumedSeconds`, `remainingSeconds`, `percentage`, `running`, `pausedSince`, `priority`, `policyName` and `schedule`. `nonStandardColumn` is true when the issue sits in a board column outside the standard set (`boardStatus` OTHER, the column name in `boardStatusRaw`).
         Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link.
       operationId: listCaseProductWorkItems
       security:
@@ -7477,7 +7477,7 @@ paths:
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Raw base64 inline images in the response (the conversation and the description) are redacted for a caller
         without the attachment download permission.
-        The issue carries `sla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
+        The issue carries `sla`, `responseSla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
         It also carries `description` (the GitHub issue body, verbatim untrusted text or null) and `issueInfo`
         (`product`, `updateLevel`, `wso2CaseId`, `caseNumber`, `publicGitIssue`, `abtTeam`, `openedBy`, each a string or null,
         parsed from the body's footer; the object is null when the body has none), passed through from the entity service.
@@ -7545,7 +7545,7 @@ paths:
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is one JSON object of filters (it may be empty); the entity
         service validates them.
 
-        Filters (under `filters`, with `pagination` `limit` and `offset`): `boardStatuses` (array of normalised board statuses, for example `["WAITING_ON_CS"]`); `mine` (boolean: issues the signed-in user opened, or whose case is assigned to them; `true` without a resolvable user is a 400); `sort` (`created`, the default and newest first; `pausedSince`, oldest pause first and the default when `mine` is true; `slaPercentage`, highest first). Each returned issue carries `sla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
+        Filters (under `filters`, with `pagination` `limit` and `offset`): `boardStatuses` (array of normalised board statuses, for example `["WAITING_ON_CS"]`); `mine` (boolean: issues the signed-in user opened, or whose case is assigned to them; `true` without a resolvable user is a 400); `sort` (`created`, the default and newest first; `pausedSince`, oldest pause first and the default when `mine` is true; `slaPercentage`, highest first). Each returned issue carries `sla`, `responseSla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
         Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link. Each issue is returned once whatever its number of linked cases, and the `caseId` filter matches any linked case.
       operationId: searchProductWorkItems
       security:
@@ -31678,9 +31678,13 @@ components:
             priority, justification, reproducing steps, hotfix, regression and related internal
             issues, and a Discussion's business use case and related Git issues. The dialog
             sends updateLevel "-" with a Feature Request.
+            On the git-internals path (GIT_INTERNALS_ENABLED=true) the six optional fields
+            priorityJustification, reproducingSteps, hotFixReason, relatedInternalIssues,
+            businessUseCase and relatedGitIssues are forwarded to the entity service, which writes
+            them into the issue; an unknown hotFixReason is a 400 on every path.
         priorityLevel:
           type: string
-          description: GitHub priority label for a Discussion, per the Internal Issue Handling Policy. Sent as Priority/Immediate(P0), Priority/High(P1), Priority/Medium(P2) or Priority/Low(P3). Bare Priority/Immediate (etc.) is rewritten to the (Pn) form; any other value is applied as sent. Discussion also gets Type/Incident.
+          description: GitHub priority label for a Discussion, per the Internal Issue Handling Policy. Sent as Priority/Immediate (P0), Priority/High (P1), Priority/Medium (P2) or Priority/Low (P3); the (Pn) form, for example Priority/Immediate(P0), is accepted too. Bare Priority/Immediate (etc.) is rewritten to the (Pn) form; any other value is applied as sent. Discussion also gets Type/Incident.
         priorityJustification:
           type: string
           description: >
