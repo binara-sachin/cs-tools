@@ -378,3 +378,24 @@ func TestWaitsOnAndGithubStateAreKnownFields(t *testing.T) {
 		t.Error("missing waits_on must not match =")
 	}
 }
+
+// "acknowledged" is a product-discussion field (migration 0312): known to the grammar, and
+// absent for facts that do not answer it (case and incident facts), so it never matches there.
+func TestAcknowledgedIsKnownAndAbsentFactsNeverMatch(t *testing.T) {
+	for _, raw := range []string{"acknowledgedISEMPTY", "acknowledgedISNOTEMPTY", "priority=P1^stateNOT INRESOLVED,CLOSED^acknowledgedISEMPTY", "acknowledgedISNOTEMPTY^ORstateINRESOLVED,CLOSED"} {
+		if u := Parse(raw).UnknownClauses(); len(u) != 0 {
+			t.Errorf("%q: unexpected unknown clauses %v", raw, u)
+		}
+	}
+	f := newFacts()
+	if Parse("acknowledgedISNOTEMPTY").Evaluate(f) {
+		t.Error("acknowledgedISNOTEMPTY matched facts that do not answer the field")
+	}
+	if !Parse("acknowledgedISEMPTY").Evaluate(f) {
+		t.Error("acknowledgedISEMPTY should hold when the field is absent")
+	}
+	f.present["acknowledged"] = true
+	if !Parse("acknowledgedISNOTEMPTY").Evaluate(f) || Parse("acknowledgedISEMPTY").Evaluate(f) {
+		t.Error("acknowledged present: ISNOTEMPTY must hold and ISEMPTY must not")
+	}
+}

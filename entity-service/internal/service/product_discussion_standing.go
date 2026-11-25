@@ -102,10 +102,12 @@ func computeProductDiscussionSLA(c *domain.ProductDiscussionClock, priority *str
 	return out
 }
 
-// applyStanding sets SLA on every summary from its loaded clock and drops the clock.
+// applyStanding sets SLA (resolution) and ResponseSLA on every summary from its loaded clocks and drops them.
 func applyStanding(items []domain.ProductDiscussionSummary, now time.Time) {
 	for i := range items {
 		items[i].SLA = computeProductDiscussionSLA(items[i].Clock, items[i].Priority, now)
 		items[i].Clock = nil
+		items[i].ResponseSLA = computeProductDiscussionSLA(items[i].ResponseClock, items[i].Priority, now)
+		items[i].ResponseClock = nil
 	}
 }

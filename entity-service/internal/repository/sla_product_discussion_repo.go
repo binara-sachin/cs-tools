@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -59,6 +60,12 @@ type ProductDiscussionSLAFacts struct {
 	// CreatedOn is github_issue_link.github_created_on, falling back to
 	// work_item.created_on: the instant a retroactive clock starts at.
 	CreatedOn time.Time
+	// AcknowledgedOn is the created time of the issue's first comment written on
+	// GitHub (comment_github_ref.origin = 'GITHUB'; a portal comment and its adopted
+	// echo keep origin 'PORTAL') by a login that is not one of the portal's own
+	// accounts; nil when there is none. A comment deleted on GitHub still counts:
+	// a deletion does not un-acknowledge the issue (decision).
+	AcknowledgedOn *time.Time
 }
 
 // ProductDiscussionStatusEvent is one work_item_status_event, as the replay needs it.
@@ -112,6 +119,9 @@ type ProductDiscussionSLATx interface {
 	// RegisterClock inserts an IN_PROGRESS clock for policy starting at startOn
 	// unless the policy already has an open clock (RegisterWorkItemClock's rule).
 	RegisterClock(ctx context.Context, policy SLAPolicyRef, startOn time.Time) (bool, error)
+	// HasAnyProductDiscussionClock reports whether the issue has any sla row (any stage, any
+	// target) bound to a policy with applies_to = 'PRODUCT_DISCUSSION', retired policies included.
+	HasAnyProductDiscussionClock(ctx context.Context) (bool, error)
 	// RewriteClock writes every figure of one sla row in one UPDATE.
 	RewriteClock(ctx context.Context, slaID string, st ProductDiscussionClockState) error
 }
@@ -148,6 +158,20 @@ type pdDB interface {
 type pdQueries struct {
 	db         pdDB
 	workItemID string
+	// botLogins are the portal's own GitHub logins (lower-cased): their comments never
+	// acknowledge an issue.
+	botLogins []string
+}
+
+// lowerLogins lower-cases logins; never nil (the query binds it as text[]).
+func lowerLogins(logins []string) []string {
+	out := make([]string, 0, len(logins))
+	for _, l := range logins {
+		if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 func (q pdQueries) Facts(ctx context.Context) (ProductDiscussionSLAFacts, error) {
@@ -163,12 +187,15 @@ func (q pdQueries) Facts(ctx context.Context) (ProductDiscussionSLAFacts, error)
 		       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
 		         WHERE e.work_item_id = pd.id AND e.raw_status IS NULL AND e.to_status = 'REOPENED'),
 		       l.github_closed_on, l.github_updated_on,
-		       COALESCE(l.github_created_on, wi.created_on)
+		       COALESCE(l.github_created_on, wi.created_on),
+		       (SELECT MIN(c.created_on) FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
+		         WHERE c.work_item_id = pd.id AND r.origin = 'GITHUB'
+		           AND NOT (LOWER(COALESCE(r.author_login, '')) = ANY($2::text[])))
 		  FROM product_discussion pd
 		  JOIN work_item wi ON wi.id = pd.id
 		  LEFT JOIN github_issue_link l ON l.work_item_id = pd.id
-		 WHERE pd.id = $1::uuid`, q.workItemID).
-		Scan(&f.Priority, &f.Category, &state, &f.BoardStatus, &f.BoardWaitsOn, &f.LatestBoardEventOn, &f.LatestReopenEventOn, &f.GitHubClosedOn, &f.GitHubUpdatedOn, &f.CreatedOn)
+		 WHERE pd.id = $1::uuid`, q.workItemID, lowerLogins(q.botLogins)).
+		Scan(&f.Priority, &f.Category, &state, &f.BoardStatus, &f.BoardWaitsOn, &f.LatestBoardEventOn, &f.LatestReopenEventOn, &f.GitHubClosedOn, &f.GitHubUpdatedOn, &f.CreatedOn, &f.AcknowledgedOn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductDiscussionSLAFacts{}, ErrProductDiscussionNotFound
 	}
@@ -231,6 +258,17 @@ func (q pdQueries) RegisterClock(ctx context.Context, policy SLAPolicyRef, start
 	return tag.RowsAffected() > 0, nil
 }
 
+func (q pdQueries) HasAnyProductDiscussionClock(ctx context.Context) (bool, error) {
+	var has bool
+	err := q.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sla s JOIN sla_policy p ON p.id = s.sla_policy_id
+		                WHERE s.work_item_id = $1::uuid AND p.applies_to = 'PRODUCT_DISCUSSION')`, q.workItemID).Scan(&has)
+	if err != nil {
+		return false, fmt.Errorf("any product discussion sla clock: %w", err)
+	}
+	return has, nil
+}
+
 func (q pdQueries) RewriteClock(ctx context.Context, slaID string, st ProductDiscussionClockState) error {
 	tag, err := q.db.Exec(ctx, `
 		UPDATE sla SET start_on = $2::timestamptz, stage = $3::sla_stage_enum, is_active = $4,
@@ -255,7 +293,7 @@ func (q pdQueries) RewriteClock(ctx context.Context, slaID string, st ProductDis
 
 // GetProductDiscussionSLAFacts implements ProductDiscussionSLARepository.
 func (r *slaEngineRepo) GetProductDiscussionSLAFacts(ctx context.Context, workItemID string) (ProductDiscussionSLAFacts, error) {
-	return pdQueries{db: r.db, workItemID: workItemID}.Facts(WithSystemIdentity(ctx))
+	return pdQueries{db: r.db, workItemID: workItemID, botLogins: r.pdBotLogins}.Facts(WithSystemIdentity(ctx))
 }
 
 // WithProductDiscussionLock implements ProductDiscussionSLARepository.
@@ -265,6 +303,16 @@ func (r *slaEngineRepo) WithProductDiscussionLock(ctx context.Context, workItemI
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('sla-product-discussion:' || $1::text, 0))`, workItemID); err != nil {
 			return fmt.Errorf("lock product discussion sla: %w", err)
 		}
-		return fn(ctx, pdQueries{db: tx, workItemID: workItemID})
+		return fn(ctx, pdQueries{db: tx, workItemID: workItemID, botLogins: r.pdBotLogins})
 	})
+}
+
+// WithProductDiscussionBotLogins returns r with the portal's own GitHub logins
+// (GIT_INTERNALS_BOT_LOGINS) set: a comment by one of them never acknowledges a product
+// discussion. r is returned unchanged when it is not the Postgres engine repository.
+func WithProductDiscussionBotLogins(r SLAEngineRepository, logins []string) SLAEngineRepository {
+	if e, ok := r.(*slaEngineRepo); ok {
+		e.pdBotLogins = lowerLogins(logins)
+	}
+	return r
 }

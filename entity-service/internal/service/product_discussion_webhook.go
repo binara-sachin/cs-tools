@@ -374,20 +374,41 @@ func (p *ProductDiscussionDeliveries) planComment(d Delivery, wp webhookPayload,
 	case "created":
 		return func(ctx context.Context) (Outcome, error) {
 			res, err := p.repo.MirrorGitHubComment(ctx, in)
+			// A newly stored GitHub comment may be the issue's first by someone else: it
+			// acknowledges the issue, which completes the RESPONSE clock at the comment's
+			// time. Inserted is false for a duplicate and for an adopted portal echo (that
+			// comment keeps origin PORTAL), so neither triggers it. The follow-up is the
+			// same asynchronous recalculate a status change runs (it also runs the case
+			// tag rule, as every recalculate here does; harmless for a comment).
+			p.acknowledgeFollowUp(ctx, link.WorkItemID, res, err)
 			return commentOutcome("product_discussion_comment_created", res), err
 		}, "", nil
 	case "edited":
 		return func(ctx context.Context) (Outcome, error) {
 			res, err := p.repo.UpdateGitHubComment(ctx, in)
+			p.acknowledgeFollowUp(ctx, link.WorkItemID, res, err) // an edit of a comment never seen is stored as new
 			return commentOutcome("product_discussion_comment_edited", res), err
 		}, "", nil
 	case "deleted":
 		return func(ctx context.Context) (Outcome, error) {
 			res, err := p.repo.DeleteGitHubComment(ctx, in, wp.Sender.Login)
+			p.acknowledgeFollowUp(ctx, link.WorkItemID, res, err)
 			return commentOutcome("product_discussion_comment_deleted", res), err
 		}, "", nil
 	}
 	return nil, "comment action " + wp.Action + " is not handled", nil
+}
+
+// acknowledgeFollowUp runs the recalculate follow-up when a comment write stored a new
+// GitHub-origin comment (Inserted), which may acknowledge the issue. It is false for a
+// duplicate, an adopted portal echo and a plain edit or delete, so those trigger nothing.
+func (p *ProductDiscussionDeliveries) acknowledgeFollowUp(ctx context.Context, workItemID string, res repository.CommentOutcome, err error) {
+	if err != nil || !res.Inserted {
+		return
+	}
+	fu := newWebhookFollowUp(p.fx, workItemID)
+	fu.recalculate()
+	fu.dispatch(ctx, p.fu)
 }
 
 func commentOutcome(action string, r repository.CommentOutcome) Outcome {

@@ -88,12 +88,18 @@ type ProductDiscussionSummary struct {
 	// SLA is the issue's resolution clock standing, computed at read time. Always an
 	// object; State is "NONE" when the issue has no clock.
 	SLA ProductDiscussionSLA `json:"sla"`
+	// ResponseSLA is the issue's acknowledgement/response clock standing (P0: Response;
+	// P1-P3: Acknowledgement). Always an object; State is "NONE" when it has no such clock.
+	ResponseSLA ProductDiscussionSLA `json:"responseSla"`
 	// NonStandardColumn is true when the issue sits in a project board column the
 	// portal does not map (BoardStatus OTHER); BoardStatusRaw is that column's name.
 	NonStandardColumn bool `json:"nonStandardColumn"`
 	// Clock is the newest resolution clock row the repository loaded; the service
 	// turns it into SLA and clears it. Never serialised.
 	Clock *ProductDiscussionClock `json:"-"`
+	// ResponseClock is the newest response clock row the repository loaded; the service
+	// turns it into ResponseSLA and clears it. Never serialised.
+	ResponseClock *ProductDiscussionClock `json:"-"`
 }
 
 // Product discussion SLA standing states.
@@ -106,7 +112,7 @@ const (
 	ProductDiscussionSLABreached = "BREACHED"
 )
 
-// ProductDiscussionClock is the newest RESOLUTION sla row of a product discussion, as stored.
+// ProductDiscussionClock is the newest sla row of one target (RESOLUTION or RESPONSE) of a product discussion, as stored.
 type ProductDiscussionClock struct {
 	PolicyName           string
 	Schedule             string

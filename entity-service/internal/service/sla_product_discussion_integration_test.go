@@ -37,6 +37,10 @@ const pdSLAWorkItemID = "5a1a0000-0000-4000-8000-0000000000a1"
 
 const pdH = 3600.0
 
+// pdBotLogin is the configured portal login of the engine under test (lower case; comments
+// are stored with other cases to prove the match ignores case).
+const pdBotLogin = "portal-bot"
+
 type pdSLAEnv struct {
 	t    *testing.T
 	pool *pgxpool.Pool
@@ -58,11 +62,14 @@ func newPDSLAEnv(t *testing.T) *pdSLAEnv {
 	}
 	t.Cleanup(pool.Close)
 	e := &pdSLAEnv{t: t, pool: pool, ctx: repository.WithSystemIdentity(context.Background())}
-	var n int
-	if err := pool.QueryRow(e.ctx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name LIKE 'Product Discussion P%'`).Scan(&n); err != nil || n != 3 {
-		t.Fatalf("migration 0307 policies not applied (count %d, err %v)", n, err)
+	var active, retired int
+	if err := pool.QueryRow(e.ctx, `
+		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0312'),
+		       count(*) FILTER (WHERE NOT is_active AND name IN ('Product Discussion P1', 'Product Discussion P2', 'Product Discussion P3'))
+		  FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name LIKE 'Product Discussion P%'`).Scan(&active, &retired); err != nil || active != 7 || retired != 3 {
+		t.Fatalf("migration 0312 policies not applied (active new %d, retired old %d, err %v)", active, retired, err)
 	}
-	e.svc = newSLAEngineService(repository.NewSLAEngineRepository(repository.NewScoped(pool), ""), func() time.Time { return e.now })
+	e.svc = newSLAEngineService(repository.WithProductDiscussionBotLogins(repository.NewSLAEngineRepository(repository.NewScoped(pool), ""), []string{pdBotLogin}), func() time.Time { return e.now })
 	e.cleanup()
 	t.Cleanup(e.cleanup)
 	return e
@@ -180,8 +187,18 @@ type pdRow struct {
 	isActive               bool
 }
 
-// rows returns every product-discussion sla row of the work item, oldest first.
+// rows returns the RESOLUTION-clock rows of the work item, oldest first (the clocks the
+// single-clock tests of migration 0307 were written for; the RESPONSE clocks of migration
+// 0312 are read with allRows).
 func (e *pdSLAEnv) rows() []pdRow {
+	return e.queryRows(`AND sp.target = 'RESOLUTION'`, `s.created_on, s.id`)
+}
+
+// allRows returns every product-discussion sla row of the work item, ordered by policy name
+// then age (a RESPONSE and a RESOLUTION clock registered together share their created_on).
+func (e *pdSLAEnv) allRows() []pdRow { return e.queryRows(``, `sp.name, s.created_on, s.id`) }
+
+func (e *pdSLAEnv) queryRows(filter, order string) []pdRow {
 	e.t.Helper()
 	rs, err := e.pool.Query(e.ctx, `
 		SELECT sp.name, s.stage::TEXT, s.start_on, s.paused_on, s.end_on,
@@ -192,7 +209,7 @@ func (e *pdSLAEnv) rows() []pdRow {
 		       COALESCE(s.business_elapsed_percentage, 0)::float8, COALESCE(s.has_breached, FALSE),
 		       COALESCE(s.schedule, ''), COALESCE(s.is_active, FALSE)
 		  FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
-		 WHERE s.work_item_id = $1::uuid ORDER BY s.created_on, s.id`, pdSLAWorkItemID)
+		 WHERE s.work_item_id = $1::uuid `+filter+` ORDER BY `+order, pdSLAWorkItemID)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -266,20 +283,20 @@ func TestProductDiscussionSLAIntegration_LifecycleP1(t *testing.T) {
 	e.now = pdAt(6, 14, 0)
 	e.mustDeliver(pdBoardEv("WAITING_ON_CS", pdAt(6, 14, 0)))
 	r := e.onlyRow()
-	r.check(t, "paused", pdWant{policy: "Product Discussion P1", stage: "PAUSED", start: created, paused: pdTP(pdAt(6, 14, 0)), elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
+	r.check(t, "paused", pdWant{policy: "Product Discussion P1 Resolution", stage: "PAUSED", start: created, paused: pdTP(pdAt(6, 14, 0)), elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
 
 	e.mustDeliver(pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdAt(7, 2, 0))) // Saturday: continuous clock
-	e.onlyRow().check(t, "resumed", pdWant{policy: "Product Discussion P1", stage: "IN_PROGRESS", start: created, pause: 12 * pdH, bpause: 12 * pdH, elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
+	e.onlyRow().check(t, "resumed", pdWant{policy: "Product Discussion P1 Resolution", stage: "IN_PROGRESS", start: created, pause: 12 * pdH, bpause: 12 * pdH, elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
 
 	e.mustDeliver(pdBoardEv("RESOLVED", pdAt(7, 8, 0)))
-	e.onlyRow().check(t, "resolved", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(pdAt(7, 8, 0)),
+	e.onlyRow().check(t, "resolved", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdAt(7, 8, 0)),
 		pause: 12 * pdH, bpause: 12 * pdH, elapsed: 10 * pdH, remaining: 14 * pdH, pct: 10.0 / 24 * 100})
 
 	// A rebuild from history says the same.
 	if err := e.svc.RecalculateWorkItemClocks(e.ctx, pdSLAWorkItemID); err != nil {
 		t.Fatal(err)
 	}
-	e.onlyRow().check(t, "rebuilt", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(pdAt(7, 8, 0)),
+	e.onlyRow().check(t, "rebuilt", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdAt(7, 8, 0)),
 		pause: 12 * pdH, bpause: 12 * pdH, elapsed: 10 * pdH, remaining: 14 * pdH, pct: 10.0 / 24 * 100})
 }
 
@@ -295,13 +312,13 @@ func TestProductDiscussionSLAIntegration_LifecycleP2_WeekendAnd21ISTBoundary(t *
 	e.mustDeliver(pdBoardEv("IN_PROGRESS", pdIST(6, 17, 0)))
 	e.mustDeliver(pdBoardEv("WAITING_ON_CS", pdIST(6, 19, 0)))
 	// Paused Friday 19:00 IST: business 15-19 = 4h consumed.
-	e.onlyRow().check(t, "paused", pdWant{policy: "Product Discussion P2", stage: "PAUSED", start: created, paused: pdTP(pdIST(6, 19, 0)), elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
+	e.onlyRow().check(t, "paused", pdWant{policy: "Product Discussion P2 Resolution", stage: "PAUSED", start: created, paused: pdTP(pdIST(6, 19, 0)), elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
 	e.mustDeliver(pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(9, 11, 0))) // Monday 11:00 IST
 	// Wall pause Fri 19:00 -> Mon 11:00 = 64h; business pause Fri 19-21 + Mon 9-11 = 4h.
-	e.onlyRow().check(t, "resumed", pdWant{policy: "Product Discussion P2", stage: "IN_PROGRESS", start: created, pause: 64 * pdH, bpause: 4 * pdH, elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
+	e.onlyRow().check(t, "resumed", pdWant{policy: "Product Discussion P2 Resolution", stage: "IN_PROGRESS", start: created, pause: 64 * pdH, bpause: 4 * pdH, elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
 	e.mustDeliver(pdBoardEv("RESOLVED", pdIST(9, 22, 0))) // Monday 22:00 IST, after the 21:00 close
 	// Business Fri 15-21 = 6h + Mon 9-21 = 12h = 18h; minus the 4h pause = 14h.
-	e.onlyRow().check(t, "resolved", pdWant{policy: "Product Discussion P2", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
+	e.onlyRow().check(t, "resolved", pdWant{policy: "Product Discussion P2 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
 		pause: 64 * pdH, bpause: 4 * pdH, elapsed: 14 * pdH, remaining: 10 * pdH, pct: 14.0 / 24 * 100})
 }
 
@@ -314,10 +331,11 @@ func TestProductDiscussionSLAIntegration_LifecycleP3_Breach(t *testing.T) {
 	e.mustDeliver(pdBoardEv("IN_PROGRESS", pdIST(2, 11, 0)))
 	e.mustDeliver(pdBoardEv("WAITING_ON_CS", pdIST(2, 14, 0)))
 	e.mustDeliver(pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(3, 10, 0)))
-	e.mustDeliver(pdBoardEv("RESOLVED", pdIST(6, 22, 0))) // Friday 22:00 IST
-	// Business: Mon 11h + Tue-Thu 36h + Fri 12h = 59h; pause Mon 14-21 (7h) + Tue 9-10 (1h) = 8h; consumed 51h of 48h.
-	e.onlyRow().check(t, "breached", pdWant{policy: "Product Discussion P3", stage: "ACHIEVED", start: created, end: pdTP(pdIST(6, 22, 0)),
-		pause: 20 * pdH, bpause: 8 * pdH, elapsed: 51 * pdH, remaining: 0, pct: 51.0 / 48 * 100, breached: true})
+	e.mustDeliver(pdBoardEv("RESOLVED", pdIST(9, 22, 0))) // the following Monday 22:00 IST
+	// Business: Mon 11h + Tue-Fri 48h + Mon 12h = 71h; pause Mon 14-21 (7h) + Tue 9-10 (1h) = 8h; consumed 63h of 60h
+	// (P3 Resolution is 60h since migration 0312; it was 48h, resolved Friday, 51h).
+	e.onlyRow().check(t, "breached", pdWant{policy: "Product Discussion P3 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
+		pause: 20 * pdH, bpause: 8 * pdH, elapsed: 63 * pdH, remaining: 0, pct: 63.0 / 60 * 100, breached: true})
 }
 
 func TestProductDiscussionSLAIntegration_PriorityChange(t *testing.T) {
@@ -340,10 +358,10 @@ func TestProductDiscussionSLAIntegration_PriorityChange(t *testing.T) {
 		t.Fatalf("want 2 rows, got %+v", rs)
 	}
 	// The P2 clock, cancelled at the change: business Mon 11h + Tue 5h = 16h, pause 10h.
-	rs[0].check(t, "old P2", pdWant{policy: "Product Discussion P2", stage: "CANCELLED", start: created, end: pdTP(at),
+	rs[0].check(t, "old P2", pdWant{policy: "Product Discussion P2 Resolution", stage: "CANCELLED", start: created, end: pdTP(at),
 		pause: 22 * pdH, bpause: 10 * pdH, elapsed: 6 * pdH, remaining: 18 * pdH, pct: 25})
 	// The new P1 clock: back-dated to creation, pause rebuilt from history (WOC Mon 12:00 -> Tue 10:00 IST = 22h wall).
-	rs[1].check(t, "new P1", pdWant{policy: "Product Discussion P1", stage: "IN_PROGRESS", start: created,
+	rs[1].check(t, "new P1", pdWant{policy: "Product Discussion P1 Resolution", stage: "IN_PROGRESS", start: created,
 		pause: 22 * pdH, bpause: 22 * pdH, elapsed: 8 * pdH, remaining: 16 * pdH, pct: 100.0 / 3})
 	// Same call again: nothing new.
 	if err := e.svc.ReviseWorkItemClocks(e.ctx, pdSLAWorkItemID, at); err != nil {
@@ -361,10 +379,10 @@ func pdCheckReopened(t *testing.T, e *pdSLAEnv, created time.Time) {
 	if len(rs) != 2 {
 		t.Fatalf("want the earlier ACHIEVED row and a new one, got %+v", rs)
 	}
-	rs[0].check(t, "earlier clock stays", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 14, 0)),
+	rs[0].check(t, "earlier clock stays", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 14, 0)),
 		elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
 	// 26h wall from creation to now (Saturday 12:00Z) minus the 20h resolved interval.
-	rs[1].check(t, "new clock", pdWant{policy: "Product Discussion P1", stage: "IN_PROGRESS", start: created,
+	rs[1].check(t, "new clock", pdWant{policy: "Product Discussion P1 Resolution", stage: "IN_PROGRESS", start: created,
 		pause: 20 * pdH, bpause: 20 * pdH, elapsed: 6 * pdH, remaining: 18 * pdH, pct: 25})
 }
 
@@ -450,7 +468,7 @@ func TestProductDiscussionSLAIntegration_NoPriorityNoClock(t *testing.T) {
 			if err := e.svc.RecalculateWorkItemClocks(e.ctx, pdSLAWorkItemID); err != nil {
 				t.Fatal(err)
 			}
-			if rs := e.rows(); len(rs) != 0 {
+			if rs := e.allRows(); len(rs) != 0 {
 				t.Errorf("want no clock, got %+v", rs)
 			}
 		})
@@ -544,7 +562,7 @@ func TestProductDiscussionSLAIntegration_OutOfOrderKnownResult(t *testing.T) {
 		pdBoardEv("IN_PROGRESS", pdIST(6, 17, 0)), pdBoardEv("WAITING_ON_CS", pdIST(6, 19, 0)),
 		pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(9, 11, 0)), pdBoardEv("RESOLVED", pdIST(9, 22, 0)),
 	}
-	want := pdWant{policy: "Product Discussion P2", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
+	want := pdWant{policy: "Product Discussion P2 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
 		pause: 64 * pdH, bpause: 4 * pdH, elapsed: 14 * pdH, remaining: 10 * pdH, pct: 14.0 / 24 * 100}
 	for _, order := range [][]int{{0, 1, 2, 3}, {3, 2, 1, 0}, {1, 3, 0, 2}, {2, 1, 3, 0}} {
 		e.seed(pdP("P2"), created)
@@ -573,7 +591,7 @@ func TestProductDiscussionSLAIntegration_RegisteredAfterHistory(t *testing.T) {
 	e.now = pdAt(6, 20, 0)
 	e.register()
 	// 10h wall since creation, 4h waiting on CS.
-	e.onlyRow().check(t, "registered late", pdWant{policy: "Product Discussion P1", stage: "IN_PROGRESS", start: created,
+	e.onlyRow().check(t, "registered late", pdWant{policy: "Product Discussion P1 Resolution", stage: "IN_PROGRESS", start: created,
 		pause: 4 * pdH, bpause: 4 * pdH, elapsed: 6 * pdH, remaining: 18 * pdH, pct: 25})
 	e.register() // and again: still one row
 	if n := len(e.rows()); n != 1 {
@@ -605,18 +623,19 @@ func TestProductDiscussionSLAIntegration_Isolation(t *testing.T) {
 				t.Errorf("family listing for %s returned %+v", target, p)
 			}
 		}
-		if want := map[string]int{"RESOLUTION": 3}[target]; len(fam) != want {
+		if want := map[string]int{"RESPONSE": 4, "RESOLUTION": 3}[target]; len(fam) != want {
 			t.Errorf("family listing for %s has %d policies, want %d", target, len(fam), want)
 		}
 	}
-	// A product discussion resolves to its own family only, and to exactly one policy.
+	// A product discussion resolves to its own family only, and to its two policies (RESPONSE, then RESOLUTION; slaTargetOrder).
 	e.seed(pdP("P2"), pdAt(6, 10, 0))
 	subj, err := e.svc.loadProductDiscussionSubject(e.ctx, pdSLAWorkItemID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, lookupFailed := e.svc.resolveApplicablePolicies(e.ctx, subj)
-	if lookupFailed || len(got) != 1 || got[0].Name != "Product Discussion P2" || got[0].AppliesTo != "PRODUCT_DISCUSSION" {
+	if lookupFailed || len(got) != 2 || got[0].Name != "Product Discussion P2 Acknowledgement" || got[1].Name != "Product Discussion P2 Resolution" ||
+		got[0].AppliesTo != "PRODUCT_DISCUSSION" || got[1].AppliesTo != "PRODUCT_DISCUSSION" {
 		t.Errorf("resolved %+v (lookupFailed %v)", got, lookupFailed)
 	}
 }
@@ -639,18 +658,18 @@ func (e *pdSLAEnv) store(ev pdEvent) {
 // adds nothing.
 func TestProductDiscussionSLAIntegration_BackfilledResolvedIssueGetsAClock(t *testing.T) {
 	e := newPDSLAEnv(t)
-	created := pdIST(2, 10, 0) // Monday 10:00 IST, P3 (48h)
+	created := pdIST(2, 10, 0) // Monday 10:00 IST, P3 (60h resolution)
 	e.seed(pdP("P3"), created)
 	for _, ev := range []pdEvent{
 		pdBoardEv("IN_PROGRESS", pdIST(2, 11, 0)), pdBoardEv("WAITING_ON_CS", pdIST(2, 14, 0)),
-		pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(3, 10, 0)), pdBoardEv("RESOLVED", pdIST(6, 22, 0)),
+		pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(3, 10, 0)), pdBoardEv("RESOLVED", pdIST(9, 22, 0)),
 	} {
 		e.store(ev)
 	}
 	e.exec(`UPDATE github_issue_link SET board_status = 'RESOLVED' WHERE work_item_id = $1::uuid`, pdSLAWorkItemID)
 	e.now = pdIST(12, 12, 0)
-	want := pdWant{policy: "Product Discussion P3", stage: "ACHIEVED", start: created, end: pdTP(pdIST(6, 22, 0)),
-		pause: 20 * pdH, bpause: 8 * pdH, elapsed: 51 * pdH, remaining: 0, pct: 51.0 / 48 * 100, breached: true}
+	want := pdWant{policy: "Product Discussion P3 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
+		pause: 20 * pdH, bpause: 8 * pdH, elapsed: 63 * pdH, remaining: 0, pct: 63.0 / 60 * 100, breached: true}
 	e.register()
 	e.onlyRow().check(t, "backfilled", want)
 	for i := 0; i < 2; i++ {
@@ -664,7 +683,7 @@ func TestProductDiscussionSLAIntegration_BackfilledResolvedIssueGetsAClock(t *te
 	e.store(pdBoardEv("RESOLVED", pdAt(6, 12, 0)))
 	e.exec(`UPDATE github_issue_link SET board_status = 'RESOLVED' WHERE work_item_id = $1::uuid`, pdSLAWorkItemID)
 	e.register()
-	e.onlyRow().check(t, "met", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: pdAt(6, 10, 0), end: pdTP(pdAt(6, 12, 0)),
+	e.onlyRow().check(t, "met", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: pdAt(6, 10, 0), end: pdTP(pdAt(6, 12, 0)),
 		elapsed: 2 * pdH, remaining: 22 * pdH, pct: 100.0 / 12})
 }
 
@@ -702,7 +721,7 @@ func TestProductDiscussionSLAIntegration_ConcurrentOperationsAreSerialised(t *te
 		pdBoardEv("IN_PROGRESS", pdIST(6, 17, 0)), pdBoardEv("WAITING_ON_CS", pdIST(6, 19, 0)),
 		pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(9, 11, 0)), pdBoardEv("RESOLVED", pdIST(9, 22, 0)),
 	}
-	want := pdWant{policy: "Product Discussion P2", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
+	want := pdWant{policy: "Product Discussion P2 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
 		pause: 64 * pdH, bpause: 4 * pdH, elapsed: 14 * pdH, remaining: 10 * pdH, pct: 14.0 / 24 * 100}
 	for round := 0; round < 5; round++ {
 		e.seed(pdP("P2"), created)
@@ -762,7 +781,7 @@ func TestProductDiscussionSLAIntegration_BackfilledClosedIssueWithoutCloseEvent(
 	e.exec(`UPDATE github_issue_link SET board_status = 'IN_PROGRESS', github_state = 'CLOSED', github_closed_on = $2 WHERE work_item_id = $1::uuid`, pdSLAWorkItemID, pdAt(6, 16, 0))
 	e.now = pdAt(20, 0, 0)
 	e.register()
-	want := pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 16, 0)), elapsed: 6 * pdH, remaining: 18 * pdH, pct: 25}
+	want := pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 16, 0)), elapsed: 6 * pdH, remaining: 18 * pdH, pct: 25}
 	e.onlyRow().check(t, "closed backfill", want)
 	if err := e.svc.RecalculateWorkItemClocks(e.ctx, pdSLAWorkItemID); err != nil {
 		t.Fatal(err)
@@ -779,13 +798,13 @@ func TestProductDiscussionSLAIntegration_TerminalLinkWithEmptyTimeline(t *testin
 	e.exec(`UPDATE github_issue_link SET board_status = 'RESOLVED', github_updated_on = $2 WHERE work_item_id = $1::uuid`, pdSLAWorkItemID, pdAt(6, 13, 0))
 	e.now = pdAt(20, 0, 0)
 	e.register()
-	e.onlyRow().check(t, "terminal link", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 13, 0)),
+	e.onlyRow().check(t, "terminal link", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 13, 0)),
 		elapsed: 3 * pdH, remaining: 21 * pdH, pct: 12.5})
 	// Without any usable instant it ends at creation.
 	e.seed(pdP("P1"), created)
 	e.exec(`UPDATE github_issue_link SET board_status = 'RESOLVED' WHERE work_item_id = $1::uuid`, pdSLAWorkItemID)
 	e.register()
-	e.onlyRow().check(t, "no instant", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(created), remaining: 24 * pdH})
+	e.onlyRow().check(t, "no instant", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(created), remaining: 24 * pdH})
 }
 
 // TestProductDiscussionSLAIntegration_LinkWaitingOnCSButTimelineEndsInProgress: PAUSED
@@ -798,7 +817,7 @@ func TestProductDiscussionSLAIntegration_LinkWaitingOnCSButTimelineEndsInProgres
 	e.exec(`UPDATE github_issue_link SET board_status = 'WAITING_ON_CS' WHERE work_item_id = $1::uuid`, pdSLAWorkItemID)
 	e.now = pdAt(6, 20, 0)
 	e.register()
-	e.onlyRow().check(t, "paused from the last event", pdWant{policy: "Product Discussion P1", stage: "PAUSED", start: created, paused: pdTP(pdAt(6, 11, 0)),
+	e.onlyRow().check(t, "paused from the last event", pdWant{policy: "Product Discussion P1 Resolution", stage: "PAUSED", start: created, paused: pdTP(pdAt(6, 11, 0)),
 		elapsed: 1 * pdH, remaining: 23 * pdH, pct: 100.0 / 24})
 }
 
@@ -814,7 +833,7 @@ func TestProductDiscussionSLAIntegration_StaleRebuildDoesNotLoseAnInlineEvent(t 
 	e.mustDeliver(pdBoardEv("IN_PROGRESS", pdAt(6, 11, 0)))
 	e.now = pdAt(6, 20, 0)
 
-	pol := e.policyByName("Product Discussion P1")
+	pol := e.policyByName("Product Discussion P1 Resolution")
 	var rowID string
 	var stale repository.ProductDiscussionClockState
 	lock := func(f func(tx repository.ProductDiscussionSLATx) error) {
@@ -837,12 +856,12 @@ func TestProductDiscussionSLAIntegration_StaleRebuildDoesNotLoseAnInlineEvent(t 
 			return err
 		}
 		rowID = row.ID
-		stale = rebuildProductDiscussionClock(pol, f.CreatedOn, e.now, productDiscussionSegments(productDiscussionFactsFrom(f), events))
+		stale = rebuildProductDiscussionClock(pol, f.CreatedOn, e.now, productDiscussionSegments(productDiscussionFactsFrom(f), events, nil))
 		return nil
 	})
 	wocAt := pdAt(6, 14, 0)
 	e.mustDeliver(pdBoardEv("WAITING_ON_CS", wocAt))
-	paused := pdWant{policy: "Product Discussion P1", stage: "PAUSED", start: created, paused: pdTP(wocAt), elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6}
+	paused := pdWant{policy: "Product Discussion P1 Resolution", stage: "PAUSED", start: created, paused: pdTP(wocAt), elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6}
 	e.onlyRow().check(t, "after the event", paused)
 
 	lock(func(tx repository.ProductDiscussionSLATx) error { return tx.RewriteClock(e.ctx, rowID, stale) }) // the stale write lands late
@@ -868,7 +887,7 @@ func TestProductDiscussionSLAIntegration_LatestClockRowPrefersTheOpenRow(t *test
 	e.now = pdAt(7, 12, 0)
 	e.mustDeliver(pdBoardEv("REOPENED", pdAt(7, 10, 0)))
 
-	pol := e.policyByName("Product Discussion P1")
+	pol := e.policyByName("Product Discussion P1 Resolution")
 	if err := e.svc.pd.WithProductDiscussionLock(e.ctx, pdSLAWorkItemID, func(_ context.Context, tx repository.ProductDiscussionSLATx) error {
 		row, ok, err := tx.LatestClockRow(e.ctx, pol.ID)
 		if err != nil || !ok || row.Stage != "IN_PROGRESS" {
@@ -884,9 +903,9 @@ func TestProductDiscussionSLAIntegration_LatestClockRowPrefersTheOpenRow(t *test
 	for _, r := range e.rows() {
 		switch r.stage {
 		case "ACHIEVED":
-			r.check(t, "old row untouched", pdWant{policy: "Product Discussion P1", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 12, 0)), elapsed: 2 * pdH, remaining: 22 * pdH, pct: 100.0 / 12})
+			r.check(t, "old row untouched", pdWant{policy: "Product Discussion P1 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 12, 0)), elapsed: 2 * pdH, remaining: 22 * pdH, pct: 100.0 / 12})
 		default:
-			r.check(t, "open row", pdWant{policy: "Product Discussion P1", stage: "IN_PROGRESS", start: created, pause: 22 * pdH, bpause: 22 * pdH, elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
+			r.check(t, "open row", pdWant{policy: "Product Discussion P1 Resolution", stage: "IN_PROGRESS", start: created, pause: 22 * pdH, bpause: 22 * pdH, elapsed: 4 * pdH, remaining: 20 * pdH, pct: 100.0 / 6})
 		}
 	}
 }

@@ -101,13 +101,21 @@ type pieClock struct {
 	Pause         float64
 }
 
+// clocks lists the RESOLUTION clocks of the issue (the clocks these tests were written for
+// under migration 0307); allClocks adds the RESPONSE clocks of migration 0312.
 func (e *pieEnv) clocks(wi string) []pieClock {
+	return e.queryClocks(wi, `AND sp.target = 'RESOLUTION'`)
+}
+
+func (e *pieEnv) allClocks(wi string) []pieClock { return e.queryClocks(wi, ``) }
+
+func (e *pieEnv) queryClocks(wi, filter string) []pieClock {
 	e.t.Helper()
 	rs, err := e.pool.Query(e.ctx, `
 		SELECT sp.name, s.stage::TEXT, s.start_on, s.paused_on, s.end_on, COALESCE(s.is_active, FALSE),
 		       COALESCE(EXTRACT(EPOCH FROM s.pause_duration), 0)::float8
 		  FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
-		 WHERE s.work_item_id = $1::uuid ORDER BY s.created_on, s.id`, wi)
+		 WHERE s.work_item_id = $1::uuid `+filter+` ORDER BY s.created_on, s.id`, wi)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -168,7 +176,7 @@ var pieP3 = []string{"Origin/CS", "Priority/Medium"}
 func TestProductDiscussionEffectsIntegration_WebhookLifecycle(t *testing.T) {
 	e := pieSeed(t)
 	svc := e.frontWith(e.sla, e.rule)
-	if c := e.last(e.wi1); c.Policy != "Product Discussion P3" || c.Stage != "IN_PROGRESS" || !c.Start.Equal(pieCreated) {
+	if c := e.last(e.wi1); c.Policy != "Product Discussion P3 Resolution" || c.Stage != "IN_PROGRESS" || !c.Start.Equal(pieCreated) {
 		t.Fatalf("seed clock = %+v", c)
 	}
 
@@ -277,10 +285,10 @@ func TestProductDiscussionEffectsIntegration_PriorityChange(t *testing.T) {
 	if len(cs) != 2 {
 		t.Fatalf("clocks = %+v", cs)
 	}
-	if cs[0].Policy != "Product Discussion P3" || cs[0].Stage != "CANCELLED" || !pieTimeIs(cs[0].End, pieAtMin(15)) {
+	if cs[0].Policy != "Product Discussion P3 Resolution" || cs[0].Stage != "CANCELLED" || !pieTimeIs(cs[0].End, pieAtMin(15)) {
 		t.Errorf("old clock = %+v", cs[0])
 	}
-	if cs[1].Policy != "Product Discussion P1" || cs[1].Stage != "IN_PROGRESS" || !cs[1].Start.Equal(pieCreated) || !cs[1].Active {
+	if cs[1].Policy != "Product Discussion P1 Resolution" || cs[1].Stage != "IN_PROGRESS" || !cs[1].Start.Equal(pieCreated) || !cs[1].Active {
 		t.Errorf("new clock = %+v", cs[1])
 	}
 	// An older delivery is stale and changes nothing.
@@ -470,8 +478,8 @@ func TestProductDiscussionEffectsIntegration_Backfill(t *testing.T) {
 	if sdip() != 1 {
 		t.Error("the open backfilled issue should put s_dip on its case")
 	}
-	// A second run registers nothing new.
-	if _, err := svc.Backfill(e.ctx, req); err != nil || slaRows() != 2 {
+	// A second run registers nothing new (two clocks per issue: 4 rows for the two issues).
+	if _, err := svc.Backfill(e.ctx, req); err != nil || slaRows() != 4 {
 		t.Errorf("second run: rows=%d err=%v", slaRows(), err)
 	}
 	_ = strings.ToLower
@@ -604,7 +612,7 @@ func TestProductDiscussionEffectsIntegration_ReconcileCancelsTheOldPriorityClock
 	sla, rule, _ := pieNewEffects(t, e.pool)
 	a := e.seedClocked(sla, "P2")
 	pe := &pieEnv{pwhEnv: e.pwhEnv}
-	if c := pe.clocks(a); len(c) != 1 || c[0].Policy != "Product Discussion P2" {
+	if c := pe.clocks(a); len(c) != 1 || c[0].Policy != "Product Discussion P2 Resolution" {
 		t.Fatalf("seed clocks = %+v", c)
 	}
 	svc := WithWorkItemSLA(e.service(e.reconcileItemOf("Priority/Critical(P1)")), sla, rule)
@@ -618,7 +626,7 @@ func TestProductDiscussionEffectsIntegration_ReconcileCancelsTheOldPriorityClock
 			open++
 		}
 	}
-	if len(cs) != 2 || cs[0].Policy != "Product Discussion P2" || cs[0].Stage != "CANCELLED" || cs[1].Policy != "Product Discussion P1" || !cs[1].Active || open != 1 {
+	if len(cs) != 2 || cs[0].Policy != "Product Discussion P2 Resolution" || cs[0].Stage != "CANCELLED" || cs[1].Policy != "Product Discussion P1 Resolution" || !cs[1].Active || open != 1 {
 		t.Errorf("clocks after the priority change = %+v", cs)
 	}
 }
@@ -649,7 +657,7 @@ func TestProductDiscussionEffectsIntegration_ReconcileRepairsUnchangedIssues(t *
 	// The clock row is gone.
 	e.exec(`DELETE FROM sla WHERE work_item_id = $1::uuid`, a)
 	run("repairing a missing clock", false)
-	if cs := pe.clocks(a); len(cs) != 1 || cs[0].Policy != "Product Discussion P3" || cs[0].Stage != "IN_PROGRESS" || !cs[0].Start.Equal(pieCreated) {
+	if cs := pe.clocks(a); len(cs) != 1 || cs[0].Policy != "Product Discussion P3 Resolution" || cs[0].Stage != "IN_PROGRESS" || !cs[0].Start.Equal(pieCreated) {
 		t.Errorf("missing clock not restored: %+v", cs)
 	}
 	// A stale PAUSED clock on an issue that is in progress.

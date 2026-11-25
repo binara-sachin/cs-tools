@@ -36,7 +36,7 @@ type searchStubSvc struct {
 
 func (s *searchStubSvc) Search(_ context.Context, req domain.SearchProductDiscussionsRequest) (domain.SearchProductDiscussionsResponse, error) {
 	s.got = req
-	return domain.SearchProductDiscussionsResponse{Items: []domain.ProductDiscussionSummary{{ID: "x", SLA: domain.ProductDiscussionSLA{State: "NONE"}}}}, s.err
+	return domain.SearchProductDiscussionsResponse{Items: []domain.ProductDiscussionSummary{{ID: "x", SLA: domain.ProductDiscussionSLA{State: "NONE"}, ResponseSLA: domain.ProductDiscussionSLA{State: "NONE"}}}}, s.err
 }
 
 func TestProductDiscussionSearchHandler_NewFields(t *testing.T) {
@@ -50,7 +50,7 @@ func TestProductDiscussionSearchHandler_NewFields(t *testing.T) {
 	if w.Code != http.StatusOK || !svc.got.Filters.Mine || svc.got.Filters.Sort != "pausedSince" || len(svc.got.Filters.BoardStatuses) != 1 {
 		t.Fatalf("decode: %d %+v", w.Code, svc.got)
 	}
-	if !strings.Contains(w.Body.String(), `"sla":{"state":"NONE"`) || !strings.Contains(w.Body.String(), `"nonStandardColumn":false`) {
+	if !strings.Contains(w.Body.String(), `"sla":{"state":"NONE"`) || !strings.Contains(w.Body.String(), `"responseSla":{"state":"NONE"`) || !strings.Contains(w.Body.String(), `"nonStandardColumn":false`) {
 		t.Errorf("body = %s", w.Body.String())
 	}
 	// The resolved caller is not a body field.

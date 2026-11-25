@@ -154,6 +154,7 @@ type Condition []AndGroup
 // has no idea which entity a given Condition came from.
 var knownFields = []string{
 	"account",
+	"acknowledged",
 	"business_service",
 	"case_type",
 	"category",

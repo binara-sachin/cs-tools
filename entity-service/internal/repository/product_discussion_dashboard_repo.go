@@ -134,7 +134,7 @@ func (r *productDiscussionDashboardRepo) ListRows(ctx context.Context) ([]domain
 			out[i].Cases = []domain.ProductDiscussionDashboardCase{}
 		}
 	}
-	clocks, err := loadProductDiscussionClocks(ctx, r.db, ids)
+	clocks, err := loadProductDiscussionClocks(ctx, r.db, ids, productDiscussionTargetResolution)
 	if err != nil {
 		return nil, err
 	}

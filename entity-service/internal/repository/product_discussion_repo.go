@@ -414,12 +414,12 @@ func (r *productDiscussionRepo) Search(ctx context.Context, f domain.SearchProdu
 	from, order := ProductDiscussionSelectSQL, "wi.created_on DESC, wi.id DESC"
 	if f.Sort == domain.ProductDiscussionSortPausedSince || f.Sort == domain.ProductDiscussionSortSLAPercentage {
 		// The newest resolution clock row decides the order: the same row the clock read
-		// attaches (productDiscussionClockWhere, productDiscussionClockRank). The percentage is the
+		// attaches (productDiscussionClockWhereFor,  productDiscussionClockRank). The percentage is the
 		// stored column, which is as of the last engine write.
 		from += ` LEFT JOIN LATERAL (
 		    SELECT s.paused_on, s.business_elapsed_percentage AS pct
 		      FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
-		     WHERE s.work_item_id = wi.id AND ` + productDiscussionClockWhere + `
+		     WHERE s.work_item_id = wi.id AND ` + productDiscussionClockWhereFor(productDiscussionTargetResolution) + `
 		     ORDER BY ` + productDiscussionClockRank + ` LIMIT 1) ck ON TRUE`
 		if f.Sort == domain.ProductDiscussionSortPausedSince {
 			order = "ck.paused_on ASC NULLS LAST, " + order

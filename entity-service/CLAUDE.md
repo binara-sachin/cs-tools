@@ -13462,6 +13462,19 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   policy's duration) and `nonStandardColumn`; search takes `mine`, `boardStatuses` and `sort` (`created`, `pausedSince`,
   `slaPercentage`; the percentage sorts on the stored column, as of the last engine write). `POST /slas/search` and
   `GET /slas/{id}` never return a clock of an internal-only work item (a product discussion).
+- **Product discussion SLA, two clocks (migration 0312, `docs/sla.md`).** Per priority an Acknowledgement/Response clock and a
+  Resolution clock (P0: Response only; no priority: none); the 0307 policies are retired, not deleted. `acknowledged` is a
+  `slacondition` field (known to the grammar, never matches case or incident facts): "TRUE" once the first comment with
+  `comment_github_ref.origin = 'GITHUB'` by a login outside `GIT_INTERNALS_BOT_LOGINS` exists (deleted comments still count;
+  the list reaches the facts query through `repository.WithProductDiscussionBotLogins`). The replay inserts it as a
+  pseudo-event, so the RESPONSE clock completes at the comment's time; `identityFacts` clears it so an acknowledged issue's
+  RESPONSE policy stays relevant. The RESPONSE start condition ends in `acknowledgedISEMPTY` (registration is blocked only by
+  an OPEN clock of the policy). A webhook comment `created` (inserted, not an adopted echo) runs a recalculate follow-up.
+  **Closed discussions keep their old results:** `rebuildRelevantClocks` does not create missing clocks for a RESOLVED/CLOSED
+  issue that already has any clock of a `PRODUCT_DISCUSSION` policy (`HasAnyProductDiscussionClock`). **`ReviseWorkItemClocks`
+  keeps** applicable policies' clocks plus those relevant by identity, so a just-acknowledged RESPONSE clock is completed, not
+  cancelled; a clock of another priority or of a retired policy is still cancelled (this is how open discussions move to the
+  new policies on the next converge).
 - **A new product discussion's SLA clock is registered at creation** (`WithProductWorkItemSLA`, after the request is
   COMPLETED and before the s_dip rule; best effort, logged), back-dated to the issue's GitHub creation, so a board
   that does not auto-add new issues still has a clock before the first status event or reconciliation.

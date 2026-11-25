@@ -40,6 +40,9 @@ const (
 	pdFieldWaitsOn     = "waits_on"
 	pdFieldGitHubState = "github_state"
 	pdFieldCategory    = "category"
+	// pdFieldAcknowledged is "TRUE" once the issue has a GitHub comment by someone other
+	// than the portal's own accounts (migration 0312), absent before.
+	pdFieldAcknowledged = "acknowledged"
 )
 
 // Product discussion statuses and waits_on values used when facts are derived (the
@@ -95,6 +98,9 @@ type productDiscussionFacts struct {
 	state       string // effective normalised status, see productDiscussionState
 	waitsOn     string
 	githubState string
+	// acknowledged is "TRUE" when the issue has been acknowledged at the evaluated time
+	// (a first GitHub comment by a non-bot login exists by then), "" otherwise.
+	acknowledged string
 }
 
 func (f productDiscussionFacts) Field(name string) (string, bool) {
@@ -110,6 +116,8 @@ func (f productDiscussionFacts) Field(name string) (string, bool) {
 		v = f.githubState
 	case pdFieldCategory:
 		v = f.category
+	case pdFieldAcknowledged:
+		v = f.acknowledged
 	default:
 		return "", false
 	}
@@ -173,11 +181,19 @@ func productDiscussionFactsFrom(f repository.ProductDiscussionSLAFacts) productD
 	if state == board {
 		waits = f.BoardWaitsOn
 	}
+	ack := ""
+	if f.AcknowledgedOn != nil {
+		ack = pdAcknowledged
+	}
 	return productDiscussionFacts{
 		priority: nonNilString(f.Priority), category: nonNilString(f.Category),
 		state: state, waitsOn: productDiscussionWaitsOn(state, waits), githubState: githubStateOrOpen(f.GitHubState),
+		acknowledged: ack,
 	}
 }
+
+// pdAcknowledged is the value of the acknowledged fact once it holds.
+const pdAcknowledged = "TRUE"
 
 func githubStateOrOpen(s string) string {
 	if s == "" {
@@ -187,9 +203,11 @@ func githubStateOrOpen(s string) string {
 }
 
 // identityFacts is the same issue with its status neutralised: it answers "does
-// this policy belong to this issue at all", whatever state the issue is in.
+// this policy belong to this issue at all", whatever state the issue is in and
+// whether it has been acknowledged (an acknowledged issue's RESPONSE policy stays
+// relevant, so its clock is rebuilt and reads ACHIEVED at the comment's time).
 func (f productDiscussionFacts) identityFacts() productDiscussionFacts {
-	f.state, f.waitsOn, f.githubState = pdStateOpen, pdWaitsProduct, pdStateOpen
+	f.state, f.waitsOn, f.githubState, f.acknowledged = pdStateOpen, pdWaitsProduct, pdStateOpen, ""
 	return f
 }
 
@@ -215,10 +233,12 @@ type productDiscussionSLASubject struct {
 	// closedOn/updatedOn are the link's github_closed_on/github_updated_on: the
 	// best known instants for a state the status timeline does not record.
 	closedOn, updatedOn *time.Time
+	// acknowledgedOn is when the issue was first acknowledged (nil: not yet).
+	acknowledgedOn *time.Time
 }
 
 func productDiscussionSubjectFrom(id string, f repository.ProductDiscussionSLAFacts) productDiscussionSLASubject {
-	return productDiscussionSLASubject{id: id, facts: productDiscussionFactsFrom(f), createdOn: f.CreatedOn, closedOn: f.GitHubClosedOn, updatedOn: f.GitHubUpdatedOn}
+	return productDiscussionSLASubject{id: id, facts: productDiscussionFactsFrom(f), createdOn: f.CreatedOn, closedOn: f.GitHubClosedOn, updatedOn: f.GitHubUpdatedOn, acknowledgedOn: f.AcknowledgedOn}
 }
 
 func (p productDiscussionSLASubject) Kind() string              { return "product_discussion" }
@@ -381,6 +401,19 @@ func (s *slaEngineService) relevantPolicies(ctx context.Context, subj productDis
 // given relevant policy from the full timeline (tx only, no pool reads).
 func (s *slaEngineService) rebuildRelevantClocks(ctx context.Context, tx repository.ProductDiscussionSLATx, subj productDiscussionSLASubject, policies []repository.SLAPolicyRef, createMissing bool) []error {
 	var errs []error
+	// A resolved or closed discussion that already has a clock of any product-discussion
+	// policy (retired ones included) keeps its results: creating the missing clocks of
+	// the current policies would add rows the read side shows in place of the old
+	// result. An imported resolved issue with no clock at all still gets them.
+	if createMissing && (subj.facts.state == pdStateResolved || subj.facts.state == pdStateClosed) {
+		has, err := tx.HasAnyProductDiscussionClock(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			createMissing = false
+		} else if has {
+			createMissing = false
+		}
+	}
 	for _, p := range policies {
 		if createMissing {
 			if _, ok, err := tx.LatestClockRow(ctx, p.ID); err != nil {
@@ -417,7 +450,7 @@ func (s *slaEngineService) rebuildLatestClock(ctx context.Context, tx repository
 		return err
 	}
 	now := s.clock()
-	segs := pdWithCurrentState(productDiscussionSegments(subj.facts, events), subj.facts, events, subj.createdOn, now, subj.closedOn, subj.updatedOn)
+	segs := pdWithCurrentState(productDiscussionSegments(subj.facts, events, subj.acknowledgedOn), subj.facts, events, subj.createdOn, now, subj.closedOn, subj.updatedOn, subj.acknowledgedOn)
 	st := rebuildProductDiscussionClock(p, subj.createdOn, now, segs)
 	if err := tx.RewriteClock(ctx, row.ID, st); err != nil {
 		slog.ErrorContext(ctx, "sla engine: rebuild product discussion clock: write failed", "workItemId", subj.id, "policy", p.Name, "err", err)
@@ -479,8 +512,22 @@ func (s *slaEngineService) ReviseWorkItemClocks(ctx context.Context, workItemID 
 		slog.ErrorContext(ctx, lg.reviseSkipped, lg.idKey, workItemID)
 		return errors.New("sla engine: product discussion policy lookup failed")
 	}
-	keep := make(map[string]bool, len(applicable))
+	relevant, err := s.relevantPolicies(ctx, subj)
+	if err != nil {
+		return err
+	}
+	// keep = applicable (start condition on the current facts) plus relevant by identity
+	// (start condition with state and acknowledged neutralised). An open RESPONSE clock
+	// whose acknowledgement was just stored no longer satisfies its start condition
+	// (acknowledgedISEMPTY), so "applicable" alone would cancel it and lose a met
+	// acknowledgement; the rebuild below completes it instead. A clock of another
+	// priority (identity no longer matches) and of a retired policy (not a candidate
+	// at all) are still cancelled.
+	keep := make(map[string]bool, len(applicable)+len(relevant))
 	for _, p := range applicable {
+		keep[p.ID] = true
+	}
+	for _, p := range relevant {
 		keep[p.ID] = true
 	}
 	var errs []error
@@ -511,11 +558,12 @@ func (s *slaEngineService) ReviseWorkItemClocks(ctx context.Context, workItemID 
 	if cancelled > 0 {
 		slog.InfoContext(ctx, lg.reviseCancelled, lg.idKey, workItemID, "count", cancelled)
 	}
-	relevant, err := s.relevantPolicies(ctx, subj)
-	if err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	errs = append(errs, s.runLocked(ctx, workItemID, applicable, relevant, true, false))
+	// createMissing: a priority change on an already acknowledged discussion registers no
+	// RESPONSE clock through "applicable" (acknowledgedISEMPTY is false), so the new
+	// priority's clock is created through the relevant-by-identity path and rebuilt to
+	// ACHIEVED at the acknowledgement. The closed-discussion guard still protects
+	// resolved/closed issues.
+	errs = append(errs, s.runLocked(ctx, workItemID, applicable, relevant, true, true))
 	return errors.Join(errs...)
 }
 
@@ -530,9 +578,16 @@ type pdSegment struct {
 // with a raw status) and open/closed (GitHub close and reopen events, which
 // have none) are tracked separately; the effective state is productDiscussionState
 // of the two. Priority and category are the issue's current ones throughout.
-func productDiscussionSegments(current productDiscussionFacts, events []repository.ProductDiscussionStatusEvent) []pdSegment {
+//
+// acknowledgedOn (nil: not acknowledged) is replayed as a pseudo-event in timeline
+// order: segments before it have acknowledged "" and every segment from it on has
+// "TRUE". An event at the very instant of the acknowledgement is applied first (the
+// acknowledgement goes after events of the same instant); one occurring later comes
+// after it.
+func productDiscussionSegments(current productDiscussionFacts, events []repository.ProductDiscussionStatusEvent, acknowledgedOn *time.Time) []pdSegment {
 	closed := false
 	board, boardWaits := "", ""
+	acked := false
 	var boardAt, reopenAt *time.Time
 	mk := func() productDiscussionFacts {
 		gh := pdStateOpen
@@ -544,13 +599,25 @@ func productDiscussionSegments(current productDiscussionFacts, events []reposito
 		if state == board {
 			waits = boardWaits
 		}
+		ack := ""
+		if acked {
+			ack = pdAcknowledged
+		}
 		return productDiscussionFacts{
 			priority: current.priority, category: current.category,
 			state: state, waitsOn: productDiscussionWaitsOn(state, waits), githubState: gh,
+			acknowledged: ack,
 		}
 	}
 	segs := []pdSegment{{facts: mk()}}
+	acknowledge := func() {
+		acked = true
+		segs = append(segs, pdSegment{from: acknowledgedOn.UTC(), facts: mk()})
+	}
 	for _, ev := range events {
+		if acknowledgedOn != nil && !acked && ev.OccurredAt.After(*acknowledgedOn) {
+			acknowledge()
+		}
 		switch {
 		case ev.IsBoardMove:
 			at := ev.OccurredAt.UTC()
@@ -565,6 +632,9 @@ func productDiscussionSegments(current productDiscussionFacts, events []reposito
 		}
 		segs = append(segs, pdSegment{from: ev.OccurredAt.UTC(), facts: mk()})
 	}
+	if acknowledgedOn != nil && !acked {
+		acknowledge()
+	}
 	return segs
 }
 
@@ -573,11 +643,13 @@ func productDiscussionSegments(current productDiscussionFacts, events []reposito
 // and reconcile write board history but no CLOSED/REOPENED events, so a closed
 // issue whose last board event is In Progress would otherwise run forever. The
 // segment starts at the best known instant: github_closed_on for CLOSED, else the
-// later of the last event and creation, or github_updated_on when later than that
-// and not in the future. It is never earlier than the last event or creation.
-func pdWithCurrentState(segs []pdSegment, cur productDiscussionFacts, events []repository.ProductDiscussionStatusEvent, createdOn, now time.Time, closedOn, updatedOn *time.Time) []pdSegment {
+// later of the last event (the acknowledgement counts as an event) and creation, or
+// github_updated_on when later than that and not in the future. It is never earlier
+// than the last event, the acknowledgement or creation. The acknowledged fact takes
+// part in the "differs" check like the state does.
+func pdWithCurrentState(segs []pdSegment, cur productDiscussionFacts, events []repository.ProductDiscussionStatusEvent, createdOn, now time.Time, closedOn, updatedOn, acknowledgedOn *time.Time) []pdSegment {
 	last := segs[len(segs)-1].facts
-	if last.state == cur.state && last.githubState == cur.githubState {
+	if last.state == cur.state && last.githubState == cur.githubState && last.acknowledged == cur.acknowledged {
 		return segs
 	}
 	from := createdOn.UTC()
@@ -590,6 +662,18 @@ func pdWithCurrentState(segs []pdSegment, cur productDiscussionFacts, events []r
 		}
 	} else if updatedOn != nil && updatedOn.UTC().After(from) && !updatedOn.UTC().After(now) {
 		from = updatedOn.UTC()
+	}
+	// The start above ignores the acknowledgement: it is the best known instant of the
+	// state change. When the acknowledgement came later, the synthetic segment goes before
+	// the acknowledgement segment (which is then the last one, since every event is at or
+	// before `from`), still unacknowledged, and the acknowledgement segment carries the
+	// current state. Otherwise the synthetic segment is acknowledged already.
+	if acknowledgedOn != nil && cur.acknowledged != "" && acknowledgedOn.UTC().After(from) && len(segs) > 1 &&
+		segs[len(segs)-1].facts.acknowledged != "" && segs[len(segs)-1].from.Equal(acknowledgedOn.UTC()) {
+		pre := cur
+		pre.acknowledged = ""
+		out := append([]pdSegment{}, segs[:len(segs)-1]...)
+		return append(out, pdSegment{from: from, facts: pre}, pdSegment{from: acknowledgedOn.UTC(), facts: cur})
 	}
 	return append(segs, pdSegment{from: from, facts: cur})
 }

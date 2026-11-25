@@ -196,3 +196,42 @@ func TestProductDiscussionStanding_StartAndEnd(t *testing.T) {
 		t.Errorf("NONE JSON = %s", b)
 	}
 }
+
+func TestApplyStandingResponseSLA(t *testing.T) {
+	now := tm("2026-11-16T00:30:00Z")
+	resolution := &domain.ProductDiscussionClock{PolicyName: "Res", Schedule: "CS 24x7", Stage: "IN_PROGRESS", StartOn: tm("2026-11-16T00:00:00Z"), BudgetSeconds: 3600}
+	mk := func(stage string) *domain.ProductDiscussionClock {
+		c := &domain.ProductDiscussionClock{PolicyName: "Resp", Schedule: "CS 24x7", Stage: stage, StartOn: tm("2026-11-16T00:00:00Z"), BudgetSeconds: 7200}
+		switch stage {
+		case "ACHIEVED":
+			c.EndOn = tmp("2026-11-16T00:10:00Z")
+		case "PAUSED":
+			c.PausedOn = tmp("2026-11-16T00:20:00Z")
+		}
+		return c
+	}
+	items := []domain.ProductDiscussionSummary{
+		{ID: "none", Clock: resolution},
+		{ID: "met", Clock: resolution, ResponseClock: mk("ACHIEVED")},
+		{ID: "ok", ResponseClock: mk("IN_PROGRESS")},
+		{ID: "paused", ResponseClock: mk("PAUSED")},
+	}
+	applyStanding(items, now)
+	for _, it := range items {
+		if it.ResponseClock != nil || it.Clock != nil {
+			t.Errorf("%s: clocks not cleared", it.ID)
+		}
+	}
+	if items[0].ResponseSLA.State != "NONE" || items[0].SLA.State != "OK" || items[0].SLA.Percentage != 50 {
+		t.Errorf("none: %+v / %+v", items[0].ResponseSLA, items[0].SLA)
+	}
+	if g := items[1].ResponseSLA; g.State != "MET" || g.ConsumedSeconds != 600 || g.PolicyName == nil || *g.PolicyName != "Resp" || items[1].SLA.State != "OK" {
+		t.Errorf("met: %+v / %+v", g, items[1].SLA)
+	}
+	if g := items[2].ResponseSLA; g.State != "OK" || !g.Running || g.ConsumedSeconds != 1800 || items[2].SLA.State != "NONE" {
+		t.Errorf("ok: %+v / %+v", g, items[2].SLA)
+	}
+	if g := items[3].ResponseSLA; g.State != "PAUSED" || g.PausedSince == nil || g.Running {
+		t.Errorf("paused: %+v", g)
+	}
+}

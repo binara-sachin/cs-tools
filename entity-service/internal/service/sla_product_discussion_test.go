@@ -252,7 +252,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 		st := rebuildProductDiscussionClock(p1, created, pdAt(20, 0, 0), productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("IN_PROGRESS", pdAt(6, 12, 0)), pdBoard("WAITING_ON_CS", pdAt(6, 14, 0)),
 			pdBoard("WAITING_ON_PRODUCT_TEAM", pdAt(7, 2, 0)), pdBoard("RESOLVED", pdAt(7, 8, 0)),
-		}))
+		}, nil))
 		if st.Stage != "ACHIEVED" || st.EndOn == nil || !st.EndOn.Equal(pdAt(7, 8, 0)) || st.PausedOn != nil {
 			t.Fatalf("stage/end/paused = %s %v %v", st.Stage, st.EndOn, st.PausedOn)
 		}
@@ -263,7 +263,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 	t.Run("resolved then closed: the clock ends at the first terminal segment", func(t *testing.T) {
 		st := rebuildProductDiscussionClock(p1, created, pdAt(20, 0, 0), productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("RESOLVED", pdAt(6, 14, 0)), pdGH("CLOSED", pdAt(7, 9, 0)),
-		}))
+		}, nil))
 		if st.Stage != "ACHIEVED" || !st.EndOn.Equal(pdAt(6, 14, 0)) || st.PauseDuration != 0 || st.BusinessDuration != 4*hr {
 			t.Errorf("got %+v end=%v", st, st.EndOn)
 		}
@@ -271,7 +271,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 	t.Run("currently paused", func(t *testing.T) {
 		st := rebuildProductDiscussionClock(p1, created, pdAt(20, 0, 0), productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("WAITING_ON_CS", pdAt(6, 14, 0)),
-		}))
+		}, nil))
 		if st.Stage != "PAUSED" || st.PausedOn == nil || !st.PausedOn.Equal(pdAt(6, 14, 0)) || st.EndOn != nil {
 			t.Fatalf("stage/paused/end = %s %v %v", st.Stage, st.PausedOn, st.EndOn)
 		}
@@ -282,7 +282,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 	t.Run("running, reopened after a resolve: the resolved interval does not accrue", func(t *testing.T) {
 		st := rebuildProductDiscussionClock(p1, created, pdAt(7, 12, 0), productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("RESOLVED", pdAt(6, 14, 0)), pdBoard("REOPENED", pdAt(7, 10, 0)),
-		}))
+		}, nil))
 		if st.Stage != "IN_PROGRESS" || st.PauseDuration != 20*hr || st.BusinessDuration != 6*hr || st.ElapsedPercentage != 25 {
 			t.Errorf("got %+v", st)
 		}
@@ -290,7 +290,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 	t.Run("a close and reopen leave the board status as it was", func(t *testing.T) {
 		segs := productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("IN_PROGRESS", pdAt(6, 11, 0)), pdGH("CLOSED", pdAt(6, 14, 0)), pdGH("REOPENED", pdAt(7, 10, 0)),
-		})
+		}, nil)
 		last := segs[len(segs)-1].facts
 		if last.state != "IN_PROGRESS" || last.githubState != "OPEN" {
 			t.Errorf("last facts = %v", last)
@@ -302,7 +302,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 	t.Run("created already terminal: ended at start, nothing consumed", func(t *testing.T) {
 		st := rebuildProductDiscussionClock(p1, created, pdAt(20, 0, 0), productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("RESOLVED", pdAt(6, 9, 0)),
-		}))
+		}, nil))
 		if st.Stage != "ACHIEVED" || !st.EndOn.Equal(created) || st.BusinessDuration != 0 {
 			t.Errorf("got %+v", st)
 		}
@@ -310,7 +310,7 @@ func TestRebuildProductDiscussionClock(t *testing.T) {
 	t.Run("an unknown board status accrues", func(t *testing.T) {
 		st := rebuildProductDiscussionClock(p1, created, pdAt(6, 20, 0), productDiscussionSegments(cur, []repository.ProductDiscussionStatusEvent{
 			pdBoard("OTHER", pdAt(6, 12, 0)),
-		}))
+		}, nil))
 		if st.Stage != "IN_PROGRESS" || st.PauseDuration != 0 || st.BusinessDuration != 10*hr {
 			t.Errorf("got %+v", st)
 		}
@@ -344,7 +344,7 @@ func TestProductDiscussionState_ReopenWithStaleBoardColumn(t *testing.T) {
 	// The replay applies the same rule per segment.
 	segs := productDiscussionSegments(productDiscussionFacts{priority: "P1"}, []repository.ProductDiscussionStatusEvent{
 		pdBoard("RESOLVED", t0), pdGH("CLOSED", t0.Add(30*time.Minute)), pdGH("REOPENED", t1), pdBoard("IN_PROGRESS", t2),
-	})
+	}, nil)
 	var got []string
 	for _, sg := range segs {
 		got = append(got, sg.facts.state+"/"+sg.facts.waitsOn)
@@ -403,6 +403,7 @@ func (t pdFakeTx) LatestClockRow(context.Context, string) (repository.ProductDis
 func (t pdFakeTx) RegisterClock(context.Context, repository.SLAPolicyRef, time.Time) (bool, error) {
 	return false, nil
 }
+func (t pdFakeTx) HasAnyProductDiscussionClock(context.Context) (bool, error) { return false, nil }
 func (t pdFakeTx) RewriteClock(context.Context, string, repository.ProductDiscussionClockState) error {
 	return nil
 }
@@ -439,7 +440,7 @@ func TestPiWithCurrentState(t *testing.T) {
 	closedOn, early, updated, future := pdAt(6, 16, 0), pdAt(6, 9, 0), pdAt(6, 13, 0), pdAt(30, 0, 0)
 	now := pdAt(7, 0, 0)
 	ev := []repository.ProductDiscussionStatusEvent{pdBoard("IN_PROGRESS", last)}
-	base := productDiscussionSegments(productDiscussionFacts{priority: "P1"}, ev)
+	base := productDiscussionSegments(productDiscussionFacts{priority: "P1"}, ev, nil)
 	cur := func(state string) productDiscussionFacts {
 		gh := "OPEN"
 		if state == "CLOSED" {
@@ -462,7 +463,7 @@ func TestPiWithCurrentState(t *testing.T) {
 		{"board differs: updated_on when later", cur("RESOLVED"), nil, &updated, true, updated},
 		{"board differs: updated_on in the future ignored", cur("RESOLVED"), nil, &future, true, last},
 	} {
-		got := pdWithCurrentState(base, tc.cur, ev, created, now, tc.closed, tc.upd)
+		got := pdWithCurrentState(base, tc.cur, ev, created, now, tc.closed, tc.upd, nil)
 		if (len(got) == len(base)+1) != tc.wantExtra {
 			t.Errorf("%s: %d segments", tc.name, len(got))
 			continue
@@ -472,7 +473,7 @@ func TestPiWithCurrentState(t *testing.T) {
 		}
 	}
 	// No events at all: not before creation.
-	empty := pdWithCurrentState(productDiscussionSegments(productDiscussionFacts{}, nil), cur("RESOLVED"), nil, created, now, nil, nil)
+	empty := pdWithCurrentState(productDiscussionSegments(productDiscussionFacts{}, nil, nil), cur("RESOLVED"), nil, created, now, nil, nil, nil)
 	if len(empty) != 2 || !empty[1].from.Equal(created) {
 		t.Errorf("empty timeline: %+v", empty)
 	}
