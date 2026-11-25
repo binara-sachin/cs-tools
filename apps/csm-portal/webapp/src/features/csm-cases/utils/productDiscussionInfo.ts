@@ -35,38 +35,47 @@ export function splitProductLabel(label: string | null | undefined): ProductAndV
   return { product: match[1], version: match[2] };
 }
 
-/** Palette role for a GitHub-board priority such as `P1`; neutral when unknown. */
+/** Palette role for a GitHub-board priority: P0 (the most severe) error, P1 warning,
+ * P2 info, P3 and any unknown or blank value neutral. */
 export function productPriorityRole(
   priority: string | null | undefined,
 ): "error" | "warning" | "info" | "default" {
   switch (priority?.trim().toUpperCase()) {
     case "P0":
-    case "P1":
       return "error";
-    case "P2":
+    case "P1":
       return "warning";
-    case "P3":
+    case "P2":
       return "info";
     default:
       return "default";
   }
 }
 
-/** Display label for a GitHub-board priority: P1 (Critical), P2 (High), P3 (Medium);
- * any other value as given (trimmed); null when blank or absent. */
+/** Display label for a GitHub-board priority: P0 (Immediate), P1 (High), P2 (Medium),
+ * P3 (Low); any other value as given (trimmed); null when blank or absent. */
 export function productPriorityLabel(priority: string | null | undefined): string | null {
   const trimmed = priority?.trim();
   if (!trimmed) return null;
   switch (trimmed.toUpperCase()) {
+    case "P0":
+      return "P0 (Immediate)";
     case "P1":
-      return "P1 (Critical)";
+      return "P1 (High)";
     case "P2":
-      return "P2 (High)";
+      return "P2 (Medium)";
     case "P3":
-      return "P3 (Medium)";
+      return "P3 (Low)";
     default:
       return trimmed;
   }
+}
+
+/** UI name of the first-response clock: "Response" for P0, "Acknowledgement" otherwise. */
+export function productResponseSlaName(
+  priority: string | null | undefined,
+): "Response" | "Acknowledgement" {
+  return priority?.trim().toUpperCase() === "P0" ? "Response" : "Acknowledgement";
 }
 
 /** Who opened the issue: the opener's email when there is one, else the login

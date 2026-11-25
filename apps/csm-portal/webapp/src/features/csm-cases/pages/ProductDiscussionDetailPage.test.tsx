@@ -217,6 +217,7 @@ describe("ProductDiscussionDetailPage", () => {
   it("shows the SLA as the one row of the SLA table, and the status history under the timeline", async () => {
     getMock.mockResolvedValue(
       detail({
+        priority: "P2",
         sla: {
           state: "BREACHED",
           budgetSeconds: 86400,
@@ -242,8 +243,6 @@ describe("ProductDiscussionDetailPage", () => {
     expect(screen.getByText("1 total")).toBeInTheDocument();
     // the search endpoint never holds a product discussion's clock: it is not asked
     expect(postMock).not.toHaveBeenCalled();
-    // no standalone chip line above the table
-    expect(screen.queryByText("25h of 24h")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
     expect(within(screen.getByLabelText("Status timeline")).getByText(/Open → In progress/)).toBeInTheDocument();
   });
@@ -251,6 +250,7 @@ describe("ProductDiscussionDetailPage", () => {
   it("shows a MET clock as a Completed row with its stop time", async () => {
     getMock.mockResolvedValue(
       detail({
+        priority: "P2",
         sla: {
           state: "MET", budgetSeconds: 86400, consumedSeconds: 3600, remainingSeconds: 82800, percentage: 4, running: false,
           startOn: "2026-01-01T00:00:00Z", endOn: "2026-01-03T00:00:00Z",
@@ -269,6 +269,7 @@ describe("ProductDiscussionDetailPage", () => {
   it("shows a PAUSED clock as a Paused row with no stop time", async () => {
     getMock.mockResolvedValue(
       detail({
+        priority: "P2",
         sla: {
           state: "PAUSED", budgetSeconds: 86400, consumedSeconds: 7200, remainingSeconds: 79200, percentage: 8, running: false,
           pausedSince: "2026-01-02T00:00:00Z", startOn: "2026-01-01T00:00:00Z", endOn: null,
@@ -283,15 +284,117 @@ describe("ProductDiscussionDetailPage", () => {
     expect(cells[6]).toHaveTextContent("—");
   });
 
+  describe("SLA standings", () => {
+    const clock = (over: Record<string, unknown> = {}) => ({
+      state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1,
+      running: true, ...over,
+    });
+    const none = clock({ state: "NONE", budgetSeconds: 0, consumedSeconds: 0, remainingSeconds: 0, percentage: 0, running: false });
+    const ack = (over: Record<string, unknown> = {}) =>
+      clock({ budgetSeconds: 28800, consumedSeconds: 1200, remainingSeconds: 27600, policyName: "P1 Acknowledgement", schedule: "CS 24x7", ...over });
+    const res = (over: Record<string, unknown> = {}) =>
+      clock({ policyName: "P1 Resolution", schedule: "CS 12x5 IST", ...over });
+    const region = (name: string) => within(screen.getByRole("region", { name }));
+
+    it("keeps each clock in its own section and shows two table rows for P1", async () => {
+      getMock.mockResolvedValue(detail({ priority: "P1", responseSla: ack(), sla: res() }));
+      renderPage(undefined, "?tab=sla");
+      await screen.findByRole("region", { name: "Acknowledgement" });
+      const a = region("Acknowledgement");
+      expect(a.getByText("P1 Acknowledgement")).toBeInTheDocument();
+      expect(a.getByText("CS 24x7")).toBeInTheDocument();
+      expect(a.getByText("8 Hours")).toBeInTheDocument();
+      expect(a.getByText("20 Minutes")).toBeInTheDocument();
+      expect(a.getByText("7 Hours 40 Minutes")).toBeInTheDocument();
+      const r = region("Resolution");
+      expect(r.getByText("P1 Resolution")).toBeInTheDocument();
+      expect(r.getByText("CS 12x5 IST")).toBeInTheDocument();
+      expect(r.getByText("24 Hours")).toBeInTheDocument();
+      expect(r.getByText("10 Minutes")).toBeInTheDocument();
+      expect(r.getByText("23 Hours 50 Minutes")).toBeInTheDocument();
+      expect(screen.getByRole("heading", { level: 2, name: "Resolution" })).toBeInTheDocument();
+      expect(screen.getByText("2 total")).toBeInTheDocument();
+      expect(screen.getByRole("row", { name: "P1 Acknowledgement 1% elapsed" })).toBeInTheDocument();
+      expect(screen.getByRole("row", { name: "P1 Resolution 1% elapsed" })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "SLAs (2)" })).toBeInTheDocument();
+    });
+
+    it("shows Response for P0 with its numbers and no resolution SLA", async () => {
+      getMock.mockResolvedValue(
+        detail({ priority: "P0", responseSla: ack({ budgetSeconds: 3600, remainingSeconds: 3000, policyName: "P0 Response" }), sla: none }),
+      );
+      renderPage(undefined, "?tab=sla");
+      await screen.findByRole("region", { name: "Response" });
+      const a = region("Response");
+      expect(a.getByText("P0 Response")).toBeInTheDocument();
+      expect(a.getByText("1 Hour")).toBeInTheDocument();
+      expect(region("Resolution").getByText("No resolution SLA for P0")).toBeInTheDocument();
+      expect(region("Resolution").queryByText("Budget")).toBeNull();
+      expect(screen.queryByRole("region", { name: "Acknowledgement" })).toBeNull();
+      expect(screen.getByText("1 total")).toBeInTheDocument();
+      expect(screen.getByRole("row", { name: "P0 Response 1% elapsed" })).toBeInTheDocument();
+    });
+
+    it("shows one line, no table and a bare tab for a blank priority even with clocks in the payload", async () => {
+      getMock.mockResolvedValue(detail({ sla: res(), responseSla: ack() }));
+      renderPage(undefined, "?tab=sla");
+      expect(await screen.findByText("No SLA (no priority)")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /Acknowledgement|Response|Resolution/ })).toBeNull();
+      expect(screen.queryByText(/total$/)).toBeNull();
+      expect(screen.queryByText("No SLAs on this product discussion.")).toBeNull();
+      expect(screen.getByRole("tab", { name: "SLAs" })).toBeInTheDocument();
+    });
+
+    it("shows no SLA for an unrecognised priority", async () => {
+      getMock.mockResolvedValue(detail({ priority: "Priority/Whatever", sla: none, responseSla: none }));
+      renderPage(undefined, "?tab=sla");
+      expect(await screen.findByText("No SLA (unrecognised priority: Priority/Whatever)")).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /Acknowledgement|Response|Resolution/ })).toBeNull();
+      expect(screen.queryByText(/total$/)).toBeNull();
+    });
+
+    it("still gives standings to a lowercase padded priority", async () => {
+      getMock.mockResolvedValue(detail({ priority: " p1 ", responseSla: ack(), sla: res() }));
+      renderPage(undefined, "?tab=sla");
+      await screen.findByRole("region", { name: "Acknowledgement" });
+      expect(screen.getByRole("region", { name: "Resolution" })).toBeInTheDocument();
+    });
+
+    it("shows a Met acknowledgement while Resolution runs", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          priority: "P2",
+          responseSla: ack({ state: "MET", running: false, endOn: "2026-01-02T00:00:00Z" }),
+          sla: res(),
+        }),
+      );
+      renderPage(undefined, "?tab=sla");
+      await screen.findByRole("region", { name: "Acknowledgement" });
+      expect(region("Acknowledgement").getByText("Met")).toBeInTheDocument();
+      expect(region("Resolution").queryByText("Met")).toBeNull();
+      expect(region("Resolution").getByText("OK")).toBeInTheDocument();
+    });
+
+    it("shows a NONE acknowledgement when responseSla is absent", async () => {
+      getMock.mockResolvedValue(detail({ priority: "P1", sla: res() }));
+      renderPage(undefined, "?tab=sla");
+      await screen.findByRole("region", { name: "Acknowledgement" });
+      expect(region("Acknowledgement").getByText("No SLA")).toBeInTheDocument();
+      expect(region("Acknowledgement").queryByText("Budget")).toBeNull();
+      expect(region("Resolution").getByText("P1 Resolution")).toBeInTheDocument();
+      expect(screen.getByText("1 total")).toBeInTheDocument();
+    });
+  });
+
   it("shows the empty SLA state without a clock", async () => {
-    getMock.mockResolvedValue(detail({ sla: { state: "NONE", budgetSeconds: 0, consumedSeconds: 0, remainingSeconds: 0, percentage: 0, running: false } }));
+    getMock.mockResolvedValue(detail({ priority: "P2", sla: { state: "NONE", budgetSeconds: 0, consumedSeconds: 0, remainingSeconds: 0, percentage: 0, running: false } }));
     renderPage(undefined, "?tab=sla");
     expect(await screen.findByText("No SLAs on this product discussion.")).toBeInTheDocument();
     expect(screen.getByText("0 total")).toBeInTheDocument();
   });
 
   it("refreshes the SLA by refetching the product discussion", async () => {
-    getMock.mockResolvedValue(detail({ sla: { state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1, running: true } }));
+    getMock.mockResolvedValue(detail({ priority: "P2", sla: { state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1, running: true } }));
     renderPage(undefined, "?tab=sla");
     await screen.findByRole("row", { name: "Resolution 1% elapsed" });
     const calls = getMock.mock.calls.length;
@@ -397,13 +500,13 @@ describe("ProductDiscussionDetailPage", () => {
       const idLine = screen.getByText("product-is#12").closest("h6") as HTMLElement;
       expect(idLine).toHaveTextContent("PD0000001/product-is#12");
       expect(screen.getByText("Product Discussion")).toBeInTheDocument();
-      expect(screen.getAllByText("P1 (Critical)")[0]).toBeInTheDocument();
+      expect(screen.getAllByText("P1 (High)")[0]).toBeInTheDocument();
       expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
       // the category chip, and the Overview's Category cell
       expect(screen.getAllByText("Type/Incident")).toHaveLength(2);
       // id line above chips above the title
       expect(idLine.compareDocumentPosition(screen.getByText("Product Discussion")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(screen.getAllByText("P1 (Critical)")[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getAllByText("P1 (High)")[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
     it("renders no priority chip for a whitespace-only priority", async () => {
@@ -843,6 +946,7 @@ describe("ProductDiscussionDetailPage", () => {
     it("counts one SLA when the discussion has a clock", async () => {
       getMock.mockResolvedValue(
         detail({
+          priority: "P2",
           sla: { state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1, running: true },
         }),
       );

@@ -89,7 +89,12 @@ export interface ProductDiscussionSummary {
   resolvedOrClosed?: boolean;
   lastActivityOn?: string | null;
   linkState: ProductLinkState;
+  /** Resolution-clock standing (P0 has no resolution clock; a Feature Request has no SLA). */
   sla?: ProductDiscussionSla | null;
+  /** Response (P0) or Acknowledgement (P1-P3) clock standing, same shape as `sla`;
+   * met by the first non-bot comment on GitHub. State NONE when there is no clock.
+   * Absent on an older backend. */
+  responseSla?: ProductDiscussionSla | null;
   /** True when the issue sits in a board column outside the standard set
    * (`boardStatus` OTHER; `boardStatusRaw` is the column name). */
   nonStandardColumn?: boolean;

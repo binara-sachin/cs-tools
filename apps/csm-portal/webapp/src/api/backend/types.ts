@@ -2427,7 +2427,7 @@ export interface BeCreateCaseGithubIssuePayload {
   hotFixReason?: string;
   /** Related internal issue links or numbers, written to the issue body. */
   relatedInternalIssues?: string;
-  /** Project onboarding status is In-Progress. Adds Onboarding/affected. */
+  /** Project onboarding status is In-Progress. Adds Affected/Onboarding. */
   onboardingInProgress?: boolean;
   /** Feature Request: business use case, written to the issue body. */
   businessUseCase?: string;

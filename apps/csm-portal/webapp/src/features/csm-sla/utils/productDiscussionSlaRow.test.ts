@@ -85,6 +85,23 @@ describe("productDiscussionSlaToRow", () => {
     expect(productDiscussionSlaToRow(sla({ policyName: "  " }))?.definition).toBe("Resolution");
   });
 
+  it("gives each clock its own row id and falls back to the clock's name", () => {
+    const resolution = productDiscussionSlaToRow(sla({ policyName: null }));
+    const ack = productDiscussionSlaToRow(sla({ policyName: " " }), {
+      kind: "response",
+      name: "Acknowledgement",
+    });
+    const response = productDiscussionSlaToRow(sla({ policyName: null }), { kind: "response", name: "Response" });
+    expect(resolution?.id).toBe("product-discussion-sla");
+    expect(ack?.id).toBe("product-discussion-response-sla");
+    expect(ack?.definition).toBe("Acknowledgement");
+    expect(response?.definition).toBe("Response");
+    expect(
+      productDiscussionSlaToRow(sla({ policyName: "P1 acknowledgement" }), { kind: "response", name: "Acknowledgement" })
+        ?.definition,
+    ).toBe("P1 acknowledgement");
+  });
+
   it("maps AT_RISK to the running stage", () => {
     const row = productDiscussionSlaToRow(sla({ state: "AT_RISK", percentage: 80 }));
     expect(row).toMatchObject({ stage: "in_progress", hasBreached: false, businessElapsedPercent: 80 });

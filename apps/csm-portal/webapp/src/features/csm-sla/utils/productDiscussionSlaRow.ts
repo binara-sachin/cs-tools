@@ -44,19 +44,27 @@ const STAGE_OF_STATE: Record<string, string> = {
   BREACHED: "breached",
 };
 
+export interface ProductDiscussionSlaRowOptions {
+  /** Which clock this is; sets the row id. Default "resolution". */
+  kind?: "response" | "resolution";
+  /** Clock name used as the definition when the policy name is blank. Default "Resolution". */
+  name?: string;
+}
+
 /**
- * A product discussion's own SLA standing as the one row of the SLA table (the
+ * One of a product discussion's own SLA standings as a row of the SLA table (the
  * work item search never returns a product discussion's clock). No clock (state
  * NONE) or no standing gives no row.
  */
 export function productDiscussionSlaToRow(
   sla: ProductDiscussionSla | null | undefined,
+  opts: ProductDiscussionSlaRowOptions = {},
 ): WorkItemSla | null {
   if (!sla || sla.state === "NONE") return null;
   const { stage, label } = normalizeStage(STAGE_OF_STATE[sla.state] ?? null);
   return {
-    id: "product-discussion-sla",
-    definition: sla.policyName?.trim() || "Resolution",
+    id: opts.kind === "response" ? "product-discussion-response-sla" : "product-discussion-sla",
+    definition: sla.policyName?.trim() || opts.name || "Resolution",
     target: sla.budgetSeconds > 0 ? formatBusinessDuration(sla.budgetSeconds) : null,
     stage,
     stageLabel: label,

@@ -16,13 +16,17 @@
 
 import { Alert, Box, Button, Chip, Skeleton, Tab, Tabs, Typography } from "@wso2/oxygen-ui";
 import { Activity, ArrowLeft, Clock, RefreshCw } from "@wso2/oxygen-ui-icons-react";
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { useLocation } from "react-router";
 import type {
   ProductGitHubCommand,
   ProductDiscussionComment,
+  ProductDiscussionSla,
 } from "@features/csm-cases/types/productWorkItems";
-import { NonStandardColumnHint } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
+import {
+  NonStandardColumnHint,
+  ProductDiscussionSlaStanding,
+} from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 import {
   ProductDiscussionActionsProvider,
@@ -42,10 +46,17 @@ import {
 import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
 import SemanticChip from "@components/SemanticChip";
 import { WorkItemSlaCard } from "@features/csm-sla/components/WorkItemSlaCard";
-import { productDiscussionSlaToRow } from "@features/csm-sla/utils/productDiscussionSlaRow";
+import {
+  formatBusinessDuration,
+  productDiscussionSlaToRow,
+} from "@features/csm-sla/utils/productDiscussionSlaRow";
 import { ProductDiscussionStatusTimeline } from "@features/csm-sla/components/ProductDiscussionStatusTimeline";
 import { useQueryParamTabs } from "@hooks/useSectionTabs";
-import { productPriorityLabel, productPriorityRole } from "@features/csm-cases/utils/productDiscussionInfo";
+import {
+  productPriorityLabel,
+  productPriorityRole,
+  productResponseSlaName,
+} from "@features/csm-cases/utils/productDiscussionInfo";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
 import { useRetryProductDiscussionCommand } from "@features/csm-cases/api/useProductDiscussionActions";
 import {
@@ -228,7 +239,18 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     from: `${routeOverride ? routeOverride.pathname : routedLocation.pathname}${routeOverride ? routeOverride.search : routedLocation.search}`,
     parentState: backState,
   };
-  const slaRow = productDiscussionSlaToRow(item.sla);
+  const responseName = productResponseSlaName(item.priority);
+  const priorityText = item.priority?.trim() ?? "";
+  const hasKnownPriority = /^P[0-3]$/i.test(priorityText);
+  const noSlaText =
+    priorityText === ""
+      ? "No SLA (no priority)"
+      : `No SLA (unrecognised priority: ${priorityText})`;
+  const slaRows = (hasKnownPriority ? [
+    productDiscussionSlaToRow(item.responseSla, { kind: "response", name: responseName }),
+    productDiscussionSlaToRow(item.sla, { kind: "resolution", name: "Resolution" }),
+  ] : []).filter((row): row is NonNullable<typeof row> => row !== null);
+  const isP0 = priorityText.toUpperCase() === "P0";
 
   /** Delivery state of a portal comment, shown under it in the timeline. */
   const deliveryFooter = (comment: ProductDiscussionComment): JSX.Element | null => {
@@ -344,7 +366,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
             scrollButtons="auto"
           >
             {TAB_DEFS.map((t) => {
-              const count = t.id === "activities" ? discussionTimelineCount(item) : slaRow ? 1 : 0;
+              const count = t.id === "activities" ? discussionTimelineCount(item) : slaRows.length;
               return (
               <Tab
                 key={t.id}
@@ -388,10 +410,27 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
         {activeTab === "sla" && (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
             {/* The work item SLA search never returns a product discussion's clock, so
-                the one row comes from the detail's own standing. */}
+                the rows come from the detail's own standings: the response clock
+                (Response for P0, Acknowledgement for P1-P3) and the resolution clock
+                (none for P0). A Feature Request has no priority and so no SLA. */}
+            {hasKnownPriority ? (
+              <Box sx={{ display: "flex", flexDirection: { xs: "column", md: "row" }, gap: 2 }}>
+                <SlaStandingSection title={responseName} sla={item.responseSla} />
+                <SlaStandingSection
+                  title="Resolution"
+                  sla={item.sla}
+                  emptyText={isP0 ? "No resolution SLA for P0" : undefined}
+                />
+              </Box>
+            ) : (
+              <Typography variant="body2" color="text.secondary">
+                {noSlaText}
+              </Typography>
+            )}
+            {hasKnownPriority && (
             <WorkItemSlaCard
-              slas={slaRow ? [slaRow] : []}
-              count={slaRow ? 1 : 0}
+              slas={slaRows}
+              count={slaRows.length}
               isLoading={false}
               isError={false}
               isFetching={isFetching}
@@ -399,10 +438,76 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
               onRefresh={() => void refetch()}
               workItemLabel="product discussion"
             />
+            )}
             <ProductDiscussionStatusTimeline history={item.statusHistory ?? []} openedAt={item.createdOn} />
           </Box>
         )}
       </Box>
     </ProductDiscussionActionsProvider>
+  );
+}
+
+/** One SLA clock's standing: heading, state chip and the numbers. State NONE shows
+ * no numbers, only `emptyText` when given. */
+function SlaStandingSection({
+  title,
+  sla,
+  emptyText,
+}: {
+  title: string;
+  sla: ProductDiscussionSla | null | undefined;
+  emptyText?: string;
+}): JSX.Element {
+  const titleId = useId();
+  const hasClock = !!sla && sla.state !== "NONE";
+  const lines: Array<[string, string]> = hasClock
+    ? [
+        ["Budget", formatBusinessDuration(sla.budgetSeconds)],
+        ["Consumed", formatBusinessDuration(sla.consumedSeconds)],
+        ["Remaining", formatBusinessDuration(sla.remainingSeconds)],
+        ["Policy", sla.policyName?.trim() || "—"],
+        ["Calendar", sla.schedule?.trim() || "—"],
+      ]
+    : [];
+  return (
+    <Box
+      role="region"
+      aria-labelledby={titleId}
+      sx={{
+        flex: 1,
+        border: 1,
+        borderColor: "divider",
+        borderRadius: 1,
+        p: 2,
+        display: "flex",
+        flexDirection: "column",
+        gap: 1,
+      }}
+    >
+      <Typography id={titleId} variant="subtitle2" component="h2">
+        {title}
+      </Typography>
+      {emptyText && !hasClock ? (
+        <Typography variant="body2" color="text.secondary">
+          {emptyText}
+        </Typography>
+      ) : (
+        <ProductDiscussionSlaStanding sla={sla} />
+      )}
+      {lines.length > 0 && (
+        <Box component="dl" sx={{ m: 0, display: "flex", flexDirection: "column", gap: 1 }}>
+          {lines.map(([label, value]) => (
+            <Box key={label} sx={{ display: "flex", gap: 1 }}>
+              <Typography component="dt" variant="body2" color="text.secondary" sx={{ minWidth: 88 }}>
+                {label}
+              </Typography>
+              <Typography component="dd" variant="body2" sx={{ m: 0 }}>
+                {value}
+              </Typography>
+            </Box>
+          ))}
+        </Box>
+      )}
+    </Box>
   );
 }

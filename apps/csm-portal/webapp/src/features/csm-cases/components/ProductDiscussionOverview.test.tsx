@@ -71,7 +71,7 @@ describe("ProductDiscussionOverview priority", () => {
   it("shows the priority label as a chip", () => {
     renderOverview({ ...base, priority: "P2" });
     expect(screen.getByText("Priority")).toBeInTheDocument();
-    expect(screen.getByText("P2 (High)")).toBeInTheDocument();
+    expect(screen.getByText("P2 (Medium)")).toBeInTheDocument();
   });
 
   it("shows a dash when there is no priority", () => {

@@ -19,6 +19,7 @@ import {
   hasText,
   productPriorityLabel,
   productPriorityRole,
+  productResponseSlaName,
   splitProductLabel,
 } from "@features/csm-cases/utils/productDiscussionInfo";
 
@@ -51,29 +52,41 @@ describe("splitProductLabel", () => {
 });
 
 describe("productPriorityRole", () => {
-  it("colours by urgency and is neutral otherwise", () => {
-    expect(productPriorityRole("P1")).toBe("error");
+  it("gives only P0 the most severe colour and is neutral otherwise", () => {
+    expect(productPriorityRole("P0")).toBe("error");
     expect(productPriorityRole("p0")).toBe("error");
-    expect(productPriorityRole("P2")).toBe("warning");
-    expect(productPriorityRole("P3")).toBe("info");
+    expect(productPriorityRole("P1")).toBe("warning");
+    expect(productPriorityRole("P2")).toBe("info");
+    expect(productPriorityRole("P3")).toBe("default");
     expect(productPriorityRole("P9")).toBe("default");
+    expect(productPriorityRole("")).toBe("default");
     expect(productPriorityRole(null)).toBe("default");
   });
 });
 
 describe("productPriorityLabel", () => {
-  it("spells out P1-P3 case-insensitively and trims", () => {
-    expect(productPriorityLabel("P1")).toBe("P1 (Critical)");
-    expect(productPriorityLabel(" p2 ")).toBe("P2 (High)");
-    expect(productPriorityLabel("P3")).toBe("P3 (Medium)");
+  it("spells out P0-P3 case-insensitively and trims", () => {
+    expect(productPriorityLabel("P0")).toBe("P0 (Immediate)");
+    expect(productPriorityLabel("P1")).toBe("P1 (High)");
+    expect(productPriorityLabel(" p2 ")).toBe("P2 (Medium)");
+    expect(productPriorityLabel("p3")).toBe("P3 (Low)");
   });
 
   it("returns other values trimmed and blank as null", () => {
-    expect(productPriorityLabel(" P0 ")).toBe("P0");
-    expect(productPriorityLabel("urgent")).toBe("urgent");
+    expect(productPriorityLabel(" urgent ")).toBe("urgent");
     expect(productPriorityLabel("  ")).toBeNull();
     expect(productPriorityLabel(null)).toBeNull();
     expect(productPriorityLabel(undefined)).toBeNull();
+  });
+});
+
+describe("productResponseSlaName", () => {
+  it("is Response for P0 and Acknowledgement otherwise", () => {
+    expect(productResponseSlaName("P0")).toBe("Response");
+    expect(productResponseSlaName(" p0 ")).toBe("Response");
+    expect(productResponseSlaName("P1")).toBe("Acknowledgement");
+    expect(productResponseSlaName("P3")).toBe("Acknowledgement");
+    expect(productResponseSlaName(null)).toBe("Acknowledgement");
   });
 });
 
