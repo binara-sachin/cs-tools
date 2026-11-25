@@ -34431,7 +34431,7 @@ components:
           nullable: true
           enum: [OPEN, IN_PROGRESS, WAITING_ON_PRODUCT_TEAM, WAITING_ON_CS, REOPENED, RESOLVED, CLOSED, OTHER]
         boardStatusRaw: {type: string, nullable: true}
-        priority: {type: string, nullable: true, description: "P1, P2 or P3 (an unrecognised priority label is kept as written)."}
+        priority: {type: string, nullable: true, description: "P0, P1, P2 or P3 (an unrecognised priority label is kept as written); null for a Feature Request."}
         category: {type: string, nullable: true, description: "The issue's Type/... label."}
         case:
           $ref: '#/components/schemas/ProductDiscussionCaseRef'
@@ -34458,12 +34458,22 @@ components:
             True when the issue sits in a project board column the portal does not map (`boardStatus` is OTHER);
             `boardStatusRaw` is that column's name.
         sla:
+          description: >-
+            The RESOLUTION clock (P1 24 h CS 24x7, P2 24 h CS 12x5 IST, P3 60 h CS 12x5 IST). P0 has none, so
+            `state` is NONE for P0, and for a Feature Request.
+          $ref: '#/components/schemas/ProductDiscussionSla'
+        responseSla:
+          description: >-
+            The acknowledgement/response clock, always present (`state` NONE when the issue has none, and for a
+            Feature Request). P0 "Product Discussion P0 Response" (1 h, CS 24x7); P1-P3 "Product Discussion Pn
+            Acknowledgement" (8 h CS 24x7, 12 h CS 12x5 IST, 12 h CS 12x5 IST). Met by the first comment written
+            on GitHub by a non-bot login.
           $ref: '#/components/schemas/ProductDiscussionSla'
 
     ProductDiscussionSla:
       type: object
       description: >-
-        The standing of the issue's newest RESOLUTION clock, computed when read (never from the `sla_live` view):
+        The standing of one of the issue's clocks (`sla`: the newest RESOLUTION clock; `responseSla`: the response/acknowledgement clock), computed when read (never from the `sla_live` view):
         consumed = the schedule's business time from `start_on` to the clock's end (`end_on` when finished,
         `paused_on` when paused, now when running) minus the business pause time. Always present; `state` is
         NONE when the issue has no clock (no recognised priority, or a cancelled clock), and every number is then
