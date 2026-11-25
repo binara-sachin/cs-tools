@@ -2005,6 +2005,17 @@ func (h *CaseHandler) CreateCaseGithubIssue(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// All three create paths refuse the same invalid dialog choices. A body that
+	// does not decode into the request is left to the path that handles it, so one
+	// the entity forward accepted is not newly refused.
+	var early caseGitHubIssueRequest
+	if json.Unmarshal(body, &early) == nil {
+		if msg := validateGitHubIssueChoices(early.scopedToIssueType()); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
+
 	if h.gitInternals {
 		h.createGitHubIssueViaProductWorkItems(w, r, user, caseID, body)
 		return

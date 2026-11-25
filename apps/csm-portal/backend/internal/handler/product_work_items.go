@@ -100,6 +100,15 @@ type productWorkItemCreateBody struct {
 	IssueTypeLabel       string `json:"issueTypeLabel,omitempty"`
 	PriorityLevel        string `json:"priorityLevel,omitempty"`
 	OnboardingInProgress bool   `json:"onboardingInProgress,omitempty"`
+	// The fields below are the dialog's free-text sections. entity-service writes
+	// them into the issue body. All are omitempty so an empty one leaves the
+	// canonical JSON, and so derivedIdempotencyKey, of an older request unchanged.
+	PriorityJustification string `json:"priorityJustification,omitempty"`
+	ReproducingSteps      string `json:"reproducingSteps,omitempty"`
+	HotFixReason          string `json:"hotFixReason,omitempty"`
+	RelatedInternalIssues string `json:"relatedInternalIssues,omitempty"`
+	BusinessUseCase       string `json:"businessUseCase,omitempty"`
+	RelatedGitIssues      string `json:"relatedGitIssues,omitempty"`
 }
 
 // createGitHubIssueViaProductWorkItems forwards the dialog's request to the
@@ -114,6 +123,11 @@ func (h *CaseHandler) createGitHubIssueViaProductWorkItems(w http.ResponseWriter
 	var req caseGitHubIssueRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeError(w, http.StatusBadRequest, ErrMsgBadRequest)
+		return
+	}
+	req = req.scopedToIssueType()
+	if msg := validateGitHubIssueChoices(req); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
 	title := strings.TrimSpace(req.Title)
@@ -138,6 +152,13 @@ func (h *CaseHandler) createGitHubIssueViaProductWorkItems(w http.ResponseWriter
 		IssueTypeLabel:       req.IssueTypeLabel,
 		PriorityLevel:        req.PriorityLevel,
 		OnboardingInProgress: req.OnboardingInProgress,
+
+		PriorityJustification: strings.TrimSpace(req.PriorityJustification),
+		ReproducingSteps:      strings.TrimSpace(req.ReproducingSteps),
+		HotFixReason:          strings.TrimSpace(req.HotFixReason),
+		RelatedInternalIssues: strings.TrimSpace(req.RelatedInternalIssues),
+		BusinessUseCase:       strings.TrimSpace(req.BusinessUseCase),
+		RelatedGitIssues:      strings.TrimSpace(req.RelatedGitIssues),
 	}
 	if key := r.Header.Get(idempotencyKeyHeader); key != "" {
 		if !validIdempotencyKey(key) {
