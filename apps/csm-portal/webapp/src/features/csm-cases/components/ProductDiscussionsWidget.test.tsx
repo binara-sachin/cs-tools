@@ -273,10 +273,10 @@ describe("ProductDiscussionsWidget — linking and unlinking", () => {
     expect(screen.getByText("No product discussions linked to this case.")).toBeInTheDocument();
   });
 
-  it("marks the originating row 'Raised here' with no unlink button, even without canWrite", async () => {
+  it("marks the originating row with the 'Created from this case' icon and no unlink button, even without canWrite", async () => {
     getMock.mockResolvedValue({ items: [row({ linkedCases: [originating] })] });
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
-    expect(await screen.findByText("Raised here")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "Created from this case" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Unlink from this case" })).not.toBeInTheDocument();
   });
 
@@ -285,7 +285,7 @@ describe("ProductDiscussionsWidget — linking and unlinking", () => {
       items: [row({ case: { id: "case-1", number: "CS0000001" }, linkSource: "CREATION" })],
     });
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
-    expect(await screen.findByText("Raised here")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "Created from this case" })).toBeInTheDocument();
   });
 
   it("shows no unlink button without canWrite", async () => {

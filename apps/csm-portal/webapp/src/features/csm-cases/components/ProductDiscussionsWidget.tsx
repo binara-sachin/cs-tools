@@ -43,6 +43,7 @@ import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
 import LinkProductDiscussionDialog from "@features/csm-cases/components/LinkProductDiscussionDialog";
+import OriginatingCaseIcon from "@features/csm-cases/components/OriginatingCaseIcon";
 import {
   productDiscussionLinkErrorMessage,
   useUnlinkProductDiscussion,
@@ -314,7 +315,7 @@ export function ProductDiscussionsWidget({
                       </TableCell>
                       <TableCell sx={{ whiteSpace: "nowrap" }} align="right">
                         {originatingHere ? (
-                          <Chip size="small" variant="outlined" label="Raised here" />
+                          <OriginatingCaseIcon />
                         ) : (
                           canWrite && (
                             <Tooltip title="Unlink from this case">

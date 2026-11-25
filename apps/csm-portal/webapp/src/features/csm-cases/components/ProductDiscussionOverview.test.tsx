@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import "@testing-library/jest-dom/vitest";
@@ -50,15 +50,16 @@ describe("ProductDiscussionOverview linked cases", () => {
     expect(screen.getByText("Linked cases (3)")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "CS0000001" })).toHaveAttribute("href", "/cases/c1");
     expect(screen.getByRole("link", { name: "CS0000003" })).toHaveAttribute("href", "/cases/c3");
-    expect(screen.getAllByText("Raised from")).toHaveLength(1);
+    expect(screen.getAllByRole("img", { name: "Created from this case" })).toHaveLength(1);
     const first = screen.getByRole("link", { name: "CS0000001" }).parentElement as HTMLElement;
-    expect(first).toHaveTextContent("Raised from");
+    expect(within(first).getByRole("img", { name: "Created from this case" })).toBeInTheDocument();
+    expect(screen.queryByText(/Raised from/)).not.toBeInTheDocument();
   });
 
   it("falls back to the single case on an older backend", () => {
     renderOverview({ ...base, case: { id: "c1", number: "CS0000001" }, linkSource: "CREATION" });
     expect(screen.getByText("Linked cases (1)")).toBeInTheDocument();
-    expect(screen.getByText("Raised from")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Created from this case" })).toBeInTheDocument();
   });
 
   it("shows a dash when there are none", () => {

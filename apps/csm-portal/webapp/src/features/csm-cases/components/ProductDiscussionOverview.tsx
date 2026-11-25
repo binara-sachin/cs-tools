@@ -14,12 +14,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Box, Chip, Link, Typography } from "@wso2/oxygen-ui";
+import { Box, Link, Typography } from "@wso2/oxygen-ui";
 import { useState, type JSX } from "react";
 import OverviewCard, {
   OverviewCell as Cell,
   OverviewLink as LinkText,
 } from "@features/csm-cases/components/OverviewCard";
+import OriginatingCaseIcon from "@features/csm-cases/components/OriginatingCaseIcon";
 import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 import {
   creatorOf,
@@ -155,7 +156,7 @@ export default function ProductDiscussionOverview({
                     <LinkText to={`/cases/${c.id}`} state={caseLinkState}>
                       {c.number}
                     </LinkText>
-                    {c.originating && <Chip size="small" variant="outlined" label="Raised from" />}
+                    {c.originating && <OriginatingCaseIcon />}
                   </Box>
                 ))}
               </Box>
