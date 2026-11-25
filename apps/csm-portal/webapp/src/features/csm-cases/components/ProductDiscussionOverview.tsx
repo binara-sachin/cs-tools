@@ -31,14 +31,12 @@ import { isHttpUrl } from "@utils/isHttpUrl";
 
 const DASH = "—";
 
-function repositoryUrl(owner: string, repository: string, htmlUrl: string | null | undefined): string | null {
-  if (!owner.trim() || !repository.trim()) return null;
-  let origin = "https://github.com";
-  if (htmlUrl && isHttpUrl(htmlUrl)) {
-    const parsed = new URL(htmlUrl);
-    if (parsed.hostname !== "github.com") origin = parsed.origin;
-  }
-  return `${origin}/${encodeURIComponent(owner)}/${encodeURIComponent(repository)}`;
+// The issue's own GitHub page: `htmlUrl` when it is an http(s) link, else built
+// from owner/repo/number on github.com.
+function gitIssueUrl(github: ProductDiscussionDetail["github"]): string | null {
+  if (github.htmlUrl && isHttpUrl(github.htmlUrl)) return github.htmlUrl;
+  if (!github.owner.trim() || !github.repository.trim() || !github.issueNumber) return null;
+  return `https://github.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repository)}/issues/${github.issueNumber}`;
 }
 
 function text(value: string | null | undefined): string {
@@ -64,8 +62,8 @@ export default function ProductDiscussionOverview({
   const [collapsed, setCollapsed] = useState(false);
   const info = item.issueInfo;
   const { product, version } = splitProductLabel(info?.product);
-  const repoName = `${item.github.owner}/${item.github.repository}`;
-  const repoUrl = repositoryUrl(item.github.owner, item.github.repository, item.github.htmlUrl);
+  const issueName = `${item.github.owner}/${item.github.repository}#${item.github.issueNumber}`;
+  const issueUrl = gitIssueUrl(item.github);
   const createdBy = creatorOf(item);
   // Every active link, originating first; an older backend sends only `case`.
   const linkedCases: { id: string; number: string; originating: boolean }[] =
@@ -120,22 +118,22 @@ export default function ProductDiscussionOverview({
               {text(info?.updateLevel)}
             </Typography>
           </Cell>
-          <Cell label="Repo">
-            {repoUrl ? (
+          <Cell label="Git Issue">
+            {issueUrl ? (
               <Link
-                href={repoUrl}
+                href={issueUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 variant="body2"
                 noWrap
                 sx={{ display: "block" }}
-                aria-label={`${repoName} on GitHub`}
+                aria-label={`Git issue ${issueName} on GitHub`}
               >
-                {repoName}
+                {issueName}
               </Link>
             ) : (
               <Typography variant="body2" noWrap>
-                {repoName}
+                {issueName}
               </Typography>
             )}
           </Cell>

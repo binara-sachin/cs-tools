@@ -67,30 +67,29 @@ describe("ProductDiscussionOverview linked cases", () => {
   });
 });
 
-describe("ProductDiscussionOverview repo", () => {
-  it("shows owner/repo without an issue number and links to the repository", () => {
-    renderOverview({ ...base, github: { ...base.github, owner: "owner", repository: "repo" } });
-    const link = screen.getByRole("link", { name: "owner/repo on GitHub" });
-    expect(link).toHaveTextContent("owner/repo");
-    expect(link).not.toHaveTextContent("#");
-    expect(link).toHaveAttribute("href", "https://github.com/owner/repo");
+describe("ProductDiscussionOverview git issue", () => {
+  it("links to the issue's own page under the Git Issue label", () => {
+    renderOverview({
+      ...base,
+      github: { ...base.github, owner: "owner", repository: "repo", issueNumber: 7, htmlUrl: "https://github.com/owner/repo/issues/7" },
+    });
+    expect(screen.getByText("Git Issue")).toBeInTheDocument();
+    expect(screen.queryByText("Repo")).not.toBeInTheDocument();
+    const link = screen.getByRole("link", { name: "Git issue owner/repo#7 on GitHub" });
+    expect(link).toHaveTextContent("owner/repo#7");
+    expect(link).toHaveAttribute("href", "https://github.com/owner/repo/issues/7");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
 
-  it("uses the host of a GitHub Enterprise issue URL", () => {
+  it("builds the github.com issue URL when htmlUrl is missing or not http(s)", () => {
     renderOverview({
       ...base,
-      github: {
-        ...base.github,
-        owner: "o",
-        repository: "r",
-        htmlUrl: "https://git.example.com/o/r/issues/3",
-      },
+      github: { ...base.github, owner: "o", repository: "r", issueNumber: 3, htmlUrl: "javascript:alert(1)" },
     });
-    expect(screen.getByRole("link", { name: "o/r on GitHub" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Git issue o/r#3 on GitHub" })).toHaveAttribute(
       "href",
-      "https://git.example.com/o/r",
+      "https://github.com/o/r/issues/3",
     );
   });
 });

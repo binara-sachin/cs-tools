@@ -208,8 +208,8 @@ describe("ProductDiscussionDetailPage", () => {
   it("links to GitHub safely", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
-    const link = await screen.findByRole("link", { name: "wso2/product-is on GitHub" });
-    expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is");
+    const link = await screen.findByRole("link", { name: "Git issue wso2/product-is#12 on GitHub" });
+    expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is/issues/12");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
   });
@@ -538,11 +538,10 @@ describe("ProductDiscussionDetailPage", () => {
       expect(cell("Product")).toHaveTextContent("wso2is");
       expect(cell("Product version")).toHaveTextContent("6.1.0");
       expect(cell("Update level")).toHaveTextContent("U12");
-      expect(cell("Repo")).toHaveTextContent("wso2/product-is");
-      expect(cell("Repo")).not.toHaveTextContent("#12");
-      expect(within(cell("Repo")).getByRole("link", { name: "wso2/product-is on GitHub" })).toHaveAttribute(
+      expect(cell("Git Issue")).toHaveTextContent("wso2/product-is#12");
+      expect(within(cell("Git Issue")).getByRole("link", { name: "Git issue wso2/product-is#12 on GitHub" })).toHaveAttribute(
         "href",
-        "https://github.com/wso2/product-is",
+        "https://github.com/wso2/product-is/issues/12",
       );
       expect(cell("Created by")).toHaveTextContent("alice@example.com");
       // ABT team, Category and Priority are header chips, not Overview cells
