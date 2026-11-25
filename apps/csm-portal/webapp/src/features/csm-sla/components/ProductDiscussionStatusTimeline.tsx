@@ -236,6 +236,10 @@ function Track({
                 color="text.secondary"
                 sx={{
                   display: "block",
+                  // The tick box is 0 wide, so without this the caption is 0 wide too and
+                  // translateX(-50% / -100%) moves nothing: the last label ran past the plot
+                  // and was clipped ("Now" showed as "No").
+                  width: "max-content",
                   whiteSpace: "nowrap",
                   transform: "translateX(-50%)",
                   ...(t.leftPct === 0 && { transform: "translateX(-8px)" }),
