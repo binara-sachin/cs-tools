@@ -318,7 +318,7 @@ func (s *slaEngineService) reevaluateClocks(ctx context.Context, subj slaSubject
 
 // applyEffectsToOpenClocks runs applyEffectsForPolicy for every open clock of
 // subj, per target. It is the first half of reevaluateClocks, also used on its
-// own by the product-issue engine, which registers newly applicable clocks
+// own by the product-discussion engine, which registers newly applicable clocks
 // itself. Failures are logged as before and also returned (joined); the
 // reevaluate callers ignore the return.
 func (s *slaEngineService) applyEffectsToOpenClocks(ctx context.Context, subj slaSubject) error {
@@ -342,7 +342,7 @@ func (s *slaEngineService) applyEffectsToOpenClocks(ctx context.Context, subj sl
 }
 
 // slaEventTimedSubject is implemented by a subject whose state changes carry
-// their own time (a product issue's status events). applyEffectsForPolicy then
+// their own time (a product discussion's status events). applyEffectsForPolicy then
 // calls the repository's explicit-time *At methods with it instead of the
 // database NOW() ones. Case and incident subjects do not implement it, so they
 // keep calling the non-At methods exactly as before.

@@ -61,16 +61,16 @@ func newSLAAtEnv(t *testing.T) *slaAtEnv {
 	return &slaAtEnv{ctx: ctx, repo: repository.NewSLAEngineRepository(scoped, ""), scoped: scoped}
 }
 
-// policy seeds a CSM / PRODUCT_ISSUE RESOLUTION policy with a 4 hour duration.
+// policy seeds a CSM / PRODUCT_DISCUSSION RESOLUTION policy with a 4 hour duration.
 func (e *slaAtEnv) policy(t *testing.T, id, name, schedule string) repository.SLAPolicyRef {
 	t.Helper()
 	if _, err := e.scoped.Exec(e.ctx, `
 		INSERT INTO sla_policy (id, created_on, updated_on, created_by, updated_by, name, is_active, target, duration, schedule, source, applies_to)
-		VALUES ($1::uuid, NOW(), NOW(), $2, $2, $3, TRUE, 'RESOLUTION', INTERVAL '4 hours', $4, 'CSM'::sla_source_enum, 'PRODUCT_ISSUE')`,
+		VALUES ($1::uuid, NOW(), NOW(), $2, $2, $3, TRUE, 'RESOLUTION', INTERVAL '4 hours', $4, 'CSM'::sla_source_enum, 'PRODUCT_DISCUSSION')`,
 		id, slaAtActor, "SLA at test "+name, schedule); err != nil {
 		t.Fatalf("seed policy %s: %v", name, err)
 	}
-	return repository.SLAPolicyRef{ID: id, Name: name, Target: "RESOLUTION", Duration: 4 * time.Hour, Schedule: schedule, Source: "CSM", AppliesTo: "PRODUCT_ISSUE"}
+	return repository.SLAPolicyRef{ID: id, Name: name, Target: "RESOLUTION", Duration: 4 * time.Hour, Schedule: schedule, Source: "CSM", AppliesTo: "PRODUCT_DISCUSSION"}
 }
 
 type slaAtRow struct {

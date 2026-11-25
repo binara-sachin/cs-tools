@@ -247,11 +247,11 @@ type SLAEngineService interface {
 type slaEngineService struct {
 	resolver *slaPolicyResolver
 	repo     repository.SLAEngineRepository
-	// pi is the product-issue half of the storage; nil when repo does not
+	// pd is the product-discussion half of the storage; nil when repo does not
 	// implement it (a fake), which makes the WorkItemSLAEngine methods return
-	// errProductIssueSLAUnsupported.
-	pi repository.ProductIssueSLARepository
-	// now is the clock the product-issue rebuild measures "now" with; nil means
+	// errProductDiscussionSLAUnsupported.
+	pd repository.ProductDiscussionSLARepository
+	// now is the clock the product-discussion rebuild measures "now" with; nil means
 	// time.Now. Tests inject a fixed one.
 	now func() time.Time
 }
@@ -272,12 +272,12 @@ func NewSLAEngineService(repo repository.SLAEngineRepository) SLAEngineService {
 
 // newSLAEngineService is NewSLAEngineService with an injectable clock.
 func newSLAEngineService(repo repository.SLAEngineRepository, now func() time.Time) *slaEngineService {
-	pi, _ := repo.(repository.ProductIssueSLARepository)
-	return &slaEngineService{resolver: newSLAPolicyResolver(repo), repo: repo, pi: pi, now: now}
+	pd, _ := repo.(repository.ProductDiscussionSLARepository)
+	return &slaEngineService{resolver: newSLAPolicyResolver(repo), repo: repo, pd: pd, now: now}
 }
 
-// NewWorkItemSLAEngine constructs the product-issue SLA engine on repo (which
-// must also implement repository.ProductIssueSLARepository, as the Postgres
+// NewWorkItemSLAEngine constructs the product-discussion SLA engine on repo (which
+// must also implement repository.ProductDiscussionSLARepository, as the Postgres
 // repository does). It is the same engine as NewSLAEngineService returns.
 func NewWorkItemSLAEngine(repo repository.SLAEngineRepository) WorkItemSLAEngine {
 	return newSLAEngineService(repo, nil)

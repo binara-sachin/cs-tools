@@ -435,7 +435,7 @@ func (r *slaPolicyResolver) resolveSubject(ctx context.Context, target string, s
 	switch len(matches) {
 	case 0:
 		if family != "" && len(candidates) == 0 {
-			// A family with no policy at all for this target (a product issue has no
+			// A family with no policy at all for this target (a product discussion has no
 			// RESPONSE or WORKAROUND policy): not worth an info line per resolve.
 			slog.DebugContext(ctx, "sla policy resolver: no "+kind+" policy matched", "target", target)
 		} else {

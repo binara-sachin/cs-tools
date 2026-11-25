@@ -15,7 +15,7 @@
 // under the License.
 
 // The task SLA reader must not serve the clock of an internal-only work item
-// (a product issue). Skipped without ENTITY_TEST_DATABASE_URL:
+// (a product discussion). Skipped without ENTITY_TEST_DATABASE_URL:
 //
 //	ENTITY_TEST_DATABASE_URL=postgres://... go test ./internal/repository/ -run TaskSla
 
@@ -63,12 +63,12 @@ func TestTaskSlaIntegration_InternalOnlyClocksAreNotServed(t *testing.T) {
 		{`INSERT INTO work_item (id, created_on, updated_on, created_by, updated_by, number, wso2_id, subject, type)
 		  VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', 'TSIO-CASE-1', 'TSIO-W-1', 'task sla case', 'CASE')`, []any{taskSlaIOCaseWI}},
 		{`INSERT INTO work_item (id, created_on, updated_on, created_by, updated_by, number, subject, type)
-		  VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', next_work_item_number('PRODUCT_ISSUE'), 'task sla issue', 'PRODUCT_ISSUE')`, []any{taskSlaIOIssueWI}},
+		  VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', next_work_item_number('PRODUCT_DISCUSSION'), 'task sla issue', 'PRODUCT_DISCUSSION')`, []any{taskSlaIOIssueWI}},
 		{`INSERT INTO sla (id, created_on, updated_on, created_by, updated_by, work_item_id, start_on, stage, is_active)
 		  VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', $2::uuid, NOW(), 'IN_PROGRESS', TRUE)`, []any{taskSlaIOCaseSla, taskSlaIOCaseWI}},
 		{`INSERT INTO sla (id, created_on, updated_on, created_by, updated_by, work_item_id, start_on, stage, is_active, sla_policy_id)
 		  VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', $2::uuid, NOW(), 'IN_PROGRESS', TRUE,
-		          (SELECT id FROM sla_policy WHERE applies_to = 'PRODUCT_ISSUE' ORDER BY name LIMIT 1))`, []any{taskSlaIOPISla, taskSlaIOIssueWI}},
+		          (SELECT id FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' ORDER BY name LIMIT 1))`, []any{taskSlaIOPISla, taskSlaIOIssueWI}},
 	} {
 		if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
 			t.Fatalf("seed (%.60s): %v", q.sql, err)
@@ -85,7 +85,7 @@ func TestTaskSlaIntegration_InternalOnlyClocksAreNotServed(t *testing.T) {
 	for _, v := range all {
 		switch v.ID {
 		case taskSlaIOPISla:
-			t.Error("the search returned a product issue clock")
+			t.Error("the search returned a product discussion clock")
 		case taskSlaIOCaseSla:
 			sawCase = true
 		}
@@ -105,6 +105,6 @@ func TestTaskSlaIntegration_InternalOnlyClocksAreNotServed(t *testing.T) {
 	_, err = repo.GetTaskSla(ctx, taskSlaIOPISla)
 	var nf *apierror.NotFoundError
 	if !errors.As(err, &nf) {
-		t.Errorf("get the product issue clock = %v, want not found", err)
+		t.Errorf("get the product discussion clock = %v, want not found", err)
 	}
 }

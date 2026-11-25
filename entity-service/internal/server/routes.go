@@ -1328,7 +1328,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	}
 	caseHandler := handler.NewCaseHandler(activeCaseSvc, cfg.M2MClientIDs)
 	// guardCaseID refuses (404) an id-addressed /cases/{id}/... route whose id names
-	// an internal-only work item (a product issue); see refuseInternalOnlyWorkItem.
+	// an internal-only work item (a product discussion); see refuseInternalOnlyWorkItem.
 	// It is the identity wrapper unless the git-internals feature is on: with the
 	// flag off these routes behave exactly as they did before it existed.
 	guardCaseID := newCaseIDGuard(cfg, db)
@@ -2281,20 +2281,20 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("POST /pending-verifications/search", pendingVerificationHandler.SearchPendingVerifications)
 		mux.HandleFunc("PATCH /pending-verifications/{id}", pendingVerificationHandler.VerifyPendingVerification)
 	}
-	// Git internals: product issue deliveries are taken in front of the customer
+	// Git internals: product discussion deliveries are taken in front of the customer
 	// repository sync (newGithubDeliveryService). With the flag off this changes
 	// nothing: the handler is the one built above, or none.
 	// The SLA engine and the s_dip rule are built once and shared by the delivery
 	// branch and the reconcile/backfill routes below; nil unless git internals is on.
 	var gitInternalsSLA service.WorkItemSLAEngine
-	var gitInternalsTagRule service.ProductIssueCaseTagRule
+	var gitInternalsTagRule service.ProductDiscussionCaseTagRule
 	if cfg.GitInternalsServed(db != nil) {
 		gitInternalsSLA = service.NewWorkItemSLAEngine(repository.NewSLAEngineRepository(repository.NewScoped(db), cfg.CSEngineerRole))
-		gitInternalsTagRule = service.NewProductIssueCaseTagRule(
-			repository.NewProductIssueCaseTagRepository(repository.NewScoped(db)), activeCaseSvc)
+		gitInternalsTagRule = service.NewProductDiscussionCaseTagRule(
+			repository.NewProductDiscussionCaseTagRepository(repository.NewScoped(db)), activeCaseSvc)
 	}
 	if db != nil {
-		if svc := newGithubDeliveryService(cfg, db, githubSync, func(p *service.ProductIssueDeliveries) {
+		if svc := newGithubDeliveryService(cfg, db, githubSync, func(p *service.ProductDiscussionDeliveries) {
 			p.WithWorkItemSLA(gitInternalsSLA, gitInternalsTagRule)
 		}); svc != nil && svc != githubSync {
 			githubDeliveryHandler = handler.NewGithubDeliveryHandler(svc, cfg.M2MClientIDs)
@@ -2847,10 +2847,10 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	}
 
 	// Git internals (GIT_INTERNALS_ENABLED): files a case's GitHub issue through the
-	// engineering entity and registers its internal counterpart, a product issue.
+	// engineering entity and registers its internal counterpart, a product discussion.
 	// Off by default; the route is not registered at all unless the gate, the
 	// engineering entity base URL and a Postgres-served case database are all there.
-	// internalOnly: a product issue is WSO2-internal. It is a sibling of the route
+	// internalOnly: a product discussion is WSO2-internal. It is a sibling of the route
 	// above, which is untouched.
 	if cfg.GitInternalsActive() && db != nil && cfg.DataSource != config.DataSourceServiceNow {
 		engineeringClient := engineeringentity.New(cfg.EngineeringEntityBaseURL, engineeringentity.ClientCredentialsConfig{
@@ -2862,7 +2862,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		if !engineeringClient.AuthEnabled() {
 			slog.Warn("git internals: ENGINEERING_ENTITY_TOKEN_URL, ENGINEERING_ENTITY_CLIENT_ID and ENGINEERING_ENTITY_CLIENT_SECRET are not set; calls to the engineering entity carry no Authorization header (fine for a local engineering entity, not for Choreo)")
 		}
-		// s_dip ("waiting on a product team") follows the case's linked product issues;
+		// s_dip ("waiting on a product team") follows the case's linked product discussions;
 		// it adds and removes the tag through the same case service.
 		productCaseTagRule := gitInternalsTagRule
 		productWorkItemHandler := handler.NewProductWorkItemHandler(service.WithProductWorkItemSLA(service.WithProductCaseTagRule(service.NewProductWorkItemService(
@@ -2872,37 +2872,37 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 			activeCaseSvc, // the service POST /cases/{id}/comments and /tags use (dual-write aware)
 			accessSvc), productCaseTagRule), gitInternalsSLA))
 		mux.HandleFunc("POST /cases/{id}/product-work-items", internalOnly(accessSvc, productWorkItemHandler.CreateProductWorkItem))
-		// Reads, manual link and unlink of product issues (internal callers only).
-		productIssueHandler := handler.NewProductIssueHandler(service.WithProductIssueLinkEffects(service.WithProductIssueCaseTagRule(service.NewProductIssueService(
-			engineeringClient, repository.NewProductIssueRepository(repository.NewScoped(db)), accessSvc), productCaseTagRule),
+		// Reads, manual link and unlink of product discussions (internal callers only).
+		productDiscussionHandler := handler.NewProductDiscussionHandler(service.WithProductDiscussionLinkEffects(service.WithProductDiscussionCaseTagRule(service.NewProductDiscussionService(
+			engineeringClient, repository.NewProductDiscussionRepository(repository.NewScoped(db)), accessSvc), productCaseTagRule),
 			activeCaseSvc, repository.NewGitHubCommandRepository(repository.NewScoped(db))))
-		mux.HandleFunc("GET /cases/{id}/product-work-items", internalOnly(accessSvc, productIssueHandler.ListCaseProductWorkItems))
-		mux.HandleFunc("POST /cases/{id}/product-work-items/links", internalOnly(accessSvc, productIssueHandler.LinkProductWorkItem))
-		mux.HandleFunc("DELETE /cases/{id}/product-work-items/{workItemId}/link", internalOnly(accessSvc, productIssueHandler.UnlinkProductWorkItem))
-		mux.HandleFunc("GET /product-work-items/{id}", internalOnly(accessSvc, productIssueHandler.GetProductWorkItem))
-		mux.HandleFunc("POST /product-work-items/search", internalOnly(accessSvc, productIssueHandler.SearchProductWorkItems))
+		mux.HandleFunc("GET /cases/{id}/product-work-items", internalOnly(accessSvc, productDiscussionHandler.ListCaseProductWorkItems))
+		mux.HandleFunc("POST /cases/{id}/product-work-items/links", internalOnly(accessSvc, productDiscussionHandler.LinkProductWorkItem))
+		mux.HandleFunc("DELETE /cases/{id}/product-work-items/{workItemId}/link", internalOnly(accessSvc, productDiscussionHandler.UnlinkProductWorkItem))
+		mux.HandleFunc("GET /product-work-items/{id}", internalOnly(accessSvc, productDiscussionHandler.GetProductWorkItem))
+		mux.HandleFunc("POST /product-work-items/search", internalOnly(accessSvc, productDiscussionHandler.SearchProductWorkItems))
 		// Write-back: queued for GitHub (202); the worker started in cmd/api delivers.
-		productIssueWriteHandler := handler.NewProductIssueWriteHandler(service.NewProductIssueWriteService(
+		productDiscussionWriteHandler := handler.NewProductDiscussionWriteHandler(service.NewProductDiscussionWriteService(
 			repository.NewGitHubCommandRepository(repository.NewScoped(db)), accessSvc))
 		// Dashboard and reports for leads (phase 4): internal callers only, read-only.
 		// "/product-work-items/dashboard" is a literal, so it wins over "/product-work-items/{id}".
-		productDashboardHandler := handler.NewProductIssueDashboardHandler(service.NewProductIssueDashboardService(
-			repository.NewProductIssueDashboardRepository(repository.NewScoped(db)), nil))
+		productDashboardHandler := handler.NewProductDiscussionDashboardHandler(service.NewProductDiscussionDashboardService(
+			repository.NewProductDiscussionDashboardRepository(repository.NewScoped(db)), nil))
 		mux.HandleFunc("GET /product-work-items/dashboard", internalOnly(accessSvc, productDashboardHandler.GetDashboard))
-		mux.HandleFunc("GET /reports/product-issues", internalOnly(accessSvc, productDashboardHandler.GetReport))
-		mux.HandleFunc("GET /reports/product-issues/recipients", internalOnly(accessSvc, productDashboardHandler.GetRecipients))
-		mux.HandleFunc("POST /product-work-items/{id}/comments", internalOnly(accessSvc, productIssueWriteHandler.AddComment))
-		mux.HandleFunc("POST /product-work-items/{id}/board-status", internalOnly(accessSvc, productIssueWriteHandler.SetBoardStatus))
-		mux.HandleFunc("POST /product-work-items/{id}/close", internalOnly(accessSvc, productIssueWriteHandler.CloseProductWorkItem))
-		mux.HandleFunc("POST /product-work-items/{id}/commands/{commandId}/retry", internalOnly(accessSvc, productIssueWriteHandler.RetryCommand))
+		mux.HandleFunc("GET /reports/product-discussions", internalOnly(accessSvc, productDashboardHandler.GetReport))
+		mux.HandleFunc("GET /reports/product-discussions/recipients", internalOnly(accessSvc, productDashboardHandler.GetRecipients))
+		mux.HandleFunc("POST /product-work-items/{id}/comments", internalOnly(accessSvc, productDiscussionWriteHandler.AddComment))
+		mux.HandleFunc("POST /product-work-items/{id}/board-status", internalOnly(accessSvc, productDiscussionWriteHandler.SetBoardStatus))
+		mux.HandleFunc("POST /product-work-items/{id}/close", internalOnly(accessSvc, productDiscussionWriteHandler.CloseProductWorkItem))
+		mux.HandleFunc("POST /product-work-items/{id}/commands/{commandId}/retry", internalOnly(accessSvc, productDiscussionWriteHandler.RetryCommand))
 		// Reconciliation and backfill: an internal service credential only (the daily
 		// scheduled task, an operator's service client); a user token is refused,
 		// since each call writes to every linked issue or creates work items.
-		productIssueSyncHandler := handler.NewProductIssueSyncHandler(service.WithWorkItemSLA(service.NewProductIssueSyncService(
-			engineeringClient, repository.NewProductIssueReconcileRepository(repository.NewScoped(db)), cfg.GitInternalsBotLogins),
+		productDiscussionSyncHandler := handler.NewProductDiscussionSyncHandler(service.WithWorkItemSLA(service.NewProductDiscussionSyncService(
+			engineeringClient, repository.NewProductDiscussionReconcileRepository(repository.NewScoped(db)), cfg.GitInternalsBotLogins),
 			gitInternalsSLA, gitInternalsTagRule))
-		mux.HandleFunc("POST /product-work-items/reconcile", serviceOnly(accessSvc, productIssueSyncHandler.Reconcile))
-		mux.HandleFunc("POST /product-work-items/backfill", serviceOnly(accessSvc, productIssueSyncHandler.Backfill))
+		mux.HandleFunc("POST /product-work-items/reconcile", serviceOnly(accessSvc, productDiscussionSyncHandler.Reconcile))
+		mux.HandleFunc("POST /product-work-items/backfill", serviceOnly(accessSvc, productDiscussionSyncHandler.Backfill))
 	}
 
 	mux.HandleFunc("GET /cases/{id}/escalations", guardCaseID(caseEscalationHandler.SearchCaseEscalations))

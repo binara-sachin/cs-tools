@@ -26,7 +26,7 @@ import (
 )
 
 // InternalOnlyWorkItemTypes are the work item types customers never see and the
-// id-addressed case routes must refuse (404): today PRODUCT_ISSUE.
+// id-addressed case routes must refuse (404): today PRODUCT_DISCUSSION.
 //
 // It is a DENYLIST, deliberately not the case-like allowlist: the case comment
 // and tag routes also serve other existing types (a change request's tags, a
@@ -34,11 +34,11 @@ import (
 // stop working.
 //
 // KEEP THIS IN STEP WITH work_item_type_is_internal_only() in migration
-// 100029_product_issue_rls.sql, the SQL list the row-level security policy uses
+// 100029_product_discussion_rls.sql, the SQL list the row-level security policy uses
 // (a later internal-only type redefines that function in a new migration and is
 // added here too). TestInternalOnlyWorkItemTypesMatchTheSQLFunction fails when
 // the two disagree.
-var InternalOnlyWorkItemTypes = []string{"PRODUCT_ISSUE"}
+var InternalOnlyWorkItemTypes = []string{"PRODUCT_DISCUSSION"}
 
 // internalOnlyWorkItemTypesSQL is InternalOnlyWorkItemTypes as a SQL array
 // literal, for the statements that exclude them (like caseLikeWorkItemTypes).

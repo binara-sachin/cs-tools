@@ -15,9 +15,9 @@
 -- under the License.
 
 
--- Product Issues, phase 3 (write-back): the outbound command queue.
+-- Product Discussions, phase 3 (write-back): the outbound command queue.
 --
---   github_command   One portal action on a product issue that must reach GitHub
+--   github_command   One portal action on a product discussion that must reach GitHub
 --                    through the engineering entity: a comment, a board move
 --                    (WOC -> WOW) or closing the issue. The portal writes the row;
 --                    a worker delivers it and records the outcome here. The stored

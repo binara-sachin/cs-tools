@@ -66,7 +66,7 @@ The server loads `.env` automatically on startup (silently ignored if absent). P
 | `SALES_ENTITY_CLIENT_SECRET` | no* | — | Choreo connection client secret |
 | `SALES_ENTITY_SCOPES` | no | — | Optional space-separated OAuth2 scopes for REST `sales/sales-entity-service` |
 | `GIT_INTERNALS_ENABLED` | no | `false` | Must be `"true"` to register the git-internals routes (`POST /cases/{id}/product-work-items`, internal only). Also needs a pool and `ENGINEERING_ENTITY_BASE_URL`. Off means the routes are **not registered at all** |
-| `GIT_INTERNALS_BOT_LOGINS` | no | — | Comma-separated GitHub logins of the portal's own accounts. A comment they post on a linked product issue is not mirrored back (comments only; their issue and board events are applied). **No login is ignored unless listed: set it to the bot account(s) the engineering entity writes as, or the comments the portal posts to GitHub are mirrored back as new comments** (startup logs a WARN while it is empty and git internals is active). `github-project-automation[bot]` is never ignored even if listed. Entries with spaces or `<>"'@/\` refuse to start |
+| `GIT_INTERNALS_BOT_LOGINS` | no | — | Comma-separated GitHub logins of the portal's own accounts. A comment they post on a linked product discussion is not mirrored back (comments only; their issue and board events are applied). **No login is ignored unless listed: set it to the bot account(s) the engineering entity writes as, or the comments the portal posts to GitHub are mirrored back as new comments** (startup logs a WARN while it is empty and git internals is active). `github-project-automation[bot]` is never ignored even if listed. Entries with spaces or `<>"'@/\` refuse to start |
 | `GIT_INTERNALS_COMMAND_INTERVAL` | no | `10s` | How often the git-internals write-back worker delivers queued portal actions (comment, move to WOW, close) to GitHub. Runs only where the git-internals routes are registered |
 | `ENGINEERING_ENTITY_BASE_URL` | no* | — | WSO2 engineering entity service base URL. *Required when the gate is on or any `ENGINEERING_ENTITY_*` var is set |
 | `ENGINEERING_ENTITY_TOKEN_URL` | no* | — | OAuth2 token endpoint. Token URL, client id and client secret are all-or-none; with none set the client sends no `Authorization` header (local use) and startup logs a WARN |
@@ -13246,24 +13246,24 @@ and the ServiceNow-backed `SearchCases` call. Default (field absent) is byte-for
 clause is untouched. The ServiceNow service cannot ask upstream to omit it, so it drops the value in Go.
 `/cases/search` only: aggregate, announcement-registry and every other search ignore it.
 
-## Product issues (internal GitHub issues raised from a case)
+## Product discussions (internal GitHub issues raised from a case)
 
-Work item type `PRODUCT_ISSUE` (number series `PI`, migrations 0303-0305 and 100029): an
+Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0303-0305 and 100029): an
 issue in a product team's internal repository, raised from a support case. Tables:
-`product_issue` (extension), `github_issue_link` (the GitHub side, one row per GitHub-backed
-work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active per (issue, case) pair since 0311, so an issue can affect many cases),
+`product_discussion` (extension), `github_issue_link` (the GitHub side, one row per GitHub-backed
+work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one active per (issue, case) pair since 0311, so an issue can affect many cases),
 `work_item_status_event` (status history, `dedupe_key` unique), `comment_github_ref`,
 `board_status_map` (one global map of board column → normalised status) and
 `work_item_creation_request` (idempotency of the create endpoint).
 
-- **Internal only.** Every new table is internal-only under RLS. Product issues copy the
+- **Internal only.** Every new table is internal-only under RLS. Product discussions copy the
   case's `project_id`, so `work_item` has a RESTRICTIVE policy, `work_item_internal_only_types`,
   that hides the types listed in `work_item_type_is_internal_only()` from non-internal
   sessions; child tables follow through their own `work_item` subqueries. A later
   internal-only type is added to that one function. `sla`, `work_item_feedback` and
-  `case_autoclosure_event` have no RLS at all: never write product-issue rows there without
+  `case_autoclosure_event` have no RLS at all: never write product-discussion rows there without
   checking every customer-facing reader.
-- **Never set `work_item.github_*`** on a product issue or its case: the comment trigger
+- **Never set `work_item.github_*`** on a product discussion or its case: the comment trigger
   (0206) would send the case's comments to that repository. The GitHub side lives in
   `github_issue_link` only.
 - `product_repo_mapping.board_project_number` / `is_internal` say which board tracks a
@@ -13272,7 +13272,7 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   `ENGINEERING_ENTITY_*` base URL and a Postgres pool, else not registered; `internalOnly`). Files
   the issue through `internal/engineeringentity` (Choreo OAuth2 client credentials; no token
   settings = no `Authorization` header, for a local engineering entity) in the repository mapped
-  to the case's product, then registers the product issue, link and case link in one
+  to the case's product, then registers the product discussion, link and case link in one
   transaction. `Type/Patch` registers no work item (kind `UNTRACKED_PATCH`). After that commit
   the `patch` case tag (patch only) and the "GitHub issue filed" work note are written through
   the case service (`AddCaseTagAs`, `CreateCaseCommentAs`), so its follow-ups run as for any
@@ -13288,7 +13288,7 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   (`productRequestLease`, `productAmbiguousLease`; 409 `request_in_progress` meanwhile). Only a
   row this attempt inserted or retried after FAILED is ever marked FAILED; a refusal on an
   inherited PENDING row keeps it PENDING. Footer and labels are in
-  `service/product_issue_github_body.go` (the footer is parsed by workflows in the product
+  `service/product_discussion_github_body.go` (the footer is parsed by workflows in the product
   repositories: keep its seven lines; O19 labels `Type/Patch` only, `Affected/Onboarding`).
 - **Internal-only types on the case routes.** `repository.InternalOnlyWorkItemTypes` (a denylist,
   kept in step with `work_item_type_is_internal_only()`; an integration test compares them) is
@@ -13299,15 +13299,15 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   The guard is wired **only when git internals is active** (`GIT_INTERNALS_ENABLED`, base URL, a
   pool, not the ServiceNow data source): with the flag off these routes are not wrapped. It
   **fails open**: a database error in the lookup logs a WARN with the work item id and passes the
-  request on to the route. The other id-addressed case routes already refuse a product issue by
+  request on to the route. The other id-addressed case routes already refuse a product discussion by
   their own SQL (case-like type filter or a join to `"case"`). `POST /attachments/search`
   for a case (`SearchCaseAttachments`) and the stored-attachment parent lookup.
-- **Inbound webhook branch** (`service/product_issue_webhook.go`, `repository/product_issue_sync_repo.go`,
+- **Inbound webhook branch** (`service/product_discussion_webhook.go`, `repository/product_discussion_sync_repo.go`,
   wired by `server/github_delivery_wiring.go`). `POST /github/deliveries` is registered when the customer
   sync is on **or** git internals is active (`newGithubDeliveryService`; the service-request routes still need
   the customer sync). With git internals off nothing is wrapped: the route and the code are as before.
-  With it on, `productIssueFrontDoor` offers each `issues` / `issue_comment` / `projects_v2_item` delivery to
-  `ProductIssueDeliveries` first (the handler passes the body as `Delivery.Raw`; a richer struct is decoded
+  With it on, `productDiscussionFrontDoor` offers each `issues` / `issue_comment` / `projects_v2_item` delivery to
+  `ProductDiscussionDeliveries` first (the handler passes the body as `Delivery.Raw`; a richer struct is decoded
   from it). A delivery is the branch's when its issue (owner/repository/number, case-insensitive) or its board
   item's `content_node_id` has a `github_issue_link`; otherwise it goes to the customer path unchanged (and is
   skipped when that sync is off). Only a delivery that will write is claimed (`ClaimDelivery`; released on
@@ -13318,7 +13318,7 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   keyed by the delivery id); the body is stored in `work_item.description` (null body clears it; an absent key leaves it; not written for a stale event); `deleted` -> link `DELETED`;
   `transferred` -> link `TRANSFERRED` + WARN (no fixture of the payload, so no re-pointing). A non-ACTIVE link
   ignores later events. `issue_comment` created/edited/deleted mirror into `comment` as a **WORK_NOTE**
-  (`trg_github_outbound_comment` acts on type COMMENT only, and a product issue has no `github_*`) with
+  (`trg_github_outbound_comment` acts on type COMMENT only, and a product discussion has no `github_*`) with
   `created_by` = the GitHub login, plus `comment_github_ref` (origin GITHUB); an id already in the ref is not
   inserted again; an edit keeps the old text in `comment_edit_history`; a delete sets `comment.deleted_at` and
   `comment_github_ref.deleted_on`. `projects_v2_item` edited with `field_name == "Status"` is applied only when
@@ -13331,44 +13331,44 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   taught this process (in-memory cache); the Status edit records the item id anyway. `InsertStatusEvent`,
   `InsertGitHubComment` and `ResolveBoardStatus` take a transaction for reconciliation and backfill to reuse.
 - **Issue body** (`work_item.description`, nothing else holds it; `GET /product-work-items/{id}` returns it as `description`
-  and `issueInfo`, parsed by `ParseProductIssueInfo`: labels case-sensitive, last occurrence wins, `undefined`/empty is null,
-  null when no footer line; separate from `ParseProductIssueFooter`). Written by: create (the body sent for an issue this call created; an adopted or resumed
+  and `issueInfo`, parsed by `ParseProductDiscussionInfo`: labels case-sensitive, last occurrence wins, `undefined`/empty is null,
+  null when no footer line; separate from `ParseProductDiscussionFooter`). Written by: create (the body sent for an issue this call created; an adopted or resumed
   GITHUB_CREATED issue takes the body its detail read returns, else NULL), manual link and backfill create
   (the fetched body; an empty body is stored as NULL on every path), the `issues` webhook (all actions that carry `issue.body`), reconcile (board item body or the detail
   read of a missing link; **only a non-empty body is written, never a clear**, so reconcile fills missing descriptions of
   ACTIVE links but cannot empty one) and backfill of a known issue (only while it is NULL and the read is not older than the link's `github_updated_on`). A write happens only when the
   value differs (the table is audited per column). Rows linked before this have NULL until reconcile reaches them.
-- **Read and link routes** (same gate and `internalOnly`; `service/product_issue_service.go`, all reads under the
+- **Read and link routes** (same gate and `internalOnly`; `service/product_discussion_service.go`, all reads under the
   system identity, database only, no GitHub call on read). `GET /cases/{id}/product-work-items` lists the issues
   with an active `AFFECTS` link to a case-like work item (an untracked patch has no work item, so it is not
   listed); `GET /product-work-items/{id}` is one issue (404 for any other type) with its latest 200 non-deleted
   comments (`conversationTruncated`, origin and GitHub comment id from `comment_github_ref`) and its status
   events; `POST /product-work-items/search` filters on case, GitHub state, board statuses, owner/repository,
-  `unmatched` (no active link, P-37) and `query` (PI number or title, `%`/`_` literal; digits also match the
+  `unmatched` (no active link, P-37) and `query` (PD number or title, `%`/`_` literal; digits also match the
   issue number), newest first. `POST /cases/{id}/product-work-items/links` takes `workItemId` or
   `owner/repository/issueNumber`: a closed case is 409 `case_closed`; a known issue is linked with source MANUAL (already linked
   to this case: 200, nothing written; to other cases: fine, one link per case; a resolved or closed issue is 409
   `issue_resolved`, an inactive GitHub link 409 `link_inactive`, patch labels 422); an unknown one must be in `product_repo_mapping` (any row),
   is read once through `GetIssueDetail` (patch labels and pull requests refused) and registered in one transaction
   through the same insert as create (priority/category from labels, opener/ABT team/public URL from the body footer
-  via `ParseProductIssueFooter`, last line wins; the footer email is stored in `opened_by_email` but
+  via `ParseProductDiscussionFooter`, last line wins; the footer email is stored in `opened_by_email` but
   never resolved to `opened_by_user_id`, since the body is user-editable), a unique-index violation being
   re-read, not a 500. An issue that a case's create request (PENDING or GITHUB_CREATED) already claims is
   409 `request_in_progress` ("being registered from a case"), so a manual link cannot steal it. A new link (201)
-  writes a case work note ("Linked to product issue ...") and queues one GitHub comment ("Also affects WSO2 case
+  writes a case work note ("Linked to product discussion ...") and queues one GitHub comment ("Also affects WSO2 case
   <number> (linked by <name>).", idempotency key `case-link:<linkID>`) through the write-back queue, then runs the
   s_dip rule; both effects are best effort. `DELETE /cases/{id}/product-work-items/{workItemId}/link` sets the
   active link inactive (404 if none, 204 otherwise; 409 `originating_link` for the CREATION link), writes a case work
   note and runs the s_dip rule; nothing goes to GitHub, and the issue is unmatched only when no active link remains.
   `case`/`linkSource`/`linkedOn` of a summary are the originating link (CREATION, else the earliest active); `linkedCases`
   lists all.
-- **Reconciliation and backfill** (`service/product_issue_reconcile.go`, `repository/product_issue_reconcile_repo.go`;
+- **Reconciliation and backfill** (`service/product_discussion_reconcile.go`, `repository/product_discussion_reconcile_repo.go`;
   same gate, `serviceOnly`: an internal service credential, a user token is refused). Both reuse the webhook branch's
   repository functions with the sources `RECONCILE` / `BACKFILL`, work against the request's deadline less a reserve of min(15 s, a quarter of the time left at the start; a 30 s budget with the full 15 s when there is no deadline) (a
   call always does at least one unit, then returns `nextCursor` + `more`), and stop at once on an engineering 429
   with `retryAfterSeconds`. The cursor is opaque base64 JSON; call again with it until `more` is false.
   - `POST /product-work-items/reconcile` `{cursor?, limit?}` (default 200, max 500 units a call; the scheduled task
-    `product_issue_reconcile` calls it daily). Per distinct `(owner, board_project_number)` of `product_repo_mapping` it
+    `product_discussion_reconcile` calls it daily). Per distinct `(owner, board_project_number)` of `product_repo_mapping` it
     pages `items-with-content` and, for each item with an ACTIVE link (content node id, else owner/repo/number; the
     repository must map to that board), refreshes title/labels/priority/category/state (not if the item is older than
     what is stored: the engineering entity may serve a minute-old read) and, when the Status differs from the stored
@@ -13406,8 +13406,8 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
     gets its footer case attached (source `BACKFILL`) unless it already has a link row to that case, active or not;
     it never removes or replaces links. The case's account and project are copied onto the work item only when the
     issue had no active link.
-- **Write-back** (migration 0309 `github_command`, RLS 100031; `service/product_issue_write.go`,
-  `service/product_issue_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
+- **Write-back** (migration 0309 `github_command`, RLS 100031; `service/product_discussion_write.go`,
+  `service/product_discussion_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
   `POST /product-work-items/{id}/comments` (`{body}`, 1-60000 chars), `/board-status` (`{status: WAITING_ON_PRODUCT_TEAM}`),
   `/close` and `/commands/{commandId}/retry` queue the portal's only three actions on an issue (comment, board move
   WOC to WOW, close as completed) and answer 202 (200 for an `Idempotency-Key` repeat on the same item; a key reused for
@@ -13416,7 +13416,7 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   A comment is written at once as a WORK_NOTE with a `comment_github_ref` (PORTAL, no GitHub id) and its command; GitHub gets
   `**<name>** (CS) wrote:` + blank line + text (name from `"user"`, else the email). **Stored `board_status` and `github_state`
   are never changed by these routes or the worker**: they change only when GitHub confirms, through the webhook or
-  reconciliation (which run SLA and s_dip). The worker (`ProductIssueCommandWorker`, started in `cmd/api/main.go` under
+  reconciliation (which run SLA and s_dip). The worker (`ProductDiscussionCommandWorker`, started in `cmd/api/main.go` under
   `Config.GitInternalsServed`, the predicate `routes.go` uses; `GIT_INTERNALS_COMMAND_INTERVAL`, default 10s) claims due
   PENDING rows `FOR UPDATE SKIP LOCKED` with a 5-minute lease and writes the attempt count before the first call (so a crash
   mid-call leaves `attempts > 0`, which makes an ADD_COMMENT first look for its own body among the issue's comments since
@@ -13437,9 +13437,9 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
     the repository's board (the unarchived board entry with the lowest number when a shared repository has several);
     the footer email is stored, never resolved to a user. A failed read of one issue is counted in `failed` /
     `failedIssueNumbers` and the issue is retried by the next run; a 429 stops the call with the cursor on that issue.
-- **SLA clocks and tag follow-ups** (`service/product_issue_effects.go`; optional, wired with git internals only through
-  `ProductIssueDeliveries.WithWorkItemSLA` and `service.WithWorkItemSLA`). After a repository write has committed, the
-  webhook branch calls the product-issue SLA engine and the `s_dip` rule: a close/reopen event applies at its own time
+- **SLA clocks and tag follow-ups** (`service/product_discussion_effects.go`; optional, wired with git internals only through
+  `ProductDiscussionDeliveries.WithWorkItemSLA` and `service.WithWorkItemSLA`). After a repository write has committed, the
+  webhook branch calls the product-discussion SLA engine and the `s_dip` rule: a close/reopen event applies at its own time
   (`SnapshotOutcome.EventNewest` = nothing later is stored, else rebuild); a board move applies inline when in order
   (`Inserted && Applied`) and rebuilds when late or when it corrected a reconcile's synthetic event
   (`BoardStatusOutcome.Adopted`); a changed priority (`PriorityChanged`) revises the clocks; a `github_state` flip with no
@@ -13454,31 +13454,31 @@ work item), `work_item_link` (kind `AFFECTS`: product issue → case; one active
   remaining, budget, running, paused-since, from the newest started, not cancelled RESOLUTION clock; the budget is the
   policy's duration) and `nonStandardColumn`; search takes `mine`, `boardStatuses` and `sort` (`created`, `pausedSince`,
   `slaPercentage`; the percentage sorts on the stored column, as of the last engine write). `POST /slas/search` and
-  `GET /slas/{id}` never return a clock of an internal-only work item (a product issue).
-- **A new product issue's SLA clock is registered at creation** (`WithProductWorkItemSLA`, after the request is
+  `GET /slas/{id}` never return a clock of an internal-only work item (a product discussion).
+- **A new product discussion's SLA clock is registered at creation** (`WithProductWorkItemSLA`, after the request is
   COMPLETED and before the s_dip rule; best effort, logged), back-dated to the issue's GitHub creation, so a board
   that does not auto-add new issues still has a clock before the first status event or reconciliation.
 - **Dashboard and report routes (phase 4, same gate, `internalOnly`):** `GET /product-work-items/dashboard`,
-  `GET /reports/product-issues` (same answer, `ProductIssueDashboard`, over one week or month) and
-  `GET /reports/product-issues/recipients`. Every definition (open, resolved on, waits on, WOC since, SLA outcome,
-  blocked case, product of an issue) is in one pure function, `BuildProductIssueDashboard`
-  (`service/product_issue_dashboard.go`), fed by `repository/product_issue_dashboard_repo.go` (one row per issue
-  with a non-DELETED link, newest clock via `loadProductIssueClocks`); calendar is Asia/Kolkata. An issue's product
+  `GET /reports/product-discussions` (same answer, `ProductDiscussionDashboard`, over one week or month) and
+  `GET /reports/product-discussions/recipients`. Every definition (open, resolved on, waits on, WOC since, SLA outcome,
+  blocked case, product of an issue) is in one pure function, `BuildProductDiscussionDashboard`
+  (`service/product_discussion_dashboard.go`), fed by `repository/product_discussion_dashboard_repo.go` (one row per issue
+  with a non-DELETED link, newest clock via `loadProductDiscussionClocks`); calendar is Asia/Kolkata. An issue's product
   is the `product_repo_mapping` row of its owner/repository, preferring board number, then label, then active, then
   name; none is "Unmapped". `product_repo_mapping.lead_emails` (migration 0310, set by SQL) feeds only the
   recipients route; it is deliberately not in `domain.ProductRepoMapping` or `GET /products/github-repo`, which has
-  no access check. Test: `product_issue_dashboard_test.go`, `..._integration_test.go`, `server/product_issue_dashboard_routes_test.go`.
-- **`s_dip` is maintained by entity-service** (`service/product_issue_case_tags.go`,
-  `repository/product_issue_case_tag_repo.go`; wired only with git internals active). A case that has at least one
-  AFFECTS link from a product issue carries `s_dip` exactly while one of its actively linked product issues is open
+  no access check. Test: `product_discussion_dashboard_test.go`, `..._integration_test.go`, `server/product_discussion_dashboard_routes_test.go`.
+- **`s_dip` is maintained by entity-service** (`service/product_discussion_case_tags.go`,
+  `repository/product_discussion_case_tag_repo.go`; wired only with git internals active). A case that has at least one
+  AFFECTS link from a product discussion carries `s_dip` exactly while one of its actively linked product discussions is open
   (not RESOLVED, not CLOSED; CLOSED when the GitHub issue is closed; a GitHub reopen newer than the latest board move
   makes a card still on RESOLVED/CLOSED open again, as the SLA engine reads it; not on a board = open). The rule runs
   after a create (once the request is COMPLETED), a link and an unlink, a webhook state change, deleted or transferred
   delivery, and every reconcile visit, under a per-case advisory lock, and never fails the
   request. **It only removes an `s_dip` it added itself**: the add is recorded in `case_tag_automation` (migration
   0308, internal-only RLS 100030, excluded from the audit log) and every attachment must have `created_by` =
-  `product-issue-case-tags`; a tag a person added (before, or re-added after removing the system's) is never removed.
-  A case with no product-issue link is never touched; `patch` is never removed. Each automatic change writes a work
+  `product-discussion-case-tags`; a tag a person added (before, or re-added after removing the system's) is never removed.
+  A case with no product-discussion link is never touched; `patch` is never removed. Each automatic change writes a work
   note. Tags go through `CaseService.AddCaseTagAs` / `RemoveCaseTagAs` (the latter is `RemoveCaseTag` with an explicit
   actor, for callers with no user token). Known limits: the lock transaction holds a pooled connection while the tag
   and note calls take another; a person removing and re-adding `s_dip` in the instant between the rule's read and its

@@ -117,17 +117,17 @@ func (f *fakePWRepo) RecordOutcome(_ context.Context, _, _, note string, definit
 	f.outcomes = append(f.outcomes, fakePWOutcome{note, definite})
 	return nil
 }
-func (f *fakePWRepo) RegisterProductIssue(_ context.Context, p repository.RegisterParams) (repository.RegisterOutcome, error) {
-	f.registerKind = domain.ProductWorkItemKindProductIssue
+func (f *fakePWRepo) RegisterProductDiscussion(_ context.Context, p repository.RegisterParams) (repository.RegisterOutcome, error) {
+	f.registerKind = domain.ProductWorkItemKindProductDiscussion
 	f.registered = append(f.registered, p)
 	if f.registerErr != nil {
 		return repository.RegisterOutcome{}, f.registerErr
 	}
 	if f.replayed {
-		b, _ := json.Marshal(p.Respond("0190a4b0-0000-7000-8000-0000000000aa", "PI0000001"))
+		b, _ := json.Marshal(p.Respond("0190a4b0-0000-7000-8000-0000000000aa", "PD0000001"))
 		return repository.RegisterOutcome{Response: b, Replayed: true}, nil
 	}
-	return repository.RegisterOutcome{WorkItemID: "0190a4b0-0000-7000-8000-0000000000aa", Number: "PI0000001"}, nil
+	return repository.RegisterOutcome{WorkItemID: "0190a4b0-0000-7000-8000-0000000000aa", Number: "PD0000001"}, nil
 }
 func (f *fakePWRepo) CompleteRequest(_ context.Context, p repository.RegisterParams) (repository.RegisterOutcome, error) {
 	f.completed = append(f.completed, p)
@@ -135,8 +135,8 @@ func (f *fakePWRepo) CompleteRequest(_ context.Context, p repository.RegisterPar
 		return repository.RegisterOutcome{}, f.completeErr
 	}
 	id, num := "", ""
-	if f.registerKind == domain.ProductWorkItemKindProductIssue {
-		id, num = "0190a4b0-0000-7000-8000-0000000000aa", "PI0000001"
+	if f.registerKind == domain.ProductWorkItemKindProductDiscussion {
+		id, num = "0190a4b0-0000-7000-8000-0000000000aa", "PD0000001"
 	}
 	b, _ := json.Marshal(p.Respond(id, num))
 	return repository.RegisterOutcome{Response: b}, nil
@@ -219,15 +219,15 @@ func wantStatus(t *testing.T, err error, status int) *UpstreamFailureError {
 	return ufe
 }
 
-func TestProductWorkItem_ProductIssueHappyPath(t *testing.T) {
+func TestProductWorkItem_ProductDiscussionHappyPath(t *testing.T) {
 	e := newPWEnv()
 	resp, created, err := e.create(t, pwReq())
 	if err != nil || !created {
 		t.Fatalf("created=%v err=%v", created, err)
 	}
-	if resp.Message != "GitHub issue created." || resp.Kind != "PRODUCT_ISSUE" ||
+	if resp.Message != "GitHub issue created." || resp.Kind != "PRODUCT_DISCUSSION" ||
 		resp.Issue.URL != "https://github.com/example-org/is/issues/42" || resp.Issue.Number != 42 || resp.Issue.Repo != "example-org/is" ||
-		resp.WorkItem == nil || resp.WorkItem.Number != "PI0000001" {
+		resp.WorkItem == nil || resp.WorkItem.Number != "PD0000001" {
 		t.Fatalf("resp = %+v", resp)
 	}
 	if len(e.eng.createCalls) != 1 {
@@ -253,7 +253,7 @@ func TestProductWorkItem_ProductIssueHappyPath(t *testing.T) {
 		t.Errorf("note=%v tags=%v actors=%v completed=%d", e.cases.notes, e.cases.tags, e.cases.actors, len(e.repo.completed))
 	}
 	p := e.repo.registered[0]
-	if e.repo.registerKind != "PRODUCT_ISSUE" || p.Priority != "P2" || p.Category != "Type/Discussion" || p.ABTTeam != "Sirius" ||
+	if e.repo.registerKind != "PRODUCT_DISCUSSION" || p.Priority != "P2" || p.Category != "Type/Discussion" || p.ABTTeam != "Sirius" ||
 		p.Title != "It fails" ||
 		p.Issue.NodeID != "I_kw1" || p.GitHubCreatedOn == nil || !slices.Equal(p.Labels, wantLabels) {
 		t.Errorf("registered = %+v", p)
@@ -261,7 +261,7 @@ func TestProductWorkItem_ProductIssueHappyPath(t *testing.T) {
 	if p.Description == nil || *p.Description != wantBody {
 		t.Errorf("description = %v, want the body sent to GitHub", p.Description)
 	}
-	if e.repo.beginArgs[0].Kind != "PRODUCT_ISSUE" || e.repo.beginArgs[0].Actor != pwEmail {
+	if e.repo.beginArgs[0].Kind != "PRODUCT_DISCUSSION" || e.repo.beginArgs[0].Actor != pwEmail {
 		t.Errorf("begin = %+v", e.repo.beginArgs[0])
 	}
 }
@@ -279,12 +279,12 @@ func TestProductWorkItem_KindSelectionAndLabels(t *testing.T) {
 			r.PriorityLevel = "Priority/High"
 		},
 			"UNTRACKED_PATCH", []string{"Origin/CS", "product/is", "Type/Patch"}, ""},
-		{"discussion is a product issue with its priority", func(r *domain.CreateProductWorkItemRequest) { r.PriorityLevel = "Priority/Critical" },
-			"PRODUCT_ISSUE", []string{"Origin/CS", "product/is", "Type/Incident", "Priority/Critical(P1)"}, "P1"},
+		{"discussion is a product discussion with its priority", func(r *domain.CreateProductWorkItemRequest) { r.PriorityLevel = "Priority/Critical" },
+			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "Type/Incident", "Priority/Critical(P1)"}, "P1"},
 		{"onboarding adds Affected/Onboarding", func(r *domain.CreateProductWorkItemRequest) { r.IssueTypeLabel = ""; r.OnboardingInProgress = true },
-			"PRODUCT_ISSUE", []string{"Origin/CS", "product/is", "Affected/Onboarding"}, ""},
-		{"a query type without a label is a product issue", func(r *domain.CreateProductWorkItemRequest) { r.IssueTypeLabel = "Type/Query"; r.Regression = true },
-			"PRODUCT_ISSUE", []string{"Origin/CS", "product/is", "regression"}, ""},
+			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "Affected/Onboarding"}, ""},
+		{"a query type without a label is a product discussion", func(r *domain.CreateProductWorkItemRequest) { r.IssueTypeLabel = "Type/Query"; r.Regression = true },
+			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "regression"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newPWEnv()
@@ -466,11 +466,11 @@ func TestProductWorkItem_IdempotencyBranches(t *testing.T) {
 	})
 	t.Run("a completed request returns the stored response with created=false", func(t *testing.T) {
 		e := newPWEnv()
-		stored, _ := json.Marshal(domain.CreateProductWorkItemResponse{Message: "GitHub issue created.", Kind: "PRODUCT_ISSUE",
-			Issue: domain.ProductWorkItemIssue{URL: "u", Number: 7, Repo: "o/r"}, WorkItem: &domain.ProductWorkItemRef{ID: "i", Number: "PI0000009"}})
+		stored, _ := json.Marshal(domain.CreateProductWorkItemResponse{Message: "GitHub issue created.", Kind: "PRODUCT_DISCUSSION",
+			Issue: domain.ProductWorkItemIssue{URL: "u", Number: 7, Repo: "o/r"}, WorkItem: &domain.ProductWorkItemRef{ID: "i", Number: "PD0000009"}})
 		e.repo.begin = repository.CreationRequest{ID: "r", Status: repository.CreationStatusCompleted, Response: stored}
 		resp, created, err := e.create(t, pwReq())
-		if err != nil || created || resp.Issue.Number != 7 || resp.WorkItem.Number != "PI0000009" {
+		if err != nil || created || resp.Issue.Number != 7 || resp.WorkItem.Number != "PD0000009" {
 			t.Fatalf("resp=%+v created=%v err=%v", resp, created, err)
 		}
 		if len(e.eng.createCalls)+e.eng.detailCalls+len(e.eng.listCalls)+len(e.repo.registered) != 0 {
@@ -738,7 +738,7 @@ func TestProductWorkItem_CaseServiceFailureLeavesTheRequestResumable(t *testing.
 			t.Fatalf("err=%v notes=%v completed=%d", err, e.cases.notes, len(e.repo.completed))
 		}
 	})
-	t.Run("a failed note on a product issue is a 503; the work item stays registered, not completed", func(t *testing.T) {
+	t.Run("a failed note on a product discussion is a 503; the work item stays registered, not completed", func(t *testing.T) {
 		e := newPWEnv()
 		e.cases.noteErr = errors.New("boom")
 		_, _, err := e.create(t, pwReq())

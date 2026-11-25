@@ -15,7 +15,7 @@
 -- under the License.
 
 -- Row-level security for case_tag_automation (migration 0308). Internal only: the
--- shape of 100029_product_issue_rls.sql. The table names which tags the
+-- shape of 100029_product_discussion_rls.sql. The table names which tags the
 -- system added to a case; customers never read or write it.
 --
 -- One transaction, every CREATE POLICY preceded by DROP POLICY IF EXISTS, as

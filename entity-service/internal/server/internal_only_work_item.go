@@ -53,10 +53,10 @@ type internalOnlyWorkItemRejecter interface {
 }
 
 // refuseInternalOnlyWorkItem wraps a /cases/{id}/... handler so an id that names
-// an internal-only work item (a product issue) gets the route's normal 404
+// an internal-only work item (a product discussion) gets the route's normal 404
 // before the handler runs. Those routes' repository methods key on work_item.id
 // with no type check (the Phase 0 audit, row A4), so without this a product
-// issue's id would be accepted as a case's. Any other id passes straight
+// discussion's id would be accepted as a case's. Any other id passes straight
 // through, so no existing type is affected.
 //
 // It FAILS OPEN: if the lookup itself errors (database trouble) the request goes

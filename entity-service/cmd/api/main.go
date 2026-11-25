@@ -96,12 +96,12 @@ func main() {
 		}
 	}
 
-	// Git internals write-back: delivers the portal's queued actions on product issues
+	// Git internals write-back: delivers the portal's queued actions on product discussions
 	// (comment, move to WOW, close) to GitHub through the engineering entity. Same
 	// predicate as the routes that queue them (cfg.GitInternalsServed), so with the
 	// flag off the worker does not exist.
 	if cfg.GitInternalsServed(pool != nil) {
-		commandWorker := service.NewProductIssueCommandWorker(
+		commandWorker := service.NewProductDiscussionCommandWorker(
 			repository.NewGitHubCommandRepository(repository.NewScoped(pool)),
 			engineeringentity.New(cfg.EngineeringEntityBaseURL, engineeringentity.ClientCredentialsConfig{
 				TokenURL:     cfg.EngineeringEntityTokenURL,

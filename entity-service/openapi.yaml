@@ -9148,9 +9148,9 @@ paths:
 
   /cases/{id}/product-work-items:
     get:
-      summary: List the product issues linked to a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      summary: List the product discussions linked to a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        The Product Issue work items that have an active AFFECTS link to the case, newest first, each with its
+        The Product Discussion work items that have an active AFFECTS link to the case, newest first, each with its
         `sla` standing (loaded for the whole list in one query). The case
         must be a case-like work item. Untracked patches (Type/Patch issues, which register no work item)
         are not listed. Read from the database only; no GitHub call.
@@ -9165,11 +9165,11 @@ paths:
           description: Case UUID.
       responses:
         "200":
-          description: The linked product issues.
+          description: The linked product discussions.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueListResponse'
+                $ref: '#/components/schemas/ProductDiscussionListResponse'
         "400":
           description: Invalid case id.
           content:
@@ -9205,7 +9205,7 @@ paths:
       description: >-
         Creates the GitHub issue in the repository mapped to the case's product, writes a
         "GitHub issue filed" work note on the case and, for every issue type but Type/Patch,
-        registers a Product Issue work item (PI number) linked to the case. A Type/Patch
+        registers a Product Discussion work item (PD number) linked to the case. A Type/Patch
         request files the issue and adds the `patch` case tag but registers no work item
         (kind UNTRACKED_PATCH). The request is idempotent on (case, idempotencyKey): repeating
         it returns the stored result with 200; a different body under the same key is a 409
@@ -9299,14 +9299,14 @@ paths:
 
   /cases/{id}/product-work-items/links:
     post:
-      summary: Link a product issue to a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      summary: Link a product discussion to a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Gives exactly one of `workItemId`, or `owner`, `repository` and `issueNumber`. A product issue may
-        be linked to many cases. A known product issue is linked with source MANUAL; linking one that
+        Gives exactly one of `workItemId`, or `owner`, `repository` and `issueNumber`. A product discussion may
+        be linked to many cases. A known product discussion is linked with source MANUAL; linking one that
         already has the active link to this case is idempotent (200, the existing link; nothing is written).
         A new link answers 201 and writes a work note on the case and queues one GitHub comment on the
         issue, "Also affects WSO2 case <number> (linked by <name>).", through the write-back queue. An
-        issue given by repository that has no product issue yet is read from GitHub and registered (201,
+        issue given by repository that has no product discussion yet is read from GitHub and registered (201,
         the same note and comment): its repository must be in the product repository mapping, it must not
         be labelled Type/Patch or patch (patches are not tracked, 400), must not be a pull request, and
         must not be closed on GitHub (409 `issue_resolved`). Refusals: a closed case is a 409
@@ -9330,17 +9330,17 @@ paths:
               $ref: '#/components/schemas/LinkProductWorkItemRequest'
       responses:
         "200":
-          description: The product issue already had this link; the existing link.
+          description: The product discussion already had this link; the existing link.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueSummary'
+                $ref: '#/components/schemas/ProductDiscussionSummary'
         "201":
           description: Linked (and registered from GitHub when it was not known yet).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueSummary'
+                $ref: '#/components/schemas/ProductDiscussionSummary'
         "400":
           description: Bad request, the repository is not mapped to a product, or the issue is a patch or a pull request.
           content:
@@ -9360,13 +9360,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Case, product issue or GitHub issue not found.
+          description: Case, product discussion or GitHub issue not found.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "409":
-          description: The case is closed (`case_closed`), the product issue is resolved or closed (`issue_resolved`), its GitHub link is inactive (`link_inactive`), or the issue is being registered from a case right now (`request_in_progress`; retry shortly).
+          description: The case is closed (`case_closed`), the product discussion is resolved or closed (`issue_resolved`), its GitHub link is inactive (`link_inactive`), or the issue is being registered from a case right now (`request_in_progress`; retry shortly).
           content:
             application/json:
               schema:
@@ -9397,11 +9397,11 @@ paths:
 
   /cases/{id}/product-work-items/{workItemId}/link:
     delete:
-      summary: Unlink a product issue from a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      summary: Unlink a product discussion from a case (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Deactivates the active AFFECTS link from the product issue to the case and writes a work note on
+        Deactivates the active AFFECTS link from the product discussion to the case and writes a work note on
         the case. Nothing is posted to GitHub. The link the issue was raised with (source CREATION, the
-        originating case's) is refused with a 409 `originating_link`. The product issue appears among the
+        originating case's) is refused with a 409 `originating_link`. The product discussion appears among the
         unmatched issues of POST /product-work-items/search only when no active link remains.
       operationId: unlinkCaseProductWorkItem
       parameters:
@@ -9418,7 +9418,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product issue work item UUID.
+          description: Product discussion work item UUID.
       responses:
         "204":
           description: Unlinked.
@@ -9435,7 +9435,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: No active link between the product issue and the case.
+          description: No active link between the product discussion and the case.
           content:
             application/json:
               schema:
@@ -9455,9 +9455,9 @@ paths:
 
   /product-work-items/{id}:
     get:
-      summary: Get one product issue (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      summary: Get one product discussion (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        The product issue with its GitHub state, the affected case (when linked), the latest 200 comments of
+        The product discussion with its GitHub state, the affected case (when linked), the latest 200 comments of
         its conversation (oldest first; `conversationTruncated` says older ones were left out) and its board
         status history (oldest first), plus its `sla` standing. Read from the database only; no GitHub call. Any other work item
         type is a 404.
@@ -9469,14 +9469,14 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product issue work item UUID.
+          description: Product discussion work item UUID.
       responses:
         "200":
-          description: The product issue.
+          description: The product discussion.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueDetail'
+                $ref: '#/components/schemas/ProductDiscussionDetail'
         "400":
           description: Invalid id.
           content:
@@ -9496,7 +9496,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Product issue not found.
+          description: Product discussion not found.
           content:
             application/json:
               schema:
@@ -9510,12 +9510,12 @@ paths:
 
   /product-work-items/{id}/comments:
     post:
-      summary: Add a comment to a product issue's GitHub issue.
+      summary: Add a comment to a product discussion's GitHub issue.
       description: >-
         Writes the comment to the conversation at once (delivery PENDING) and queues it for GitHub. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
         GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `link_inactive`, `idempotency_key_reused`.
-      operationId: addProductIssueComment
+      operationId: addProductDiscussionComment
       parameters:
         - name: id
           in: path
@@ -9523,7 +9523,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product issue work item UUID.
+          description: Product discussion work item UUID.
         - name: Idempotency-Key
           in: header
           required: false
@@ -9536,20 +9536,20 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/AddProductIssueCommentRequest'
+              $ref: '#/components/schemas/AddProductDiscussionCommentRequest'
       responses:
         "202":
           description: The comment and its queued command.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AddProductIssueCommentResponse'
+                $ref: '#/components/schemas/AddProductDiscussionCommentResponse'
         "200":
           description: A repeat of an earlier request (same Idempotency-Key); nothing new was queued.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/AddProductIssueCommentResponse'
+                $ref: '#/components/schemas/AddProductDiscussionCommentResponse'
         "400":
           description: Invalid id, body or Idempotency-Key, or no signed-in user.
           content:
@@ -9569,7 +9569,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Product issue (or command) not found.
+          description: Product discussion (or command) not found.
           content:
             application/json:
               schema:
@@ -9589,12 +9589,12 @@ paths:
 
   /product-work-items/{id}/board-status:
     post:
-      summary: Move a product issue from Waiting on CS to Waiting on product team.
+      summary: Move a product discussion from Waiting on CS to Waiting on product team.
       description: >-
         Queues the board move WOC to WOW. Only WAITING_ON_PRODUCT_TEAM is accepted (400 `unsupported_status` otherwise). Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
         GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_waiting_on_cs`, `command_pending`, `link_inactive`, `no_tracking_board`, `idempotency_key_reused`.
-      operationId: setProductIssueBoardStatus
+      operationId: setProductDiscussionBoardStatus
       parameters:
         - name: id
           in: path
@@ -9602,7 +9602,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product issue work item UUID.
+          description: Product discussion work item UUID.
         - name: Idempotency-Key
           in: header
           required: false
@@ -9615,20 +9615,20 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SetProductIssueBoardStatusRequest'
+              $ref: '#/components/schemas/SetProductDiscussionBoardStatusRequest'
       responses:
         "202":
           description: The queued command.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueCommandResponse'
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
         "200":
           description: A repeat of an earlier request (same Idempotency-Key); nothing new was queued.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueCommandResponse'
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
         "400":
           description: Invalid id, body or Idempotency-Key, or no signed-in user.
           content:
@@ -9648,7 +9648,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Product issue (or command) not found.
+          description: Product discussion (or command) not found.
           content:
             application/json:
               schema:
@@ -9668,12 +9668,12 @@ paths:
 
   /product-work-items/{id}/close:
     post:
-      summary: Close a product issue's GitHub issue as completed.
+      summary: Close a product discussion's GitHub issue as completed.
       description: >-
         Queues closing the issue with state reason completed. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
         GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `already_closed`, `command_pending`, `link_inactive`, `idempotency_key_reused`.
-      operationId: closeProductIssue
+      operationId: closeProductDiscussion
       parameters:
         - name: id
           in: path
@@ -9681,7 +9681,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product issue work item UUID.
+          description: Product discussion work item UUID.
         - name: Idempotency-Key
           in: header
           required: false
@@ -9702,13 +9702,13 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueCommandResponse'
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
         "200":
           description: A repeat of an earlier request (same Idempotency-Key); nothing new was queued.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueCommandResponse'
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
         "400":
           description: Invalid id, body or Idempotency-Key, or no signed-in user.
           content:
@@ -9728,7 +9728,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Product issue (or command) not found.
+          description: Product discussion (or command) not found.
           content:
             application/json:
               schema:
@@ -9753,7 +9753,7 @@ paths:
         Puts a FAILED command back to PENDING with a fresh 24 hour window, after the same state checks as the original action. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
         GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_failed`, `not_waiting_on_cs`, `already_closed`, `command_pending`, `link_inactive`, `no_tracking_board`.
-      operationId: retryProductIssueCommand
+      operationId: retryProductDiscussionCommand
       parameters:
         - name: id
           in: path
@@ -9761,7 +9761,7 @@ paths:
           schema:
             type: string
             format: uuid
-          description: Product issue work item UUID.
+          description: Product discussion work item UUID.
         - name: commandId
           in: path
           required: true
@@ -9782,7 +9782,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueCommandResponse'
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
         "400":
           description: Invalid id, body or Idempotency-Key, or no signed-in user.
           content:
@@ -9802,7 +9802,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Product issue (or command) not found.
+          description: Product discussion (or command) not found.
           content:
             application/json:
               schema:
@@ -9822,10 +9822,10 @@ paths:
 
   /product-work-items/search:
     post:
-      summary: Search product issues (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      summary: Search product discussions (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Newest first. `unmatched: true` selects product issues with no active AFFECTS link (it cannot be
-        combined with `caseId`). `query` matches the PI number or the title as a substring, and a query of
+        Newest first. `unmatched: true` selects product discussions with no active AFFECTS link (it cannot be
+        combined with `caseId`). `query` matches the PD number or the title as a substring, and a query of
         digits also matches the GitHub issue number. Owner and repository match case-insensitively. Limit
         defaults to 20 and is at most 50.
       operationId: searchProductWorkItems
@@ -9837,7 +9837,7 @@ paths:
               $ref: '#/components/schemas/SearchProductWorkItemsRequest'
       responses:
         "200":
-          description: A page of product issues.
+          description: A page of product discussions.
           content:
             application/json:
               schema:
@@ -9870,10 +9870,10 @@ paths:
   /product-work-items/dashboard:
     get:
       summary: >-
-        Product issue dashboard for leads: backlog, SLA compliance, waiting on CS, blocked cases (internal
+        Product discussion dashboard for leads: backlog, SLA compliance, waiting on CS, blocked cases (internal
         callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Computed in Go from every product issue that has a GitHub link which is not DELETED, in the
+        Computed in Go from every product discussion that has a GitHub link which is not DELETED, in the
         Asia/Kolkata calendar. `open`, the waiting-on counts, `openBySla`, the ageing and the blocked cases
         are as of `generatedOn`; `openedInPeriod`, `resolvedInPeriod`, `slaMet`, `slaBreached` and the trend
         use the period [`from`, `to`). An issue's product is the `product_repo_mapping` row of its
@@ -9883,7 +9883,7 @@ paths:
         on RESOLVED). A blocked case is a case that is not closed with an active link from an open issue
         that waits on the product team. SLA compliance counts clocks that finished in the period:
         met / (met + breached), one decimal, null when there are none. No caching.
-      operationId: getProductIssueDashboard
+      operationId: getProductDiscussionDashboard
       parameters:
         - name: from
           in: query
@@ -9917,7 +9917,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueDashboard'
+                $ref: '#/components/schemas/ProductDiscussionDashboard'
         "400":
           description: A date is not YYYY-MM-DD, `to` is not after `from`, the period is over 400 days, or `bucket` is unknown.
           content:
@@ -9946,7 +9946,7 @@ paths:
   /product-work-items/reconcile:
     post:
       summary: >-
-        Reconcile linked product issues with GitHub (service credential only; present only when
+        Reconcile linked product discussions with GitHub (service credential only; present only when
         GIT_INTERNALS_ENABLED=true).
       description: >-
         For each tracking board (a distinct owner and `board_project_number` of product_repo_mapping)
@@ -9971,14 +9971,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProductIssueReconcileRequest'
+              $ref: '#/components/schemas/ProductDiscussionReconcileRequest'
       responses:
         "200":
           description: What the call did.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueReconcileResponse'
+                $ref: '#/components/schemas/ProductDiscussionReconcileResponse'
         "400":
           description: Bad request (an invalid cursor or value, or a repository that is not mapped to a product).
           content:
@@ -10023,7 +10023,7 @@ paths:
         comments and board events filled in (`alreadyKnown`). A new one is matched to a case by the
         issue body's footer lines `WSO2 case id` (a case's wso2_id) and `Case number`: one line that names
         a case is enough, two must name the same case, none (or two different cases) leaves it unmatched.
-        It is registered as a PRODUCT_ISSUE with its comments (origin GITHUB, deduplicated by GitHub
+        It is registered as a PRODUCT_DISCUSSION with its comments (origin GITHUB, deduplicated by GitHub
         comment id) and its history on the product's tracking board; a matched one gets an AFFECTS link
         with source BACKFILL, an unmatched one none (it shows in the unmatched search). The footer's email
         is stored but never resolved to a user. A dry run writes nothing and reports `wouldCreate*`.
@@ -10037,14 +10037,14 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/ProductIssueBackfillRequest'
+              $ref: '#/components/schemas/ProductDiscussionBackfillRequest'
       responses:
         "200":
           description: What the call did.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueBackfillResponse'
+                $ref: '#/components/schemas/ProductDiscussionBackfillResponse'
         "502":
           description: The engineering entity could not list the repository's issues.
           content:
@@ -14941,17 +14941,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /reports/product-issues:
+  /reports/product-discussions:
     get:
       summary: >-
-        Product issue report data for one week or month (internal callers only; present only when
+        Product discussion report data for one week or month (internal callers only; present only when
         GIT_INTERNALS_ENABLED=true).
       description: >-
         The same figures and response as `GET /product-work-items/dashboard` over one period: the week
         (Monday to Monday) or calendar month containing `date` in Asia/Kolkata, or the previous full week
         or month without it. `bucket` is `week` in the answer; a monthly report's weeks are clipped to the
         month. Read by the scheduled tasks that email the weekly and monthly reports.
-      operationId: getProductIssueReport
+      operationId: getProductDiscussionReport
       parameters:
         - name: period
           in: query
@@ -14979,7 +14979,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueDashboard'
+                $ref: '#/components/schemas/ProductDiscussionDashboard'
         "400":
           description: `period` is missing or unknown, or `date` is not YYYY-MM-DD.
           content:
@@ -15004,23 +15004,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /reports/product-issues/recipients:
+  /reports/product-discussions/recipients:
     get:
       summary: >-
-        Lead emails that receive the product issue report, with their products (internal callers only;
+        Lead emails that receive the product discussion report, with their products (internal callers only;
         present only when GIT_INTERNALS_ENABLED=true).
       description: >-
         Every distinct lead email (lower-cased) of the active `product_repo_mapping` rows, with the product
         names that list it, sorted by email then name. The column is set by SQL at deployment and is never
         returned by `GET /products/github-repo`.
-      operationId: getProductIssueReportRecipients
+      operationId: getProductDiscussionReportRecipients
       responses:
         "200":
           description: The leads; empty when none.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ProductIssueRecipients'
+                $ref: '#/components/schemas/ProductDiscussionRecipients'
         "401":
           description: No valid token.
           content:
@@ -34122,7 +34122,7 @@ components:
           type: boolean
         issueTypeLabel:
           type: string
-          description: Type/Patch files an untracked patch; any other value files a product issue.
+          description: Type/Patch files an untracked patch; any other value files a product discussion.
         priorityLevel:
           type: string
           description: Priority for a Type/Discussion issue.
@@ -34139,20 +34139,20 @@ components:
           $ref: '#/components/schemas/CaseGithubIssueDetail'
         kind:
           type: string
-          enum: [PRODUCT_ISSUE, UNTRACKED_PATCH]
+          enum: [PRODUCT_DISCUSSION, UNTRACKED_PATCH]
         workItem:
           type: object
           nullable: true
-          description: The registered Product Issue; null for an untracked patch.
+          description: The registered Product Discussion; null for an untracked patch.
           properties:
             id:
               type: string
               format: uuid
             number:
               type: string
-              description: PI number, e.g. PI0000001.
+              description: PD number, e.g. PD0000001.
 
-    ProductIssueGitHub:
+    ProductDiscussionGitHub:
       type: object
       properties:
         owner: {type: string}
@@ -34165,15 +34165,15 @@ components:
           type: array
           items: {type: string}
 
-    ProductIssueCaseRef:
+    ProductDiscussionCaseRef:
       type: object
       nullable: true
-      description: The case the product issue affects; null when it has no active link.
+      description: The case the product discussion affects; null when it has no active link.
       properties:
         id: {type: string, format: uuid}
         number: {type: string}
 
-    ProductIssueDashboardSLACounts:
+    ProductDiscussionDashboardSLACounts:
       type: object
       description: Open issues by SLA state. `none` also holds an open issue whose newest clock is already finished.
       required: [ok, atRisk, breached, paused, none]
@@ -34184,7 +34184,7 @@ components:
         paused: {type: integer}
         none: {type: integer}
 
-    ProductIssueDashboardTotals:
+    ProductDiscussionDashboardTotals:
       type: object
       required: [open, openedInPeriod, resolvedInPeriod, waitingOnCs, waitingOnProductTeam, unmatchedOpen, nonStandardColumnOpen, openBySla, slaMet, slaBreached, compliancePercentage]
       properties:
@@ -34196,12 +34196,12 @@ components:
         unmatchedOpen: {type: integer, description: Open issues with no active link to a case.}
         nonStandardColumnOpen: {type: integer, description: Open issues in a board column the portal does not map.}
         openBySla:
-          $ref: '#/components/schemas/ProductIssueDashboardSLACounts'
+          $ref: '#/components/schemas/ProductDiscussionDashboardSLACounts'
         slaMet: {type: integer, description: Clocks that finished in the period within budget.}
         slaBreached: {type: integer, description: Clocks that finished in the period past budget.}
         compliancePercentage: {type: number, nullable: true, description: "slaMet / (slaMet + slaBreached) x 100, one decimal; null when there are none."}
 
-    ProductIssueDashboardTrendPoint:
+    ProductDiscussionDashboardTrendPoint:
       type: object
       required: [start, end, opened, resolved]
       properties:
@@ -34210,7 +34210,7 @@ components:
         opened: {type: integer}
         resolved: {type: integer}
 
-    ProductIssueDashboardProduct:
+    ProductDiscussionDashboardProduct:
       type: object
       description: The figures of one product, or of one repository that has no product (`productName` null).
       required: [productName, owner, repository, open, openedInPeriod, resolvedInPeriod, waitingOnCs, waitingOnProductTeam, openBySla, slaMet, slaBreached, compliancePercentage]
@@ -34224,12 +34224,12 @@ components:
         waitingOnCs: {type: integer}
         waitingOnProductTeam: {type: integer}
         openBySla:
-          $ref: '#/components/schemas/ProductIssueDashboardSLACounts'
+          $ref: '#/components/schemas/ProductDiscussionDashboardSLACounts'
         slaMet: {type: integer}
         slaBreached: {type: integer}
         compliancePercentage: {type: number, nullable: true}
 
-    ProductIssueDashboardItem:
+    ProductDiscussionDashboardItem:
       type: object
       required: [id, number, title, productName, owner, repository, issueNumber, htmlUrl, boardStatus, priority, openedOn, wocSince, case, linkedCases, openedByEmail, sla]
       properties:
@@ -34249,24 +34249,24 @@ components:
         openedOn: {type: string, format: date-time}
         wocSince: {type: string, format: date-time, nullable: true, description: When the open issue began waiting on CS; null otherwise.}
         case:
-          $ref: '#/components/schemas/ProductIssueCaseRef'
+          $ref: '#/components/schemas/ProductDiscussionCaseRef'
         linkedCases:
           type: array
           description: Every case with an active link to the issue, the originating one (`case`) first. The blocked cases list names every open linked case.
           items:
-            $ref: '#/components/schemas/ProductIssueCaseRef'
+            $ref: '#/components/schemas/ProductDiscussionCaseRef'
         openedByEmail: {type: string, nullable: true}
         sla:
-          $ref: '#/components/schemas/ProductIssueSla'
+          $ref: '#/components/schemas/ProductDiscussionSla'
 
-    ProductIssueDashboardAgeBucket:
+    ProductDiscussionDashboardAgeBucket:
       type: object
       required: [label, count]
       properties:
         label: {type: string, enum: ["<1d", "1-3d", "3-7d", "7-14d", ">14d"]}
         count: {type: integer}
 
-    ProductIssueDashboardAgeing:
+    ProductDiscussionDashboardAgeing:
       type: object
       description: Open issues waiting on CS, by calendar time since they began waiting, as of `generatedOn`.
       required: [buckets, oldest]
@@ -34274,14 +34274,14 @@ components:
         buckets:
           type: array
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardAgeBucket'
+            $ref: '#/components/schemas/ProductDiscussionDashboardAgeBucket'
         oldest:
           type: array
           description: Up to 20, longest waiting first.
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardItem'
+            $ref: '#/components/schemas/ProductDiscussionDashboardItem'
 
-    ProductIssueDashboardBlockingIssue:
+    ProductDiscussionDashboardBlockingIssue:
       type: object
       required: [id, number, title, productName, boardStatus, openedOn]
       properties:
@@ -34295,7 +34295,7 @@ components:
           enum: [OPEN, IN_PROGRESS, WAITING_ON_PRODUCT_TEAM, WAITING_ON_CS, REOPENED, RESOLVED, CLOSED, OTHER]
         openedOn: {type: string, format: date-time}
 
-    ProductIssueDashboardBlockedCase:
+    ProductDiscussionDashboardBlockedCase:
       type: object
       required: [caseId, caseNumber, subject, issues, oldestOpenedOn]
       properties:
@@ -34305,10 +34305,10 @@ components:
         issues:
           type: array
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardBlockingIssue'
+            $ref: '#/components/schemas/ProductDiscussionDashboardBlockingIssue'
         oldestOpenedOn: {type: string, format: date-time}
 
-    ProductIssueDashboardBlockedProduct:
+    ProductDiscussionDashboardBlockedProduct:
       type: object
       required: [productName, owner, repository, cases]
       properties:
@@ -34317,7 +34317,7 @@ components:
         repository: {type: string}
         cases: {type: integer}
 
-    ProductIssueDashboardBlocked:
+    ProductDiscussionDashboardBlocked:
       type: object
       required: [total, byProduct, cases]
       properties:
@@ -34325,14 +34325,14 @@ components:
         byProduct:
           type: array
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardBlockedProduct'
+            $ref: '#/components/schemas/ProductDiscussionDashboardBlockedProduct'
         cases:
           type: array
           description: Up to 50, the one blocked longest first.
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardBlockedCase'
+            $ref: '#/components/schemas/ProductDiscussionDashboardBlockedCase'
 
-    ProductIssueDashboard:
+    ProductDiscussionDashboard:
       type: object
       required: [periodStart, periodEnd, generatedOn, bucket, products, totals, trend, byProduct, wocAgeing, blockedCases, breachedOpen]
       properties:
@@ -34345,28 +34345,28 @@ components:
           description: The product filter as given; empty means all products.
           items: {type: string}
         totals:
-          $ref: '#/components/schemas/ProductIssueDashboardTotals'
+          $ref: '#/components/schemas/ProductDiscussionDashboardTotals'
         trend:
           type: array
           description: One point per bucket of the period (the first and last clipped to it).
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardTrendPoint'
+            $ref: '#/components/schemas/ProductDiscussionDashboardTrendPoint'
         byProduct:
           type: array
           description: Sorted by product name (unmapped last), owner, repository.
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardProduct'
+            $ref: '#/components/schemas/ProductDiscussionDashboardProduct'
         wocAgeing:
-          $ref: '#/components/schemas/ProductIssueDashboardAgeing'
+          $ref: '#/components/schemas/ProductDiscussionDashboardAgeing'
         blockedCases:
-          $ref: '#/components/schemas/ProductIssueDashboardBlocked'
+          $ref: '#/components/schemas/ProductDiscussionDashboardBlocked'
         breachedOpen:
           type: array
           description: Up to 20 open issues whose SLA is breached, highest SLA percentage first.
           items:
-            $ref: '#/components/schemas/ProductIssueDashboardItem'
+            $ref: '#/components/schemas/ProductDiscussionDashboardItem'
 
-    ProductIssueRecipient:
+    ProductDiscussionRecipient:
       type: object
       required: [email, productNames]
       properties:
@@ -34375,18 +34375,18 @@ components:
           type: array
           items: {type: string}
 
-    ProductIssueRecipients:
+    ProductDiscussionRecipients:
       type: object
       required: [leads]
       properties:
         leads:
           type: array
           items:
-            $ref: '#/components/schemas/ProductIssueRecipient'
+            $ref: '#/components/schemas/ProductDiscussionRecipient'
 
-    ProductIssueLinkedCase:
+    ProductDiscussionLinkedCase:
       type: object
-      description: A case with an active AFFECTS link to a product issue.
+      description: A case with an active AFFECTS link to a product discussion.
       required: [id, number, linkSource, linkedOn, originating]
       properties:
         id: {type: string, format: uuid}
@@ -34395,19 +34395,19 @@ components:
         linkedOn: {type: string, format: date-time}
         originating: {type: boolean, description: True for the link the issue was raised with (source CREATION).}
 
-    ProductIssueSummary:
+    ProductDiscussionSummary:
       type: object
       description: >-
-        A product issue. `case`, `linkSource` and `linkedOn` describe the originating link (source CREATION,
+        A product discussion. `case`, `linkSource` and `linkedOn` describe the originating link (source CREATION,
         else the earliest active link); they are null for an unmatched issue. `linkedCases` lists every case
         with an active link.
         `lastActivityOn` is the latest of the GitHub update time, the last comment and the last status event.
       properties:
         id: {type: string, format: uuid}
-        number: {type: string, description: "PI number, e.g. PI0000001."}
+        number: {type: string, description: "PD number, e.g. PD0000001."}
         title: {type: string}
         github:
-          $ref: '#/components/schemas/ProductIssueGitHub'
+          $ref: '#/components/schemas/ProductDiscussionGitHub'
         boardStatus:
           type: string
           nullable: true
@@ -34416,7 +34416,7 @@ components:
         priority: {type: string, nullable: true, description: "P1, P2 or P3 (an unrecognised priority label is kept as written)."}
         category: {type: string, nullable: true, description: "The issue's Type/... label."}
         case:
-          $ref: '#/components/schemas/ProductIssueCaseRef'
+          $ref: '#/components/schemas/ProductDiscussionCaseRef'
         linkSource: {type: string, nullable: true, enum: [CREATION, MANUAL, BACKFILL]}
         linkedOn: {type: string, format: date-time, nullable: true}
         lastActivityOn: {type: string, format: date-time, nullable: true}
@@ -34424,7 +34424,7 @@ components:
           type: array
           description: Every case with an active AFFECTS link, the originating one first, then by link time. Empty when unmatched.
           items:
-            $ref: '#/components/schemas/ProductIssueLinkedCase'
+            $ref: '#/components/schemas/ProductDiscussionLinkedCase'
         resolvedOrClosed:
           type: boolean
           description: >-
@@ -34440,9 +34440,9 @@ components:
             True when the issue sits in a project board column the portal does not map (`boardStatus` is OTHER);
             `boardStatusRaw` is that column's name.
         sla:
-          $ref: '#/components/schemas/ProductIssueSla'
+          $ref: '#/components/schemas/ProductDiscussionSla'
 
-    ProductIssueSla:
+    ProductDiscussionSla:
       type: object
       description: >-
         The standing of the issue's newest RESOLUTION clock, computed when read (never from the `sla_live` view):
@@ -34470,15 +34470,15 @@ components:
         policyName: {type: string, nullable: true, description: "Null when state is NONE."}
         schedule: {type: string, nullable: true, description: "The clock's schedule, CS 24x7 or CS 12x5 IST; null when state is NONE."}
 
-    ProductIssueListResponse:
+    ProductDiscussionListResponse:
       type: object
       properties:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/ProductIssueSummary'
+            $ref: '#/components/schemas/ProductDiscussionSummary'
 
-    ProductIssueComment:
+    ProductDiscussionComment:
       type: object
       properties:
         id: {type: string, format: uuid}
@@ -34508,35 +34508,35 @@ components:
         commentId: {type: string, format: uuid, nullable: true, description: "ADD_COMMENT only."}
         targetStatus: {type: string, nullable: true, description: "SET_BOARD_STATUS only: WAITING_ON_PRODUCT_TEAM."}
 
-    ProductIssueCommandResponse:
+    ProductDiscussionCommandResponse:
       type: object
       properties:
         command:
           $ref: '#/components/schemas/GitHubCommand'
 
-    AddProductIssueCommentRequest:
+    AddProductDiscussionCommentRequest:
       type: object
       additionalProperties: false
       required: [body]
       properties:
         body: {type: string, minLength: 1, maxLength: 60000, description: "The comment, trimmed. Sent to GitHub as `**<name>** (CS) wrote:` followed by a blank line and the text."}
 
-    AddProductIssueCommentResponse:
+    AddProductDiscussionCommentResponse:
       type: object
       properties:
         comment:
-          $ref: '#/components/schemas/ProductIssueComment'
+          $ref: '#/components/schemas/ProductDiscussionComment'
         command:
           $ref: '#/components/schemas/GitHubCommand'
 
-    SetProductIssueBoardStatusRequest:
+    SetProductDiscussionBoardStatusRequest:
       type: object
       additionalProperties: false
       required: [status]
       properties:
         status: {type: string, enum: [WAITING_ON_PRODUCT_TEAM]}
 
-    ProductIssueStatusEvent:
+    ProductDiscussionStatusEvent:
       type: object
       properties:
         id: {type: string, format: uuid}
@@ -34548,9 +34548,9 @@ components:
         source: {type: string, enum: [WEBHOOK, RECONCILE, BACKFILL, PORTAL]}
         rawStatus: {type: string, nullable: true}
 
-    ProductIssueDetail:
+    ProductDiscussionDetail:
       allOf:
-        - $ref: '#/components/schemas/ProductIssueSummary'
+        - $ref: '#/components/schemas/ProductDiscussionSummary'
         - type: object
           properties:
             openedByEmail: {type: string, nullable: true}
@@ -34583,12 +34583,12 @@ components:
               type: array
               description: The latest 200 comments, oldest first; deleted comments are left out.
               items:
-                $ref: '#/components/schemas/ProductIssueComment'
+                $ref: '#/components/schemas/ProductDiscussionComment'
             conversationTruncated: {type: boolean}
             statusHistory:
               type: array
               items:
-                $ref: '#/components/schemas/ProductIssueStatusEvent'
+                $ref: '#/components/schemas/ProductDiscussionStatusEvent'
             commands:
               type: array
               description: Every PENDING or FAILED write-back command of the issue plus the 10 newest others, newest first.
@@ -34612,7 +34612,7 @@ components:
                 enum: [OPEN, IN_PROGRESS, WAITING_ON_PRODUCT_TEAM, WAITING_ON_CS, REOPENED, RESOLVED, CLOSED, OTHER]
             owner: {type: string}
             repository: {type: string}
-            unmatched: {type: boolean, description: "Only product issues with no active case link."}
+            unmatched: {type: boolean, description: "Only product discussions with no active case link."}
             query: {type: string, maxLength: 200}
             mine:
               type: boolean
@@ -34639,7 +34639,7 @@ components:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/ProductIssueSummary'
+            $ref: '#/components/schemas/ProductDiscussionSummary'
         total: {type: integer}
         limit: {type: integer}
         offset: {type: integer}
@@ -39675,11 +39675,11 @@ components:
             `not_failed` (409) and `unsupported_status` (400), and `idempotency_key_reused` (409; the key
             was used for another kind of action), and, on
             POST /cases/{id}/product-work-items/links, `case_closed`, `issue_resolved`, `link_inactive`
-            (409: the case is closed, the product issue is resolved or closed, or its GitHub link is inactive)
+            (409: the case is closed, the product discussion is resolved or closed, or its GitHub link is inactive)
             and `request_in_progress` (409: the issue is being registered from a case right now; retry
             shortly), on DELETE /cases/{id}/product-work-items/{workItemId}/link, `originating_link` (409: the
             link the issue was raised with is never removed), and `already_linked` is no longer returned (a
-            product issue may be linked to many cases), and, on POST /incidents,
+            product discussion may be linked to many cases), and, on POST /incidents,
             `incident_assignment_group_not_allowed` (400: an assignmentGroupId that is
             not an assignable active group; nothing created), and, on POST
             /incidents/{id}/specialist-handoffs, `incident_handoff_needs_assignee` (409:
@@ -46264,7 +46264,7 @@ components:
         more:
           type: boolean
           description: True while projects are left; call again with nextCursor. False once every project is done.
-    ProductIssueReconcileRequest:
+    ProductDiscussionReconcileRequest:
       type: object
       additionalProperties: false
       properties:
@@ -46277,7 +46277,7 @@ components:
           maximum: 500
           default: 200
           description: The most board items and linked issues one call works on.
-    ProductIssueReconcileResponse:
+    ProductDiscussionReconcileResponse:
       type: object
       required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, failed, nextCursor, more]
       properties:
@@ -46308,7 +46308,7 @@ components:
         retryAfterSeconds:
           type: integer
           description: Present when the engineering entity answered 429; the call stopped and the caller should wait this long or give up for the day.
-    ProductIssueBackfillRequest:
+    ProductDiscussionBackfillRequest:
       type: object
       additionalProperties: false
       required: [owner, repository]
@@ -46335,7 +46335,7 @@ components:
           maximum: 3650
           default: 180
           description: Closed issues count only when closed within this many days; fixed by the first call of a run.
-    ProductIssueBackfillResponse:
+    ProductDiscussionBackfillResponse:
       type: object
       required: [dryRun, considered, wouldCreateMatched, wouldCreateUnmatched, createdMatched, createdUnmatched, alreadyKnown, skippedPatch, skippedPullRequest, commentsWritten, statusEventsWritten, failed, failedIssueNumbers, nextCursor, more]
       properties:

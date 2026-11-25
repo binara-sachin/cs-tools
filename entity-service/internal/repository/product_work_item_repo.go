@@ -109,7 +109,7 @@ type GitHubIssueRef struct {
 	NodeID, HTMLURL   string
 }
 
-// RegisterParams are the arguments of RegisterProductIssue and RegisterUntrackedPatch.
+// RegisterParams are the arguments of RegisterProductDiscussion and RegisterUntrackedPatch.
 type RegisterParams struct {
 	RequestID string
 	CaseID    string
@@ -123,7 +123,7 @@ type RegisterParams struct {
 	// the detail read failed.
 	GitHubCreatedOn *time.Time
 
-	// Product issue only.
+	// Product discussion only.
 	Title          string
 	Priority       string
 	Category       string
@@ -144,7 +144,7 @@ type RegisterOutcome struct {
 	// Replayed is true when the request was already COMPLETED (a concurrent or
 	// earlier attempt won) and nothing was written; Response is then the stored one.
 	Replayed bool
-	// WorkItemID and Number name the registered product issue (RegisterProductIssue).
+	// WorkItemID and Number name the registered product discussion (RegisterProductDiscussion).
 	WorkItemID, Number string
 }
 
@@ -157,18 +157,18 @@ type ProductWorkItemRepository interface {
 	// lock on (case, key).
 	BeginCreationRequest(ctx context.Context, p BeginCreationParams) (CreationRequest, error)
 	// IssueClaimed reports whether a GitHub issue is already recorded against any
-	// creation request or product issue, so adoption never takes another's.
+	// creation request or product discussion, so adoption never takes another's.
 	IssueClaimed(ctx context.Context, owner, repository string, number int) (bool, error)
 	RecordGitHubCreated(ctx context.Context, requestID, actor string, ref GitHubIssueRef) error
 	// RecordOutcome records a failure: definite true marks the request FAILED (the
 	// issue certainly was not created); false leaves it PENDING with the note, so
 	// the next attempt looks for the issue before creating again.
 	RecordOutcome(ctx context.Context, requestID, actor, note string, definite bool) error
-	// RegisterProductIssue writes the product issue, its GitHub link and its case
+	// RegisterProductDiscussion writes the product discussion, its GitHub link and its case
 	// link in one transaction and records work_item_id on the request (status stays
 	// GITHUB_CREATED). If the request already has a work item it writes nothing and
 	// returns that one, so a retry never inserts a second.
-	RegisterProductIssue(ctx context.Context, p RegisterParams) (RegisterOutcome, error)
+	RegisterProductDiscussion(ctx context.Context, p RegisterParams) (RegisterOutcome, error)
 	// CompleteRequest marks the request COMPLETED with the stored response, after the
 	// case's work note (and patch tag) were written through the case service.
 	CompleteRequest(ctx context.Context, p RegisterParams) (RegisterOutcome, error)
@@ -381,14 +381,14 @@ func lockedRequest(ctx context.Context, tx pgx.Tx, p RegisterParams) (done *Regi
 	return nil, workItemID, nil
 }
 
-// RegisterProductIssue implements ProductWorkItemRepository: the product issue, its
+// RegisterProductDiscussion implements ProductWorkItemRepository: the product discussion, its
 // GitHub link and its case link in one transaction, and work_item_id on the request
 // (status stays GITHUB_CREATED until CompleteRequest). It never sets a
 // work_item.github_* column: migration 0206's trigger would forward the case's
 // comments to the product repository.
-func (r *productWorkItemRepo) RegisterProductIssue(ctx context.Context, p RegisterParams) (RegisterOutcome, error) {
+func (r *productWorkItemRepo) RegisterProductDiscussion(ctx context.Context, p RegisterParams) (RegisterOutcome, error) {
 	if strings.TrimSpace(p.CaseID) == "" {
-		return RegisterOutcome{}, &apierror.ValidationError{Msg: "A case is required to register a product issue."}
+		return RegisterOutcome{}, &apierror.ValidationError{Msg: "A case is required to register a product discussion."}
 	}
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (RegisterOutcome, error) {
@@ -406,7 +406,7 @@ func (r *productWorkItemRepo) RegisterProductIssue(ctx context.Context, p Regist
 			}
 			return RegisterOutcome{WorkItemID: existing, Number: number}, nil
 		}
-		workItemID, number, err := insertProductIssueRows(ctx, tx, productIssueRows{
+		workItemID, number, err := insertProductDiscussionRows(ctx, tx, productDiscussionRows{
 			CaseID: p.CaseID, Actor: p.ActorEmail, Title: p.Title, Priority: p.Priority, Category: p.Category,
 			OpenedByEmail: p.ActorEmail, ABTTeam: p.ABTTeam, PublicIssueURL: p.PublicIssueURL,
 			Issue: p.Issue, Labels: p.Labels, Description: p.Description, GitHubCreatedOn: p.GitHubCreatedOn, LinkSource: "CREATION",
@@ -466,14 +466,14 @@ func (r *productWorkItemRepo) CompleteRequest(ctx context.Context, p RegisterPar
 	})
 }
 
-// ErrGitHubIssueAlreadyLinked is returned by insertProductIssueRows when the
+// ErrGitHubIssueAlreadyLinked is returned by insertProductDiscussionRows when the
 // GitHub issue (or its node id) already has a github_issue_link row.
 var ErrGitHubIssueAlreadyLinked = errors.New("github issue already linked to a work item")
 
-// productIssueRows is everything the shared product issue insert writes: the
-// work_item copied from the case, product_issue, github_issue_link and the
+// productDiscussionRows is everything the shared product discussion insert writes: the
+// work_item copied from the case, product_discussion, github_issue_link and the
 // AFFECTS link to the case.
-type productIssueRows struct {
+type productDiscussionRows struct {
 	CaseID, Actor, Title, Priority, Category string
 	OpenedByEmail, ABTTeam, PublicIssueURL   string
 	Issue                                    GitHubIssueRef
@@ -495,21 +495,21 @@ type productIssueRows struct {
 	ResolveOpenedByUser bool
 }
 
-// errProductIssueCaseRequired is returned when a product issue is registered
+// errProductDiscussionCaseRequired is returned when a product discussion is registered
 // with no case and without asking for an unmatched one.
-var errProductIssueCaseRequired = errors.New("a case id is required to register a product issue (Unmatched was not set)")
+var errProductDiscussionCaseRequired = errors.New("a case id is required to register a product discussion (Unmatched was not set)")
 
-// insertProductIssueRows writes the four rows of a product issue inside tx (three
+// insertProductDiscussionRows writes the four rows of a product discussion inside tx (three
 // when Unmatched: an unmatched issue has no case, so no account, project or
 // AFFECTS link) and
-// returns the new work item's id and PI number. It never sets a work_item.github_*
+// returns the new work item's id and PD number. It never sets a work_item.github_*
 // column (migration 0206's trigger would push the case's comments to the
 // repository). A github_issue_link unique violation (23505) is
 // ErrGitHubIssueAlreadyLinked; the transaction is then unusable and the caller
 // must return the error so it rolls back.
-func insertProductIssueRows(ctx context.Context, tx pgx.Tx, in productIssueRows) (workItemID, number string, err error) {
+func insertProductDiscussionRows(ctx context.Context, tx pgx.Tx, in productDiscussionRows) (workItemID, number string, err error) {
 	if in.Unmatched != (in.CaseID == "") {
-		return "", "", errProductIssueCaseRequired
+		return "", "", errProductDiscussionCaseRequired
 	}
 	if in.Description != nil && *in.Description == "" {
 		in.Description = nil // an empty body is stored as NULL, as the update paths do
@@ -519,12 +519,12 @@ func insertProductIssueRows(ctx context.Context, tx pgx.Tx, in productIssueRows)
 		// no AFFECTS link; the issue shows up in the unmatched list.
 		err = tx.QueryRow(ctx, `
 			INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type, description)
-			VALUES (NOW(), NOW(), $1, $1, next_work_item_number('PRODUCT_ISSUE'), $2, 'PRODUCT_ISSUE', $3)
+			VALUES (NOW(), NOW(), $1, $1, next_work_item_number('PRODUCT_DISCUSSION'), $2, 'PRODUCT_DISCUSSION', $3)
 			RETURNING id::TEXT, number`, in.Actor, in.Title, in.Description).Scan(&workItemID, &number)
 	} else {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type, account_id, project_id, description)
-			SELECT NOW(), NOW(), $2, $2, next_work_item_number('PRODUCT_ISSUE'), $3, 'PRODUCT_ISSUE', c.account_id, c.project_id, $4::text
+			SELECT NOW(), NOW(), $2, $2, next_work_item_number('PRODUCT_DISCUSSION'), $3, 'PRODUCT_DISCUSSION', c.account_id, c.project_id, $4::text
 			  FROM work_item c WHERE c.id = $1::uuid
 			RETURNING id::TEXT, number`, in.CaseID, in.Actor, in.Title, in.Description).Scan(&workItemID, &number)
 	}
@@ -532,15 +532,15 @@ func insertProductIssueRows(ctx context.Context, tx pgx.Tx, in productIssueRows)
 		return "", "", &apierror.NotFoundError{Msg: "case not found"}
 	}
 	if err != nil {
-		return "", "", fmt.Errorf("insert product issue work item: %w", err)
+		return "", "", fmt.Errorf("insert product discussion work item: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO product_issue (id, priority, category, opened_by_user_id, opened_by_email, abt_team, public_issue_url)
+		INSERT INTO product_discussion (id, priority, category, opened_by_user_id, opened_by_email, abt_team, public_issue_url)
 		VALUES ($1::uuid, NULLIF($2, ''), NULLIF($3, ''),
 		        CASE WHEN $7::boolean THEN (SELECT u.id FROM "user" u WHERE LOWER(u.email) = LOWER($4) ORDER BY u.id LIMIT 1) END,
 		        NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''))`,
 		workItemID, in.Priority, in.Category, in.OpenedByEmail, in.ABTTeam, in.PublicIssueURL, in.ResolveOpenedByUser); err != nil {
-		return "", "", fmt.Errorf("insert product issue: %w", err)
+		return "", "", fmt.Errorf("insert product discussion: %w", err)
 	}
 	if in.Labels == nil {
 		in.Labels = []string{} // labels must be a JSON array, never null

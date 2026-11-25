@@ -16,7 +16,7 @@
 
 // The internal-only work item guard: the Go denylist agrees with
 // work_item_type_is_internal_only() (migration 100029), and the guard refuses a
-// product issue's id while passing every other type. Skipped without
+// product discussion's id while passing every other type. Skipped without
 // ENTITY_TEST_DATABASE_URL.
 
 package repository
@@ -100,7 +100,7 @@ func TestWorkItemTypeGuard_RefusesOnlyInternalOnlyTypes(t *testing.T) {
 		}
 		return id
 	}
-	for typ, wantRefused := range map[string]bool{"PRODUCT_ISSUE": true, "CASE": false, "CHANGE_REQUEST": false, "INCIDENT": false} {
+	for typ, wantRefused := range map[string]bool{"PRODUCT_DISCUSSION": true, "CASE": false, "CHANGE_REQUEST": false, "INCIDENT": false} {
 		err := rejectInternalOnlyWorkItem(ctx, tx, insert(typ), "case not found")
 		var nfe *apierror.NotFoundError
 		if wantRefused != errors.As(err, &nfe) {

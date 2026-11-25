@@ -76,7 +76,7 @@ var rlsProtectedTables = []string{
 	"standard_change_proposal",
 	"standard_change_proposal_evidence",
 	"alert_mute_rule",
-	"product_issue",
+	"product_discussion",
 	"github_issue_link",
 	"work_item_link",
 	"work_item_status_event",

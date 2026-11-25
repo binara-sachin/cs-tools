@@ -39,9 +39,9 @@ import (
 
 const (
 	// GitHub's own limits: a title is at most 256 characters and a body at most 65,536.
-	maxProductIssueTitleChars = 256
-	maxProductIssueBodyChars  = 65536
-	maxIdempotencyKeyChars    = 200
+	maxProductDiscussionTitleChars = 256
+	maxProductDiscussionBodyChars  = 65536
+	maxIdempotencyKeyChars         = 200
 
 	msgProductRepoNotMapped = "No GitHub repository is mapped for this product."
 	msgProductTitleInvalid  = "A title of up to 256 characters is required."
@@ -50,7 +50,7 @@ const (
 	msgProductRateLimited   = "GitHub is limiting requests right now. Please try again shortly."
 	msgProductNotRecorded   = "The issue was created on GitHub but could not be recorded yet. Please retry the same request."
 
-	productWorkItemForbidden = "product issues are available to WSO2 staff only"
+	productWorkItemForbidden = "product discussions are available to WSO2 staff only"
 
 	// productRequestLease is how long a PENDING attempt that has recorded no
 	// outcome counts as still running. It must exceed productGitHubPhaseTimeout,
@@ -124,8 +124,8 @@ type productWorkItemService struct {
 	mappings productRepoMappingLister
 	cases    productWorkItemCases
 	access   AccessService
-	tagRule  ProductIssueCaseTagRule // nil: s_dip is not maintained (WithProductCaseTagRule)
-	sla      WorkItemSLAEngine       // nil: no SLA clock at creation (WithProductWorkItemSLA)
+	tagRule  ProductDiscussionCaseTagRule // nil: s_dip is not maintained (WithProductCaseTagRule)
+	sla      WorkItemSLAEngine            // nil: no SLA clock at creation (WithProductWorkItemSLA)
 }
 
 // NewProductWorkItemService constructs a ProductWorkItemService.
@@ -162,12 +162,12 @@ func hashProductRequest(req domain.CreateProductWorkItemRequest) string {
 }
 
 // productWorkItemKind is the kind a request creates: only Type/Patch is
-// untracked (patches have no work item yet); every other issue type is a product issue.
+// untracked (patches have no work item yet); every other issue type is a product discussion.
 func productWorkItemKind(req domain.CreateProductWorkItemRequest) string {
 	if strings.TrimSpace(req.IssueTypeLabel) == patchIssueTypeLabel {
 		return domain.ProductWorkItemKindUntrackedPatch
 	}
-	return domain.ProductWorkItemKindProductIssue
+	return domain.ProductWorkItemKindProductDiscussion
 }
 
 // CreateProductWorkItem implements ProductWorkItemService.
@@ -327,13 +327,13 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 		return &apierror.ServiceUnavailableError{Msg: msgProductNotRecorded}
 	}
 
-	// 1. Registration (product issue only): rows in one transaction, work_item_id
+	// 1. Registration (product discussion only): rows in one transaction, work_item_id
 	//    on the request, status still GITHUB_CREATED. A retry that finds a work
 	//    item already recorded skips this and never inserts a second one.
-	if kind == domain.ProductWorkItemKindProductIssue {
+	if kind == domain.ProductWorkItemKindProductDiscussion {
 		priority := ""
 		if strings.TrimSpace(req.IssueTypeLabel) == discussionIssueTypeLabel {
-			priority = productIssuePriority(githubPriorityLabel(req.PriorityLevel))
+			priority = productDiscussionPriority(githubPriorityLabel(req.PriorityLevel))
 		}
 		params.Title = req.Title
 		params.Priority = priority
@@ -343,11 +343,11 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 		// The labels as sent; if the mapping can no longer be resolved (a
 		// resumed registration), the issue's own.
 		if mapErr == nil {
-			params.Labels = buildProductIssueLabels(mappingLabelForLabels(mapping), req)
+			params.Labels = buildProductDiscussionLabels(mappingLabelForLabels(mapping), req)
 		} else {
 			params.Labels = detailLabels
 		}
-		out, err := s.repo.RegisterProductIssue(regCtx, params)
+		out, err := s.repo.RegisterProductDiscussion(regCtx, params)
 		if err != nil {
 			return domain.CreateProductWorkItemResponse{}, false, notRecorded("register", err)
 		}
@@ -391,11 +391,11 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 	//    creation), so a board that does not auto-add new issues still gets a
 	//    clock before the first status event or the daily reconciliation.
 	resp, created, err := s.storedResponse(out, !out.Replayed, cr.ID)
-	if err == nil && kind == domain.ProductWorkItemKindProductIssue {
+	if err == nil && kind == domain.ProductWorkItemKindProductDiscussion {
 		if s.sla != nil && resp.WorkItem != nil && resp.WorkItem.ID != "" {
 			slaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productCaseTagRuleTimeout)
 			if regErr := s.sla.RegisterWorkItemClocks(slaCtx, resp.WorkItem.ID); regErr != nil {
-				slog.ErrorContext(ctx, "product issue: SLA clock not registered at creation; the next status event or reconciliation registers it",
+				slog.ErrorContext(ctx, "product discussion: SLA clock not registered at creation; the next status event or reconciliation registers it",
 					"workItemId", resp.WorkItem.ID, "err", regErr)
 			}
 			cancel()
@@ -428,11 +428,11 @@ func validateProductWorkItemRequest(req *domain.CreateProductWorkItemRequest) er
 		return &apierror.ValidationError{Msg: "idempotencyKey is required and must be 1 to 200 characters."}
 	}
 	req.Title = strings.TrimSpace(req.Title)
-	if n := utf8.RuneCountInString(req.Title); n < 1 || n > maxProductIssueTitleChars {
+	if n := utf8.RuneCountInString(req.Title); n < 1 || n > maxProductDiscussionTitleChars {
 		return &apierror.ValidationError{Msg: msgProductTitleInvalid}
 	}
 	req.Description = strings.TrimSpace(req.Description)
-	if utf8.RuneCountInString(req.Description) > maxProductIssueBodyChars {
+	if utf8.RuneCountInString(req.Description) > maxProductDiscussionBodyChars {
 		return &apierror.ValidationError{Msg: msgProductBodyTooLong}
 	}
 	return nil
@@ -489,16 +489,16 @@ func (s *productWorkItemService) resolveRepository(ctx context.Context, c reposi
 func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
 	mapping domain.ProductRepoMapping, footerLabel string, cr repository.CreationRequest, email string, sentBody **string) (repository.GitHubIssueRef, error) {
 
-	footer := productIssueFooterContext{
+	footer := productDiscussionFooterContext{
 		Product: firstNonEmpty(kase.ProductSlug, kase.DisplayName, kase.ProductName),
 		Number:  kase.Number, InternalID: kase.InternalID, Team: kase.Team, OpenedBy: email,
 	}
-	body := buildProductIssueBody(req, footerLabel, footer)
-	if utf8.RuneCountInString(body) > maxProductIssueBodyChars {
+	body := buildProductDiscussionBody(req, footerLabel, footer)
+	if utf8.RuneCountInString(body) > maxProductDiscussionBodyChars {
 		s.recordOutcome(ctx, cr.ID, email, "refused before GitHub: body too long", ownsRow(cr))
 		return repository.GitHubIssueRef{}, &apierror.ValidationError{Msg: msgProductBodyTooLong}
 	}
-	labels := buildProductIssueLabels(mappingLabelForLabels(mapping), req)
+	labels := buildProductDiscussionLabels(mappingLabelForLabels(mapping), req)
 	owner, repoName := mapping.Owner, mapping.Repository
 
 	phaseCtx, cancel := context.WithTimeout(ctx, productGitHubPhaseTimeout)

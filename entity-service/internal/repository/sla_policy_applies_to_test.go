@@ -23,7 +23,7 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 )
 
-// A SERVICENOW-sourced row tagged applies_to = 'PRODUCT_ISSUE' whose start
+// A SERVICENOW-sourced row tagged applies_to = 'PRODUCT_DISCUSSION' whose start
 // condition would match a case must be invisible to ListCandidatePolicies (the
 // case and incident listing) and visible to ListFamilyCandidatePolicies.
 func TestSLAAppliesTo_FamilyRowIsolatedFromCaseListing(t *testing.T) {
@@ -56,8 +56,8 @@ func TestSLAAppliesTo_FamilyRowIsolatedFromCaseListing(t *testing.T) {
 		}
 	}
 	insert(untagged, "applies_to untagged", "SERVICENOW", nil)
-	insert(tagged, "applies_to tagged servicenow", "SERVICENOW", "PRODUCT_ISSUE")
-	insert(csmTagged, "applies_to tagged csm", "CSM", "PRODUCT_ISSUE")
+	insert(tagged, "applies_to tagged servicenow", "SERVICENOW", "PRODUCT_DISCUSSION")
+	insert(csmTagged, "applies_to tagged csm", "CSM", "PRODUCT_DISCUSSION")
 
 	has := func(refs []repository.SLAPolicyRef, id string) *repository.SLAPolicyRef {
 		for i := range refs {
@@ -82,20 +82,20 @@ func TestSLAAppliesTo_FamilyRowIsolatedFromCaseListing(t *testing.T) {
 		t.Errorf("ListCandidatePolicies returned a row tagged for another family")
 	}
 
-	fam, err := repo.ListFamilyCandidatePolicies(ctx, "RESPONSE", "PRODUCT_ISSUE")
+	fam, err := repo.ListFamilyCandidatePolicies(ctx, "RESPONSE", "PRODUCT_DISCUSSION")
 	if err != nil {
 		t.Fatalf("ListFamilyCandidatePolicies: %v", err)
 	}
 	if has(fam, tagged) == nil || has(fam, csmTagged) == nil {
 		t.Errorf("ListFamilyCandidatePolicies must return tagged rows whatever their source, got %d rows", len(fam))
 	}
-	if r := has(fam, tagged); r != nil && r.AppliesTo != "PRODUCT_ISSUE" {
-		t.Errorf("AppliesTo = %q, want PRODUCT_ISSUE", r.AppliesTo)
+	if r := has(fam, tagged); r != nil && r.AppliesTo != "PRODUCT_DISCUSSION" {
+		t.Errorf("AppliesTo = %q, want PRODUCT_DISCUSSION", r.AppliesTo)
 	}
 	if has(fam, untagged) != nil {
 		t.Errorf("ListFamilyCandidatePolicies returned an untagged row")
 	}
-	other, err := repo.ListFamilyCandidatePolicies(ctx, "WORKAROUND", "PRODUCT_ISSUE")
+	other, err := repo.ListFamilyCandidatePolicies(ctx, "WORKAROUND", "PRODUCT_DISCUSSION")
 	if err != nil {
 		t.Fatalf("ListFamilyCandidatePolicies(WORKAROUND): %v", err)
 	}

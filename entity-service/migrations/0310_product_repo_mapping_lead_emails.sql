@@ -14,7 +14,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 -- Phase 4 (dashboards and reports): the people who lead a product team and receive
--- the product issue report for that product. Set by SQL at deployment, like the board
+-- the product discussion report for that product. Set by SQL at deployment, like the board
 -- seed of 0304 (there is no write API). Never returned by GET /products/github-repo
 -- (that route has no access check); read only by the internal-only report routes.
 -- Idempotent.

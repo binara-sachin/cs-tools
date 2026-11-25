@@ -43,8 +43,8 @@ type CreateProductWorkItemRequest struct {
 
 // Product work item kinds (work_item_creation_request.kind).
 const (
-	ProductWorkItemKindProductIssue   = "PRODUCT_ISSUE"
-	ProductWorkItemKindUntrackedPatch = "UNTRACKED_PATCH"
+	ProductWorkItemKindProductDiscussion = "PRODUCT_DISCUSSION"
+	ProductWorkItemKindUntrackedPatch    = "UNTRACKED_PATCH"
 )
 
 // ProductWorkItemIssue is the GitHub issue part of the create answer; its shape

@@ -16,11 +16,11 @@
 
 -- sla_policy.applies_to names the policy family a row belongs to. NULL (every
 -- row today) keeps the existing behaviour: the case and incident resolvers
--- classify the row by its condition markers. A row tagged 'PRODUCT_ISSUE' is
+-- classify the row by its condition markers. A row tagged 'PRODUCT_DISCUSSION' is
 -- selected by that tag alone, and case and incident resolution never see it.
 -- No data is changed here.
 ALTER TABLE sla_policy ADD COLUMN IF NOT EXISTS applies_to TEXT NULL;
 
 ALTER TABLE sla_policy DROP CONSTRAINT IF EXISTS sla_policy_applies_to_check;
 ALTER TABLE sla_policy ADD CONSTRAINT sla_policy_applies_to_check
-    CHECK (applies_to IS NULL OR applies_to = 'PRODUCT_ISSUE');
+    CHECK (applies_to IS NULL OR applies_to = 'PRODUCT_DISCUSSION');

@@ -41,7 +41,7 @@ func (r *rawCapturingSync) SetServiceRequestSeverityFromIssue(context.Context, s
 	return domain.SetIssueSeverityResponse{}, nil
 }
 
-// The product issue branch reads fields IssuePayload does not carry, so the handler
+// The product discussion branch reads fields IssuePayload does not carry, so the handler
 // must hand the service the body it received, untouched.
 func TestGithubDeliveryHandler_PassesTheRawPayload(t *testing.T) {
 	svc := &rawCapturingSync{}

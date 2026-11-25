@@ -109,18 +109,18 @@ func routerWithGuard(t *testing.T, gitInternals bool, g internalOnlyWorkItemReje
 	return router
 }
 
-const guardedProductIssueID = "0190a4b0-0000-7000-8000-0000000000c1"
+const guardedProductDiscussionID = "0190a4b0-0000-7000-8000-0000000000c1"
 
 func TestCaseIDGuard_WiredOnlyWhenGitInternalsIsActive(t *testing.T) {
 	routes := []struct{ method, path string }{
-		{http.MethodPatch, "/cases/" + guardedProductIssueID},
-		{http.MethodPost, "/cases/" + guardedProductIssueID + "/comments"},
-		{http.MethodPost, "/cases/" + guardedProductIssueID + "/tags"},
-		{http.MethodGet, "/cases/" + guardedProductIssueID + "/escalations"},
-		{http.MethodPost, "/cases/" + guardedProductIssueID + "/comments/search"},
+		{http.MethodPatch, "/cases/" + guardedProductDiscussionID},
+		{http.MethodPost, "/cases/" + guardedProductDiscussionID + "/comments"},
+		{http.MethodPost, "/cases/" + guardedProductDiscussionID + "/tags"},
+		{http.MethodGet, "/cases/" + guardedProductDiscussionID + "/escalations"},
+		{http.MethodPost, "/cases/" + guardedProductDiscussionID + "/comments/search"},
 	}
 	t.Run("flag off: no route is wrapped, the lookup never runs", func(t *testing.T) {
-		g := &countingRejecter{refusal: map[string]bool{guardedProductIssueID: true}}
+		g := &countingRejecter{refusal: map[string]bool{guardedProductDiscussionID: true}}
 		router := routerWithGuard(t, false, g)
 		for _, rt := range routes {
 			rec := httptest.NewRecorder()
@@ -133,8 +133,8 @@ func TestCaseIDGuard_WiredOnlyWhenGitInternalsIsActive(t *testing.T) {
 			t.Fatalf("the guard ran %d times with the flag off", g.calls)
 		}
 	})
-	t.Run("flag on: a product issue id gets 404 on every wrapped route; another id passes", func(t *testing.T) {
-		g := &countingRejecter{refusal: map[string]bool{guardedProductIssueID: true}}
+	t.Run("flag on: a product discussion id gets 404 on every wrapped route; another id passes", func(t *testing.T) {
+		g := &countingRejecter{refusal: map[string]bool{guardedProductDiscussionID: true}}
 		router := routerWithGuard(t, true, g)
 		for _, rt := range routes {
 			rec := httptest.NewRecorder()

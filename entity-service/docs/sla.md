@@ -9,7 +9,7 @@ How entity-service stores and drives SLA clocks. Breach *alerting* (Chat/email) 
   `RESOLUTION`), `duration`, `schedule` (a calendar name; `WSO2 Business days` skips weekends, anything else is
   wall-clock), and five condition columns: `start_condition`, `stop_condition`, `pause_condition`,
   `resume_condition`, `cancel_condition`. `when_to_cancel` / `when_to_resume` say how cancel/resume are decided
-  (see below). `applies_to` (migration `0306`, nullable, only `PRODUCT_ISSUE` allowed) names an explicit policy
+  (see below). `applies_to` (migration `0306`, nullable, only `PRODUCT_DISCUSSION` allowed) names an explicit policy
   family: NULL rows (all today's) are classified by condition markers and are the only rows case and incident
   resolution list; a tagged row is listed only by its family's resolver and never reaches a case or incident.
 - **`sla`** (migration `0048`) — one row per clock instance: `work_item_id`, `sla_policy_id`, `stage`
@@ -50,11 +50,11 @@ arithmetic on the business calendar (`internal/businessdays`, `America/New_York`
 schedule uses is decided in one place, `internal/slacalendar` (`For`, `NonFlat`); any schedule it does not
 know is flat wall-clock time.
 
-## Product issues
+## Product discussions
 
-`PRODUCT_ISSUE` work items (internal GitHub issues raised from a case) run on the same engine through their own
-subject (`internal/service/sla_product_issue.go`, repository `sla_product_issue_repo.go`). Their policies are the
-three rows of migration `0307` (`applies_to = 'PRODUCT_ISSUE'`, source `CSM`): one RESOLUTION clock, P1 24h on
+`PRODUCT_DISCUSSION` work items (internal GitHub issues raised from a case) run on the same engine through their own
+subject (`internal/service/sla_product_discussion.go`, repository `sla_product_discussion_repo.go`). Their policies are the
+three rows of migration `0307` (`applies_to = 'PRODUCT_DISCUSSION'`, source `CSM`): one RESOLUTION clock, P1 24h on
 `CS 24x7`, P2 24h and P3 48h on `CS 12x5 IST` (Mon-Fri 09:00-21:00 Asia/Kolkata); no priority, no clock. Facts:
 `priority`, `state` (CLOSED when the GitHub issue is closed; REOPENED when a GitHub reopen is newer than the board's
 last move to Resolved/Closed; else the board status; OPEN when not on a board), `waits_on` (CS only for
@@ -66,7 +66,7 @@ WAITING_ON_CS), `github_state`, `category`. Only WAITING_ON_CS pauses; RESOLVED 
   ends with the link's current state when the history lacks it (backfill writes no close events).
 - A reopen gets a new clock back-dated to creation; resolved/closed time does not count. A priority change cancels
   the old clock and back-dates the new one. Rebuilds are serialised per work item (advisory lock).
-- Product-issue clocks are never published and never reach `/sla-status` (case-like types only).
+- Product-discussion clocks are never published and never reach `/sla-status` (case-like types only).
 
 ## Breach
 

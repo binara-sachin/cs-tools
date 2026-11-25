@@ -16,7 +16,7 @@
 
 -- case_tag_automation: the case tags the system added by itself, so the system
 -- never removes a tag a person added. One row per (case, tag label). The
--- s_dip rule (internal/service/product_issue_case_tags.go) inserts a row when it
+-- s_dip rule (internal/service/product_discussion_case_tags.go) inserts a row when it
 -- adds s_dip and deletes it when it removes the tag; a tag already on the case
 -- when the rule wants it is left unrecorded and stays manual. The row is only
 -- the system's claim: the rule also reads the case's current tags, so a row

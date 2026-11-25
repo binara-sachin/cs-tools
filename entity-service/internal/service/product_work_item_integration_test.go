@@ -150,12 +150,12 @@ func TestProductWorkItemIntegration(t *testing.T) {
 	req := domain.CreateProductWorkItemRequest{CaseID: pwiCaseID, IdempotencyKey: "pwi-key-1", Title: "Integration issue", Description: "It fails.",
 		IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/High", UpdateLevel: "U7"}
 
-	// --- the product issue ---
+	// --- the product discussion ---
 	resp, created, err := svc.CreateProductWorkItem(pwCtx(), req)
 	if err != nil || !created {
 		t.Fatalf("create: created=%v err=%v", created, err)
 	}
-	if resp.Kind != "PRODUCT_ISSUE" || resp.WorkItem == nil || !regexp.MustCompile(`^PI\d{7}$`).MatchString(resp.WorkItem.Number) {
+	if resp.Kind != "PRODUCT_DISCUSSION" || resp.WorkItem == nil || !regexp.MustCompile(`^PD\d{7}$`).MatchString(resp.WorkItem.Number) {
 		t.Fatalf("response = %+v", resp)
 	}
 	if resp.Issue.URL != "https://github.com/pwi-org/pwi-repo/issues/101" || resp.Issue.Repo != "pwi-org/pwi-repo" || resp.Issue.Number != 101 {
@@ -173,7 +173,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 			t.Errorf("body lacks %q: %q", want, body)
 		}
 	}
-	if d := piDetail(t, pool, resp.WorkItem.ID); d.Description == nil || *d.Description != body || d.IssueInfo == nil ||
+	if d := pdDetail(t, pool, resp.WorkItem.ID); d.Description == nil || *d.Description != body || d.IssueInfo == nil ||
 		strOrNil(d.IssueInfo.Product) != "pwi-1.2.3" || strOrNil(d.IssueInfo.ABTTeam) != "PWI CRE Team" || strOrNil(d.IssueInfo.UpdateLevel) != "U7" {
 		t.Errorf("creation must store the body sent to GitHub: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
 	}
@@ -190,19 +190,19 @@ func TestProductWorkItemIntegration(t *testing.T) {
 		FROM work_item WHERE id = $1::uuid`, wi).Scan(&typ, &subject, &account, &project, &ghNumber, &ghOwner, &ghRepo); err != nil {
 		t.Fatal(err)
 	}
-	if typ != "PRODUCT_ISSUE" || subject != "Integration issue" || account == nil || *account != pwiAccountID || project == nil || *project != pwiProjectID {
+	if typ != "PRODUCT_DISCUSSION" || subject != "Integration issue" || account == nil || *account != pwiAccountID || project == nil || *project != pwiProjectID {
 		t.Errorf("work_item = %s %q %v %v", typ, subject, account, project)
 	}
 	if ghNumber != nil || ghOwner != nil || ghRepo != nil {
 		t.Errorf("work_item.github_* must stay NULL (trigger 0206): %v %v %v", ghNumber, ghOwner, ghRepo)
 	}
 	var priority, category, openedBy, abt *string
-	if err := pool.QueryRow(context.Background(), `SELECT priority, category, opened_by_email, abt_team FROM product_issue WHERE id = $1::uuid`, wi).
+	if err := pool.QueryRow(context.Background(), `SELECT priority, category, opened_by_email, abt_team FROM product_discussion WHERE id = $1::uuid`, wi).
 		Scan(&priority, &category, &openedBy, &abt); err != nil {
 		t.Fatal(err)
 	}
 	if *priority != "P2" || *category != "Type/Discussion" || *openedBy != pwEmail || *abt != "PWI CRE Team" {
-		t.Errorf("product_issue = %v %v %v %v", *priority, *category, *openedBy, *abt)
+		t.Errorf("product_discussion = %v %v %v %v", *priority, *category, *openedBy, *abt)
 	}
 	var owner, repo, nodeID, htmlURL, state, labels string
 	var number int
@@ -233,7 +233,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 	// --- a replay creates nothing new ---
 	rows := func() [4]int {
 		return [4]int{
-			pwiCount(t, pool, `SELECT count(*) FROM work_item WHERE account_id = $1::uuid AND type = 'PRODUCT_ISSUE'`, pwiAccountID),
+			pwiCount(t, pool, `SELECT count(*) FROM work_item WHERE account_id = $1::uuid AND type = 'PRODUCT_DISCUSSION'`, pwiAccountID),
 			pwiCount(t, pool, `SELECT count(*) FROM github_issue_link gl JOIN work_item w ON w.id = gl.work_item_id WHERE w.account_id = $1::uuid`, pwiAccountID),
 			pwiCount(t, pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, pwiCaseID),
 			pwiCount(t, pool, `SELECT count(*) FROM work_item_creation_request WHERE case_id = $1::uuid`, pwiCaseID),
@@ -275,8 +275,8 @@ func TestProductWorkItemIntegration(t *testing.T) {
 			t.Errorf("after patch %d the case has %d patch tags, want 1", i+1, n)
 		}
 	}
-	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item WHERE account_id = $1::uuid AND type = 'PRODUCT_ISSUE'`, pwiAccountID); n != 1 {
-		t.Errorf("product issues = %d: an untracked patch must register no work item", n)
+	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item WHERE account_id = $1::uuid AND type = 'PRODUCT_DISCUSSION'`, pwiAccountID); n != 1 {
+		t.Errorf("product discussions = %d: an untracked patch must register no work item", n)
 	}
 	if n := pwiCount(t, pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE'`, pwiCaseID); n != 3 {
 		t.Errorf("work notes = %d, want 3 (one per filed issue)", n)
@@ -289,7 +289,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 // pwiCustomerCannotRead reads as a member of the case's project through the real
 // Scoped identity, on connections switched to the non-superuser csm_app role so
 // row-level security applies.
-func pwiCustomerCannotRead(t *testing.T, owner *pgxpool.Pool, productIssueID string) {
+func pwiCustomerCannotRead(t *testing.T, owner *pgxpool.Pool, productDiscussionID string) {
 	t.Helper()
 	cfg, err := pgxpool.ParseConfig(os.Getenv("ENTITY_TEST_DATABASE_URL"))
 	if err != nil {
@@ -318,13 +318,13 @@ func pwiCustomerCannotRead(t *testing.T, owner *pgxpool.Pool, productIssueID str
 		t.Fatalf("the member sees %d of the case, want 1 (the check is meaningless otherwise)", n)
 	}
 	for name, sql := range map[string]string{
-		"the product issue work item": `SELECT count(*) FROM work_item WHERE id = $1::uuid`,
-		"its product_issue row":       `SELECT count(*) FROM product_issue WHERE id = $1::uuid`,
-		"its GitHub link":             `SELECT count(*) FROM github_issue_link WHERE work_item_id = $1::uuid`,
-		"its case link":               `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid`,
-		"its creation request":        `SELECT count(*) FROM work_item_creation_request WHERE work_item_id = $1::uuid`,
+		"the product discussion work item": `SELECT count(*) FROM work_item WHERE id = $1::uuid`,
+		"its product_discussion row":       `SELECT count(*) FROM product_discussion WHERE id = $1::uuid`,
+		"its GitHub link":                  `SELECT count(*) FROM github_issue_link WHERE work_item_id = $1::uuid`,
+		"its case link":                    `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid`,
+		"its creation request":             `SELECT count(*) FROM work_item_creation_request WHERE work_item_id = $1::uuid`,
 	} {
-		if n := count(member, sql, productIssueID); n != 0 {
+		if n := count(member, sql, productDiscussionID); n != 0 {
 			t.Errorf("a customer session sees %s (%d rows)", name, n)
 		}
 	}
@@ -341,7 +341,7 @@ func TestProductWorkItemIntegration_RegistrationResumesWithoutASecondWorkItem(t 
 	pwiSeed(t, pool)
 	repo := repository.NewProductWorkItemRepository(repository.NewScoped(pool))
 	ctx := repository.WithSystemIdentity(context.Background())
-	cr, err := repo.BeginCreationRequest(ctx, repository.BeginCreationParams{CaseID: pwiCaseID, Key: "resume-1", Hash: "h", Kind: "PRODUCT_ISSUE", Actor: pwEmail, Lease: time.Minute})
+	cr, err := repo.BeginCreationRequest(ctx, repository.BeginCreationParams{CaseID: pwiCaseID, Key: "resume-1", Hash: "h", Kind: "PRODUCT_DISCUSSION", Actor: pwEmail, Lease: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestProductWorkItemIntegration_RegistrationResumesWithoutASecondWorkItem(t 
 	}
 	p := repository.RegisterParams{RequestID: cr.ID, CaseID: pwiCaseID, CaseKey: "resume-1", Actor: pwEmail, ActorEmail: pwEmail, Issue: ref, Title: "Resume",
 		Respond: func(id, n string) any { return map[string]string{"id": id, "n": n} }}
-	first, err := repo.RegisterProductIssue(ctx, p)
+	first, err := repo.RegisterProductDiscussion(ctx, p)
 	if err != nil || first.WorkItemID == "" {
 		t.Fatalf("first: %+v %v", first, err)
 	}
@@ -359,12 +359,12 @@ func TestProductWorkItemIntegration_RegistrationResumesWithoutASecondWorkItem(t 
 	if err := pool.QueryRow(ctx, `SELECT status FROM work_item_creation_request WHERE id = $1::uuid`, cr.ID).Scan(&status); err != nil || status != "GITHUB_CREATED" {
 		t.Fatalf("status after registration = %q %v, want GITHUB_CREATED", status, err)
 	}
-	second, err := repo.RegisterProductIssue(ctx, p)
+	second, err := repo.RegisterProductDiscussion(ctx, p)
 	if err != nil || second.WorkItemID != first.WorkItemID || second.Number != first.Number {
 		t.Fatalf("second: %+v %v", second, err)
 	}
-	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item WHERE account_id = $1::uuid AND type = 'PRODUCT_ISSUE'`, pwiAccountID); n != 1 {
-		t.Errorf("product issues = %d, want 1", n)
+	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item WHERE account_id = $1::uuid AND type = 'PRODUCT_DISCUSSION'`, pwiAccountID); n != 1 {
+		t.Errorf("product discussions = %d, want 1", n)
 	}
 }
 
@@ -376,7 +376,7 @@ func TestProductWorkItemIntegration_AmbiguousRowIsLeased(t *testing.T) {
 	repo := repository.NewProductWorkItemRepository(repository.NewScoped(pool))
 	ctx := repository.WithSystemIdentity(context.Background())
 	begin := func() repository.CreationRequest {
-		cr, err := repo.BeginCreationRequest(ctx, repository.BeginCreationParams{CaseID: pwiCaseID, Key: "amb-lease", Hash: "h", Kind: "PRODUCT_ISSUE", Actor: pwEmail,
+		cr, err := repo.BeginCreationRequest(ctx, repository.BeginCreationParams{CaseID: pwiCaseID, Key: "amb-lease", Hash: "h", Kind: "PRODUCT_DISCUSSION", Actor: pwEmail,
 			Lease: productRequestLease, AmbiguousLease: productAmbiguousLease})
 		if err != nil {
 			t.Fatal(err)

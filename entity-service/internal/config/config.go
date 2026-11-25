@@ -875,7 +875,7 @@ type Config struct {
 	// WOW, close) to deliver to GitHub. Runs only when git internals is active.
 	GitInternalsCommandInterval time.Duration
 	// GitInternalsBotLogins is GIT_INTERNALS_BOT_LOGINS (comma-separated): the
-	// portal's own GitHub accounts. A comment they post on a product issue is not
+	// portal's own GitHub accounts. A comment they post on a product discussion is not
 	// mirrored back as a new comment. github-project-automation[bot] is never
 	// ignored, even if listed (it sets every new issue's initial board status).
 	GitInternalsBotLogins []string

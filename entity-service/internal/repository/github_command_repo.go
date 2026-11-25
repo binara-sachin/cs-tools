@@ -28,7 +28,7 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
 )
 
-// The outbound half of the product issue write-back (migration 0309): portal
+// The outbound half of the product discussion write-back (migration 0309): portal
 // actions queued for GitHub in github_command, and what the worker records about
 // each attempt. Identity: the methods that serve a portal request (Insert*, Get,
 // ListForWorkItem, Retry) run under the caller's identity; the worker's (ClaimDue,
@@ -126,7 +126,7 @@ type PortalCommentResult struct {
 	Existed bool
 }
 
-// CommandLink is what the worker needs of a product issue's GitHub link.
+// CommandLink is what the worker needs of a product discussion's GitHub link.
 type CommandLink struct {
 	WorkItemID, Owner, Repository string
 	IssueNumber                   int
@@ -199,7 +199,7 @@ type GitHubCommandRepository interface {
 	// user's name, else first and last name; "" when unknown.
 	UserDisplayName(ctx context.Context, email string) (string, error)
 
-	// LinkForCommand reads the link fields the worker needs; ErrProductIssueLinkNotFound.
+	// LinkForCommand reads the link fields the worker needs; ErrProductDiscussionLinkNotFound.
 	LinkForCommand(ctx context.Context, workItemID string) (*CommandLink, error)
 	// SetBoardItemID stores the board item id found for the issue (that column
 	// only), under the link lock the webhook paths take.
@@ -700,12 +700,12 @@ func (r *githubCommandRepo) LinkForCommand(ctx context.Context, workItemID strin
 		         ORDER BY (m.board_project_number = l.board_project_number) DESC NULLS LAST, m.is_active DESC, m.board_project_number
 		         LIMIT 1)
 		  FROM github_issue_link l
-		  JOIN work_item wi ON wi.id = l.work_item_id AND wi.type = 'PRODUCT_ISSUE'
+		  JOIN work_item wi ON wi.id = l.work_item_id AND wi.type = 'PRODUCT_DISCUSSION'
 		 WHERE l.work_item_id = $1::uuid`, workItemID).
 		Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.NodeID, &l.BoardItemID, &l.BoardStatus,
 			&l.GitHubState, &l.LinkState, &l.BoardProjectNumber)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrProductIssueLinkNotFound
+		return nil, ErrProductDiscussionLinkNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("github command: read link: %w", err)

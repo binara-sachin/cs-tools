@@ -238,7 +238,7 @@ func taskSlaStageDisplay(raw string) *string {
 
 // SearchTaskSlas implements TaskSlaRepository.
 func (r *taskSlaRepo) SearchTaskSlas(ctx context.Context, taskIDs []string, limit, offset int) ([]domain.TaskSlaView, int, error) {
-	// Product-issue (internal-only) clocks are never served here.
+	// Product-discussion (internal-only) clocks are never served here.
 	where := "WHERE 1=1 AND (wi.type IS NULL OR NOT work_item_type_is_internal_only(wi.type))"
 	args := []any{}
 	if len(taskIDs) > 0 {

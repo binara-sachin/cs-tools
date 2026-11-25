@@ -31,7 +31,7 @@ import (
 )
 
 // Run against a real Postgres with migrations 0309 and 100031 applied; skipped
-// without ENTITY_TEST_DATABASE_URL. Each test makes its own product issue and
+// without ENTITY_TEST_DATABASE_URL. Each test makes its own product discussion and
 // deletes it (and, by cascade, its commands and comments) afterwards.
 
 type gcEnv struct {
@@ -71,12 +71,12 @@ func (e gcEnv) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// productIssue makes a PRODUCT_ISSUE work item with a link, removed at cleanup.
-func (e gcEnv) productIssue(t *testing.T) string {
+// productDiscussion makes a PRODUCT_DISCUSSION work item with a link, removed at cleanup.
+func (e gcEnv) productDiscussion(t *testing.T) string {
 	t.Helper()
 	id := e.scalar(t, `
 		INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type)
-		VALUES (NOW(), NOW(), 'test', 'test', next_work_item_number('PRODUCT_ISSUE'), 'gc test', 'PRODUCT_ISSUE')
+		VALUES (NOW(), NOW(), 'test', 'test', next_work_item_number('PRODUCT_DISCUSSION'), 'gc test', 'PRODUCT_DISCUSSION')
 		RETURNING id::text`)
 	t.Cleanup(func() {
 		_, _ = e.db.Exec(e.ctx, `DELETE FROM github_command WHERE work_item_id = $1::uuid`, id)
@@ -99,8 +99,8 @@ func gcPayload(kind string) json.RawMessage {
 
 func TestGitHubCommandRepo_InsertIdempotencyAndPendingConflict(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
-	other := e.productIssue(t)
+	wi := e.productDiscussion(t)
+	other := e.productDiscussion(t)
 
 	in := repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetState, Payload: gcPayload(repository.CommandSetState), IdempotencyKey: "k1", RequestedBy: "a@example.test"}
 	first, existed, err := e.repo.InsertCommand(e.ctx, in)
@@ -156,7 +156,7 @@ func TestGitHubCommandRepo_InsertIdempotencyAndPendingConflict(t *testing.T) {
 
 func TestGitHubCommandRepo_ClaimLease(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
+	wi := e.productDiscussion(t)
 	c, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetState, Payload: gcPayload(repository.CommandSetState), RequestedBy: "a"})
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +201,8 @@ func TestGitHubCommandRepo_ClaimLease(t *testing.T) {
 
 func TestGitHubCommandRepo_Outcomes(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
-	other := e.productIssue(t)
+	wi := e.productDiscussion(t)
+	other := e.productDiscussion(t)
 	mk := func(kind string) repository.GitHubCommand {
 		c, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: kind, Payload: gcPayload(kind), RequestedBy: "a"})
 		if err != nil {
@@ -320,8 +320,8 @@ func TestGitHubCommandRepo_Outcomes(t *testing.T) {
 
 func TestGitHubCommandRepo_PortalCommentAdoptAndSetID(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
-	other := e.productIssue(t)
+	wi := e.productDiscussion(t)
+	other := e.productDiscussion(t)
 
 	post := func(workItem, content, key string) repository.PortalCommentResult {
 		t.Helper()
@@ -424,9 +424,9 @@ func TestGitHubCommandRepo_PortalCommentAdoptAndSetID(t *testing.T) {
 
 func TestGitHubCommandRepo_LinkForCommand(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
+	wi := e.productDiscussion(t)
 	owner, repo := "gc-org-"+wi[:8], "gc-repo"
-	if _, err := e.repo.LinkForCommand(e.ctx, wi); !errors.Is(err, repository.ErrProductIssueLinkNotFound) {
+	if _, err := e.repo.LinkForCommand(e.ctx, wi); !errors.Is(err, repository.ErrProductDiscussionLinkNotFound) {
 		t.Fatalf("no link: err = %v", err)
 	}
 	e.exec(t, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id, board_status)
@@ -459,38 +459,38 @@ func TestGitHubCommandRepo_LinkForCommand(t *testing.T) {
 }
 
 func TestGitHubCommandRLS_InternalOnly(t *testing.T) {
-	ctx, tx := piTx(t)
-	if piScalar[int](t, ctx, tx, `SELECT count(*) FROM pg_roles WHERE rolname = 'csm_app'`) == 0 {
+	ctx, tx := pdTx(t)
+	if pdScalar[int](t, ctx, tx, `SELECT count(*) FROM pg_roles WHERE rolname = 'csm_app'`) == 0 {
 		t.Skip("role csm_app does not exist")
 	}
-	if piScalar[bool](t, ctx, tx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = 'csm_app'`) {
+	if pdScalar[bool](t, ctx, tx, `SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = 'csm_app'`) {
 		t.Skip("csm_app bypasses row-level security")
 	}
-	project := piScalar[string](t, ctx, tx, `INSERT INTO project (created_on, updated_on, created_by, updated_by, key)
+	project := pdScalar[string](t, ctx, tx, `INSERT INTO project (created_on, updated_on, created_by, updated_by, key)
 		VALUES (NOW(), NOW(), 'test', 'test', 'GCRLSKEY') RETURNING id::text`)
-	pi := piNewWorkItem(t, ctx, tx, "PRODUCT_ISSUE", "gc rls", project)
-	piExec(t, ctx, tx, `INSERT INTO github_command (work_item_id, kind, payload, requested_by) VALUES ($1, 'ADD_COMMENT', '{"body":"x"}', 't')`, pi)
-	piExec(t, ctx, tx, `GRANT SELECT, INSERT, UPDATE, DELETE ON github_command TO csm_app`)
+	pd := pdNewWorkItem(t, ctx, tx, "PRODUCT_DISCUSSION", "gc rls", project)
+	pdExec(t, ctx, tx, `INSERT INTO github_command (work_item_id, kind, payload, requested_by) VALUES ($1, 'ADD_COMMENT', '{"body":"x"}', 't')`, pd)
+	pdExec(t, ctx, tx, `GRANT SELECT, INSERT, UPDATE, DELETE ON github_command TO csm_app`)
 
-	piAsApp(t, ctx, tx, false, "gc-rls-customer@example.test", "{"+project+"}")
-	if n := piScalar[int](t, ctx, tx, `SELECT count(*) FROM github_command`); n != 0 {
+	pdAsApp(t, ctx, tx, false, "gc-rls-customer@example.test", "{"+project+"}")
+	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM github_command`); n != 0 {
 		t.Errorf("customer reads %d github_command rows, want 0", n)
 	}
-	e := piExpectError(ctx, tx, `INSERT INTO github_command (work_item_id, kind, payload, requested_by) VALUES ($1, 'SET_STATE', '{}', 't')`, pi)
+	e := pdExpectError(ctx, tx, `INSERT INTO github_command (work_item_id, kind, payload, requested_by) VALUES ($1, 'SET_STATE', '{}', 't')`, pd)
 	if e == nil || e.Code != "42501" {
 		t.Errorf("customer insert: %v, want 42501", e)
 	}
-	piBackToSuper(t, ctx, tx)
+	pdBackToSuper(t, ctx, tx)
 
-	piAsApp(t, ctx, tx, true, "", "")
-	if n := piScalar[int](t, ctx, tx, `SELECT count(*) FROM github_command WHERE work_item_id = $1`, pi); n != 1 {
+	pdAsApp(t, ctx, tx, true, "", "")
+	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM github_command WHERE work_item_id = $1`, pd); n != 1 {
 		t.Errorf("internal session reads %d rows, want 1", n)
 	}
 }
 
 func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
+	wi := e.productDiscussion(t)
 	e.exec(t, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id) VALUES ($1::uuid, 'o', 'r', 9, 'I_x')`, wi)
 
 	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "t", GitHubBody: "B", IdempotencyKey: "kk", RequestedBy: "u@example.test"})
@@ -532,7 +532,7 @@ func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T)
 		t.Fatalf("recorded after = %v %v", ok, err)
 	}
 
-	// LinkForCommand answers for a product issue only.
+	// LinkForCommand answers for a product discussion only.
 	if l, err := e.repo.LinkForCommand(e.ctx, wi); err != nil || l.Org != "o" || l.IssueNumber != 9 {
 		t.Fatalf("link: %+v %v", l, err)
 	}
@@ -568,7 +568,7 @@ func TestGitHubCommandRepo_UserDisplayName(t *testing.T) {
 
 func TestGitHubCommandRepo_IdempotencyKeyReusedAcrossKinds(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
+	wi := e.productDiscussion(t)
 	if _, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetState, Payload: gcPayload(repository.CommandSetState), IdempotencyKey: "same", RequestedBy: "u"}); err != nil {
 		t.Fatal(err)
 	}
@@ -586,7 +586,7 @@ func TestGitHubCommandRepo_IdempotencyKeyReusedAcrossKinds(t *testing.T) {
 
 func TestGitHubCommandRepo_BeginAttemptLeaseAndRetryKeepsDeliveryAttempted(t *testing.T) {
 	e := gcSetup(t)
-	wi := e.productIssue(t)
+	wi := e.productDiscussion(t)
 	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "c", GitHubBody: "c", RequestedBy: "u"})
 	if err != nil {
 		t.Fatal(err)

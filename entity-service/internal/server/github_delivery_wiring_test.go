@@ -58,13 +58,13 @@ func TestNewGithubDeliveryService(t *testing.T) {
 		t.Error("the ServiceNow data source must return the customer sync untouched")
 	}
 	// Flag on: wrapped, also when the customer sync is off (the route then exists for
-	// product issues only).
+	// product discussions only).
 	if got := newGithubDeliveryService(on, pool, inner); got == nil || got == service.GithubSyncService(inner) {
 		t.Error("flag on must wrap the customer sync")
 	}
 	got := newGithubDeliveryService(on, pool, nil)
 	if got == nil {
-		t.Fatal("flag on with the customer sync off must still serve product issues")
+		t.Fatal("flag on with the customer sync off must still serve product discussions")
 	}
 	if _, err := got.CreateServiceRequestFromIssue(context.Background(), domain.CreateServiceRequestFromIssueRequest{}); err == nil {
 		t.Error("the customer-only calls must refuse while the customer sync is off")

@@ -242,7 +242,7 @@ type SLAPolicyRef struct {
 	// AppliesTo is sla_policy.applies_to verbatim: "" for NULL (every row
 	// that exists today, classified by condition markers in the service
 	// layer), or the policy family a row is explicitly tagged with
-	// ("PRODUCT_ISSUE"). See ListCandidatePolicies/ListFamilyCandidatePolicies.
+	// ("PRODUCT_DISCUSSION"). See ListCandidatePolicies/ListFamilyCandidatePolicies.
 	AppliesTo string
 	// StartCondition/StopCondition/PauseCondition/ResumeCondition/
 	// CancelCondition are the raw sla_policy condition columns, exactly as
@@ -477,7 +477,7 @@ type SLAEngineRepository interface {
 	ListCandidatePolicies(ctx context.Context, target string) ([]SLAPolicyRef, error)
 
 	// ListFamilyCandidatePolicies is ListCandidatePolicies for a policy
-	// family named by sla_policy.applies_to (e.g. "PRODUCT_ISSUE"): the same
+	// family named by sla_policy.applies_to (e.g. "PRODUCT_DISCUSSION"): the same
 	// active/duration filters and id order, but selecting rows by
 	// applies_to = family and ignoring source. ListCandidatePolicies, for its
 	// part, returns only rows whose applies_to is NULL, so a family row is

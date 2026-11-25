@@ -30,20 +30,20 @@ import (
 // With git internals off (or no database, or the ServiceNow data source: the same
 // conditions as its other routes) it returns inner untouched, nil included, so
 // the route exists exactly when it did before and runs exactly the code it ran.
-// With it on, product issue deliveries are taken first; inner (nil when the
+// With it on, product discussion deliveries are taken first; inner (nil when the
 // customer repository sync is off) still gets everything else, so the old path
 // runs only when its own gate is on.
-func newGithubDeliveryService(cfg *config.Config, db *pgxpool.Pool, inner service.GithubSyncService, opts ...func(*service.ProductIssueDeliveries)) service.GithubSyncService {
+func newGithubDeliveryService(cfg *config.Config, db *pgxpool.Pool, inner service.GithubSyncService, opts ...func(*service.ProductDiscussionDeliveries)) service.GithubSyncService {
 	if !cfg.GitInternalsActive() || db == nil || cfg.DataSource == config.DataSourceServiceNow {
 		return inner
 	}
 	if len(cfg.GitInternalsBotLogins) == 0 {
-		slog.Warn("git internals: GIT_INTERNALS_BOT_LOGINS is empty; comments the portal posts on a product issue will be mirrored back as new comments until it lists the account(s) the engineering entity writes as")
+		slog.Warn("git internals: GIT_INTERNALS_BOT_LOGINS is empty; comments the portal posts on a product discussion will be mirrored back as new comments until it lists the account(s) the engineering entity writes as")
 	}
-	front := service.NewProductIssueDeliveries(
-		repository.NewProductIssueSyncRepository(repository.NewScoped(db)), cfg.GitInternalsBotLogins)
+	front := service.NewProductDiscussionDeliveries(
+		repository.NewProductDiscussionSyncRepository(repository.NewScoped(db)), cfg.GitInternalsBotLogins)
 	for _, o := range opts {
 		o(front)
 	}
-	return service.WithProductIssueDeliveries(inner, front)
+	return service.WithProductDiscussionDeliveries(inner, front)
 }

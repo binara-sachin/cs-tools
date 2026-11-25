@@ -66,20 +66,20 @@ func TestSLAPolicyResolver_FamilySubject_ListsByFamilyAndIgnoresMarkers(t *testi
 		}},
 		family: []repository.SLAPolicyRef{
 			// No case or incident marker at all: only the family tag selects it.
-			{ID: "fam", Name: "fam", Target: "RESPONSE", Duration: time.Hour, Source: "CSM", AppliesTo: "PRODUCT_ISSUE", StartCondition: "state=OPEN"},
+			{ID: "fam", Name: "fam", Target: "RESPONSE", Duration: time.Hour, Source: "CSM", AppliesTo: "PRODUCT_DISCUSSION", StartCondition: "state=OPEN"},
 		},
 	}
 	r := newSLAPolicyResolver(repo)
 
-	got, err := r.resolveSubject(context.Background(), "RESPONSE", familyTestSubject{family: "PRODUCT_ISSUE"})
+	got, err := r.resolveSubject(context.Background(), "RESPONSE", familyTestSubject{family: "PRODUCT_DISCUSSION"})
 	if err != nil {
 		t.Fatalf("resolveSubject: %v", err)
 	}
 	if len(got) != 1 || got[0].ID != "fam" {
 		t.Fatalf("got %+v, want exactly the family row", got)
 	}
-	if len(repo.legacyCalls) != 0 || len(repo.familyCalls) != 1 || repo.familyCalls[0] != "RESPONSE/PRODUCT_ISSUE" {
-		t.Errorf("legacy calls %v, family calls %v; want only RESPONSE/PRODUCT_ISSUE via the family list", repo.legacyCalls, repo.familyCalls)
+	if len(repo.legacyCalls) != 0 || len(repo.familyCalls) != 1 || repo.familyCalls[0] != "RESPONSE/PRODUCT_DISCUSSION" {
+		t.Errorf("legacy calls %v, family calls %v; want only RESPONSE/PRODUCT_DISCUSSION via the family list", repo.legacyCalls, repo.familyCalls)
 	}
 }
 

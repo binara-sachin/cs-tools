@@ -55,7 +55,7 @@ type Delivery struct {
 	ID      string
 	Event   string
 	Payload IssuePayload
-	// Raw is the delivery's body as forwarded, for the product issue branch, which
+	// Raw is the delivery's body as forwarded, for the product discussion branch, which
 	// reads fields Payload does not carry. Empty in tests that build a Delivery by hand.
 	Raw json.RawMessage
 }
