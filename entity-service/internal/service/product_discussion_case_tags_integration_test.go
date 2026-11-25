@@ -413,3 +413,17 @@ func TestCaseTagRuleIntegration_CustomerCannotReadTheRecord(t *testing.T) {
 		t.Errorf("a customer session inserted a record: %v", err)
 	}
 }
+
+// A Feature Request (category Type/Feature, no priority) has no SLA clock, yet it is
+// a product discussion like any other: it gets s_dip on its open case.
+func TestProductDiscussionCaseTagsIntegration_FeatureRequestGetsSDip(t *testing.T) {
+	e := newCTREnv(t)
+	a := e.issue("PICTR20", "OPEN", "OPEN")
+	e.exec(`UPDATE product_discussion SET category = 'Type/Feature', priority = NULL WHERE id = $1`, a)
+	e.link(a, ctrCase2ID, true)
+	e.applyIssue(a)
+	e.want("feature request", ctrCase2ID, 1, true, 1)
+	if n := e.count(`SELECT count(*) FROM sla WHERE work_item_id = $1::uuid`, a); n != 0 {
+		t.Errorf("sla rows on the feature request = %d, want 0", n)
+	}
+}
