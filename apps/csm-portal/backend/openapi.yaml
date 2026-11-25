@@ -31684,7 +31684,7 @@ components:
             them into the issue; an unknown hotFixReason is a 400 on every path.
         priorityLevel:
           type: string
-          description: GitHub priority label for a Discussion, per the Internal Issue Handling Policy. Sent as Priority/Immediate (P0), Priority/High (P1), Priority/Medium (P2) or Priority/Low (P3); the (Pn) form, for example Priority/Immediate(P0), is accepted too. Bare Priority/Immediate (etc.) is rewritten to the (Pn) form; any other value is applied as sent. Discussion also gets Type/Incident.
+          description: GitHub priority label for a Discussion, per the Internal Issue Handling Policy. Sent as Priority/Immediate(P0), Priority/High(P1), Priority/Medium(P2) or Priority/Low(P3). Bare Priority/Immediate (etc.) is rewritten to the (Pn) form; any other value is applied as sent. Discussion also gets Type/Incident.
         priorityJustification:
           type: string
           description: >
