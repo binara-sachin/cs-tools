@@ -21,10 +21,8 @@ import type { JSX } from "react";
 export const ORIGINATING_CASE_LABEL = "Created from this case";
 
 /**
- * Marks the case a product discussion was created from: an icon with a
- * tooltip, 14px (the body2 font size it sits beside) and in `info.main`, the
- * colour the status timeline gives the product team's side, so it reads apart
- * from plain text and from the primary-coloured links. Focusable so keyboard users get the tooltip, named for screen
+ * Marks the case a product discussion was created from: a small (12px) icon
+ * in `text.secondary` with a tooltip. Focusable so keyboard users get the tooltip, named for screen
  * readers, and it swallows clicks and keys so a clickable row does not open.
  */
 export default function OriginatingCaseIcon(): JSX.Element {
@@ -40,12 +38,12 @@ export default function OriginatingCaseIcon(): JSX.Element {
         sx={{
           display: "inline-flex",
           alignItems: "center",
-          color: "info.main",
+          color: "text.secondary",
           borderRadius: 0.5,
           "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
         }}
       >
-        <GitBranchPlus size={14} aria-hidden />
+        <GitBranchPlus size={12} aria-hidden />
       </Box>
     </Tooltip>
   );
