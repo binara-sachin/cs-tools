@@ -232,7 +232,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     parentState: backState,
   };
   const slaRow = productDiscussionSlaToRow(item.sla);
-  const descriptionAuthor = creatorOf(item) ?? "Issue description";
+  const descriptionAuthor = creatorOf(item) ?? "Discussion description";
 
   return (
     <ProductDiscussionActionsProvider item={item} ctx={ctx}>
@@ -329,7 +329,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
               when={item.createdOn}
               origin="GITHUB"
               body={item.description}
-              label="Issue description"
+              label="Discussion description"
             />
           )}
           {item.conversationTruncated && (

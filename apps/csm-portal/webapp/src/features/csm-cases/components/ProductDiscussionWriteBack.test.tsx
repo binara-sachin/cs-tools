@@ -346,7 +346,7 @@ describe("product discussion write-back", () => {
         pressItem(CLOSE);
         const confirm = await screen.findByText(/Close wso2\/product-is#12 on GitHub\?/);
         const dlg = confirm.closest('[role="dialog"]') as HTMLElement;
-        fireEvent.click(within(dlg).getByRole("button", { name: "Close issue" }));
+        fireEvent.click(within(dlg).getByRole("button", { name: "Close discussion" }));
         await waitFor(() => expect(postMock).toHaveBeenCalledTimes(n));
         await waitFor(() => expect(screen.queryByText(/on GitHub\?/)).toBeNull());
         await waitFor(() => expectEnabled(CLOSE));
@@ -377,7 +377,7 @@ describe("product discussion write-back", () => {
       const { qc } = renderDialog();
       await loaded();
       pressItem(CLOSE);
-      const dlg = await screen.findByRole("dialog", { name: "Close issue" });
+      const dlg = await screen.findByRole("dialog", { name: "Close discussion" });
       expect(within(dlg).getByRole("button", { name: "Cancel" })).toHaveFocus();
       await act(async () => {
         qc.setQueryData(["csm-product-work-item", "wi-1"], detail({ commands: [cmd({ id: "c6", kind: "SET_STATE" })] }));
@@ -618,7 +618,7 @@ describe("product discussion write-back", () => {
       expect(postMock).not.toHaveBeenCalled();
       const confirm = await screen.findByText(/Close wso2\/product-is#12 on GitHub\?/);
       const dlg = confirm.closest('[role="dialog"]') as HTMLElement;
-      fireEvent.click(within(dlg).getByRole("button", { name: "Close issue" }));
+      fireEvent.click(within(dlg).getByRole("button", { name: "Close discussion" }));
       await waitFor(() =>
         expect(postMock).toHaveBeenCalledWith(
           "/product-work-items/wi-1/close",

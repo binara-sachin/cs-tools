@@ -209,7 +209,7 @@ export function ProductDiscussionStateMenu({ item }: { item: ProductDiscussionDe
         onClose={confirm.onCancel}
         aria-labelledby="close-product-discussion-title"
       >
-        <DialogTitle id="close-product-discussion-title">Close issue</DialogTitle>
+        <DialogTitle id="close-product-discussion-title">Close discussion</DialogTitle>
         <DialogContent>
           <Typography variant="body2">
             Close {item.github.owner}/{item.github.repository}#{item.github.issueNumber} on GitHub?
@@ -231,7 +231,7 @@ export function ProductDiscussionStateMenu({ item }: { item: ProductDiscussionDe
             disabled={confirm.pending}
             sx={{ textTransform: "none" }}
           >
-            Close issue
+            Close discussion
           </Button>
         </DialogActions>
       </Dialog>

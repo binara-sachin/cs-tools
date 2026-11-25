@@ -152,7 +152,7 @@ function IssueList({ items, emptyMessage, showWocSince, onOpenIssue }: IssueList
       <Table size="small">
         <TableHead>
           <TableRow>
-            <TableCell>Issue</TableCell>
+            <TableCell>Discussion</TableCell>
             <TableCell>Product</TableCell>
             <TableCell>Status</TableCell>
             <TableCell>SLA</TableCell>
@@ -377,51 +377,51 @@ function DashboardBody({
         <KpiTile
           label="Open"
           value={t.open}
-          help="Issues open now: not resolved and not closed. As of the time shown above, not historical."
+          help="Discussions open now: not resolved and not closed. As of the time shown above, not historical."
         />
         <KpiTile
           label="Opened in period"
           value={t.openedInPeriod}
-          help="Issues opened on GitHub (or in the portal when GitHub has no date) during the selected period."
+          help="Discussions opened on GitHub (or in the portal when GitHub has no date) during the selected period."
         />
         <KpiTile
           label="Resolved in period"
           value={t.resolvedInPeriod}
           tone="success"
-          help="Issues resolved or closed during the selected period (the earlier of the GitHub close and the board's Resolved move)."
+          help="Discussions resolved or closed during the selected period (the earlier of the GitHub close and the board's Resolved move)."
         />
         <KpiTile
           label="Waiting on CS"
           value={t.waitingOnCs}
           tone={t.waitingOnCs > 0 ? "warning" : "default"}
-          help="Open issues where the product team is waiting for a reply from CS (their SLA clock is paused)."
+          help="Open discussions where the product team is waiting for a reply from CS (their SLA clock is paused)."
         />
         <KpiTile
           label="Waiting on product team"
           value={t.waitingOnProductTeam}
-          help="Open issues where the next move belongs to the product team."
+          help="Open discussions where the next move belongs to the product team."
         />
         <KpiTile
           label="SLA compliance"
           value={percentText(t.compliancePercentage)}
           tone={t.compliancePercentage !== null && t.compliancePercentage < 80 ? "error" : "default"}
-          help={`Issues whose SLA clock finished in the period: ${t.slaMet} met, ${t.slaBreached} breached. Met divided by met plus breached; empty when none finished.`}
+          help={`Discussions whose SLA clock finished in the period: ${t.slaMet} met, ${t.slaBreached} breached. Met divided by met plus breached; empty when none finished.`}
         />
         <KpiTile
           label="Breached open"
           value={t.openBySla.breached}
           tone={t.openBySla.breached > 0 ? "error" : "default"}
-          help={`Open issues by SLA now: ${slaBreakdown(t.openBySla)}.`}
+          help={`Open discussions by SLA now: ${slaBreakdown(t.openBySla)}.`}
         />
         <KpiTile
           label="Unmatched open"
           value={t.unmatchedOpen}
-          help="Open issues with no active link to a case, so no case to blame the wait on."
+          help="Open discussions with no active link to a case, so no case to blame the wait on."
         />
         <KpiTile
           label="Non-standard column"
           value={t.nonStandardColumnOpen}
-          help="Open issues sitting in a project board column outside the standard set; they are counted as open but not as waiting on anyone."
+          help="Open discussions sitting in a project board column outside the standard set; they are counted as open but not as waiting on anyone."
         />
       </Box>
 
@@ -439,13 +439,13 @@ function DashboardBody({
         />
       </SectionCard>
 
-      <SectionCard title="By product" subtitle="A product is found from the issue's repository; Unmapped means no product maps to it.">
+      <SectionCard title="By product" subtitle="A product is found from the discussion's repository; Unmapped means no product maps to it.">
         <ByProductTable data={data} />
       </SectionCard>
 
       <SectionCard
         title="Waiting on CS: age"
-        subtitle="Calendar time since each open issue started waiting on CS, as of now."
+        subtitle="Calendar time since each open discussion started waiting on CS, as of now."
       >
         <DashboardBarChart
           slices={ageingSlices}
@@ -457,7 +457,7 @@ function DashboardBody({
         <Typography variant="subtitle2">Waiting longest</Typography>
         <IssueList
           items={data.wocAgeing.oldest}
-          emptyMessage="No issues are waiting on CS."
+          emptyMessage="No discussions are waiting on CS."
           showWocSince
           onOpenIssue={onOpenIssue}
         />
@@ -488,7 +488,7 @@ function DashboardBody({
       <SectionCard title="SLA breached, still open" subtitle="Highest SLA consumption first.">
         <IssueList
           items={data.breachedOpen}
-          emptyMessage="No open issue has breached its SLA."
+          emptyMessage="No open discussion has breached its SLA."
           onOpenIssue={onOpenIssue}
         />
       </SectionCard>

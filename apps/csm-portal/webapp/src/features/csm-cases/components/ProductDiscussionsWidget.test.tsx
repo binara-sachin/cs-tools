@@ -128,7 +128,7 @@ describe("ProductDiscussionsWidget", () => {
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await screen.findByText("product-is#12");
     const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
-    expect(headers).toEqual(["Issue", "Status", "Last activity", "Actions"]);
+    expect(headers).toEqual(["Discussion", "Status", "Last activity", "Actions"]);
   });
 
   it("renders rows with status labels, repo#number, link state and no GitHub link", async () => {
@@ -259,17 +259,17 @@ describe("ProductDiscussionsWidget — linking and unlinking", () => {
     getMock.mockResolvedValue({ items: [row()] });
     const { unmount } = renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
     await screen.findByText("product-is#12");
-    expect(screen.queryByRole("button", { name: "Link existing issue" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Link existing discussion" })).not.toBeInTheDocument();
     unmount();
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
-    expect(await screen.findByRole("button", { name: "Link existing issue" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Link existing discussion" })).toBeInTheDocument();
   });
 
   it("offers the link button in the empty state too", async () => {
     getMock.mockResolvedValue({ items: [] });
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" canWrite />);
     await screen.findByText("No product discussions linked to this case.");
-    expect(screen.getAllByRole("button", { name: "Link existing issue" })).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Link existing discussion" })).toHaveLength(2);
   });
 
   it("marks the originating row 'Raised here' with no unlink button, even without canWrite", async () => {

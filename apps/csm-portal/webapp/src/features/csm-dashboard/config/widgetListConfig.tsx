@@ -878,7 +878,7 @@ function ProductDiscussionWidgetList({ items, isLoading }: WidgetListRendererPro
       isLoading={isLoading}
       emptyMessage="No product discussions match this widget's filters."
       columns={[
-        { label: "Issue", width: "minmax(160px, 3fr)" },
+        { label: "Discussion", width: "minmax(160px, 3fr)" },
         { label: "Status", width: "minmax(110px, 1.2fr)" },
         { label: "SLA", width: "minmax(90px, 1fr)" },
         { label: "Case", width: "minmax(100px, 1fr)" },

@@ -343,9 +343,9 @@ describe("ProductDiscussionDashboardPage", () => {
     });
     renderPage();
     expect(await screen.findByText("No product discussions in this period.")).toBeInTheDocument();
-    expect(screen.getByText("No issues are waiting on CS.")).toBeInTheDocument();
+    expect(screen.getByText("No discussions are waiting on CS.")).toBeInTheDocument();
     expect(screen.getByText("No cases are blocked by a product team.")).toBeInTheDocument();
-    expect(screen.getByText("No open issue has breached its SLA.")).toBeInTheDocument();
+    expect(screen.getByText("No open discussion has breached its SLA.")).toBeInTheDocument();
     expect(within(screen.getByTestId("pd-kpi-SLA compliance")).getByText("—")).toBeInTheDocument();
   });
 

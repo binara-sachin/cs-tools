@@ -482,7 +482,7 @@ describe("ProductDiscussionDetailPage", () => {
       expect(body).toHaveStyle({ whiteSpace: "pre-wrap" });
       expect(document.querySelector("b")).toBeNull();
       const entry = body.parentElement as HTMLElement;
-      expect(within(entry).getByText("Issue description")).toBeInTheDocument();
+      expect(within(entry).getByText("Discussion description")).toBeInTheDocument();
       expect(within(entry).getByText("gh-alice")).toBeInTheDocument();
       expect(
         body.compareDocumentPosition(screen.getByText("a comment")) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -504,7 +504,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail(over));
       renderPage();
       await screen.findByText("Login fails");
-      expect(screen.queryByText("Issue description")).toBeNull();
+      expect(screen.queryByText("Discussion description")).toBeNull();
       expect(screen.getByText("No comments yet.")).toBeInTheDocument();
     });
   });
@@ -639,7 +639,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail({ description: "text", openedByEmail: " ", issueInfo: info("") }));
       renderPage();
       const entry = (await screen.findByText("text")).parentElement as HTMLElement;
-      expect(within(entry).getAllByText("Issue description").length).toBeGreaterThan(0);
+      expect(within(entry).getAllByText("Discussion description").length).toBeGreaterThan(0);
       expect(screen.getByText("Created by").parentElement).toHaveTextContent("—");
     });
   });

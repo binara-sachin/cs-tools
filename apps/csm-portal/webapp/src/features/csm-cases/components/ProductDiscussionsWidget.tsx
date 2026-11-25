@@ -66,7 +66,7 @@ const visuallyHidden = {
   whiteSpace: "nowrap",
 } as const;
 
-const PRODUCT_DISCUSSIONS_COLUMNS = ["Issue", "Status", "Last activity"];
+const PRODUCT_DISCUSSIONS_COLUMNS = ["Discussion", "Status", "Last activity"];
 const COLUMN_COUNT = PRODUCT_DISCUSSIONS_COLUMNS.length + 1;
 
 /** Confirm dialog; its own component so the mutation exists only while it is open. */
@@ -133,7 +133,7 @@ function LinkExistingButton({ onClick }: { onClick: () => void }): JSX.Element {
       onClick={onClick}
       sx={{ textTransform: "none" }}
     >
-      Link existing issue
+      Link existing discussion
     </Button>
   );
 }
