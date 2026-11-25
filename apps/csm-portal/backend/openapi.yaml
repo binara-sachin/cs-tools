@@ -7481,6 +7481,7 @@ paths:
         It also carries `description` (the GitHub issue body, verbatim untrusted text or null) and `issueInfo`
         (`product`, `updateLevel`, `wso2CaseId`, `caseNumber`, `publicGitIssue`, `abtTeam`, `openedBy`, each a string or null,
         parsed from the body's footer; the object is null when the body has none), passed through from the entity service.
+        Each conversation entry also carries `lastEditedOn` (date-time or null: when the comment was last edited on GitHub), passed through from the entity service.
         Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link.
       operationId: getProductWorkItem
       security:

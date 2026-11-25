@@ -34486,6 +34486,7 @@ components:
         author: {type: string, description: "The comment's created_by."}
         body: {type: string}
         createdOn: {type: string, format: date-time}
+        lastEditedOn: {type: string, format: date-time, nullable: true, description: "When the comment was last edited on GitHub; null if never edited."}
         origin: {type: string, nullable: true, enum: [PORTAL, GITHUB], description: "Null for a comment with no GitHub reference."}
         githubCommentId: {type: integer, format: int64, nullable: true}
         authorLogin: {type: string, nullable: true}
@@ -34563,7 +34564,7 @@ components:
               nullable: true
               description: >-
                 The GitHub issue body as last known (at creation, or from a webhook or reconciliation), verbatim. Untrusted
-                text: render it as Markdown/plain text, never as HTML. Null when none is stored yet (an issue linked before
+                text: render it as sanitized GitHub-flavoured Markdown, never as raw HTML. Null when none is stored yet (an issue linked before
                 the body was kept is filled by the next reconciliation) or the issue has no body.
             issueInfo:
               type: object

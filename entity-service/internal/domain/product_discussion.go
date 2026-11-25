@@ -147,6 +147,8 @@ type ProductDiscussionComment struct {
 	Author    string    `json:"author"`
 	Body      string    `json:"body"`
 	CreatedOn time.Time `json:"createdOn"`
+	// LastEditedOn is when the comment was last edited on GitHub (comment.last_edited_at); null if never.
+	LastEditedOn *time.Time `json:"lastEditedOn"`
 	// Origin is PORTAL or GITHUB, null for a comment with no comment_github_ref.
 	Origin          *string `json:"origin"`
 	GitHubCommentID *int64  `json:"githubCommentId"`

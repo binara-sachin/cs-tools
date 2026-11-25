@@ -290,8 +290,8 @@ func (r *productDiscussionRepo) GetDetail(ctx context.Context, id string) (domai
 	// The latest comments, oldest first. A comment deleted in the portal or on
 	// GitHub is not part of the conversation.
 	crows, err := r.db.Query(ctx, `
-		SELECT id, type, author, content, created_on, origin, github_comment_id, author_login, delivery, command_id FROM (
-		  SELECT c.id::TEXT AS id, c.type::TEXT AS type, c.created_by AS author, COALESCE(c.content, '') AS content, c.created_on,
+		SELECT id, type, author, content, created_on, last_edited_at, origin, github_comment_id, author_login, delivery, command_id FROM (
+		  SELECT c.id::TEXT AS id, c.type::TEXT AS type, c.created_by AS author, COALESCE(c.content, '') AS content, c.created_on, c.last_edited_at,
 		         ref.origin, ref.github_comment_id, ref.author_login,
 		         CASE WHEN ref.origin = 'PORTAL' AND gc.status IN ('PENDING', 'DELIVERED', 'FAILED', 'CANCELLED') THEN gc.status END AS delivery,
 		         CASE WHEN ref.origin = 'PORTAL' THEN gc.id::TEXT END AS command_id
@@ -311,7 +311,7 @@ func (r *productDiscussionRepo) GetDetail(ctx context.Context, id string) (domai
 	d.Conversation = []domain.ProductDiscussionComment{}
 	for crows.Next() {
 		var c domain.ProductDiscussionComment
-		if err := crows.Scan(&c.ID, &c.Type, &c.Author, &c.Body, &c.CreatedOn, &c.Origin, &c.GitHubCommentID, &c.AuthorLogin, &c.Delivery, &c.CommandID); err != nil {
+		if err := crows.Scan(&c.ID, &c.Type, &c.Author, &c.Body, &c.CreatedOn, &c.LastEditedOn, &c.Origin, &c.GitHubCommentID, &c.AuthorLogin, &c.Delivery, &c.CommandID); err != nil {
 			return d, fmt.Errorf("scan product discussion comment: %w", err)
 		}
 		d.Conversation = append(d.Conversation, c)

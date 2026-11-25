@@ -497,6 +497,9 @@ func TestProductDiscussionWebhookIntegration_Comments(t *testing.T) {
 		d.Conversation[0].Author != "test-user" || d.Conversation[0].Origin == nil || *d.Conversation[0].Origin != "GITHUB" {
 		t.Fatalf("conversation = %+v %v", d.Conversation, err)
 	}
+	if d.Conversation[0].LastEditedOn != nil {
+		t.Errorf("a new comment must not be marked edited: %v", d.Conversation[0].LastEditedOn)
+	}
 
 	// Edited with the same text changes nothing; with new text it updates and keeps the old.
 	e.ok(svc, pwhFixture(t, "29"))
@@ -510,6 +513,9 @@ func TestProductDiscussionWebhookIntegration_Comments(t *testing.T) {
 	}))
 	if n := e.count(`SELECT count(*) FROM comment WHERE id = $1::uuid AND content = 'rewritten' AND last_edited_at IS NOT NULL`, cid); n != 1 {
 		t.Error("the edit did not update the comment")
+	}
+	if d, err = repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi2); err != nil || len(d.Conversation) != 1 || d.Conversation[0].LastEditedOn == nil {
+		t.Errorf("an edited comment must carry lastEditedOn: %+v %v", d.Conversation, err)
 	}
 	if n := e.count(`SELECT count(*) FROM comment_edit_history WHERE comment_id = $1::uuid AND body = $2`, cid, *content); n != 1 {
 		t.Error("the previous text was not kept")
