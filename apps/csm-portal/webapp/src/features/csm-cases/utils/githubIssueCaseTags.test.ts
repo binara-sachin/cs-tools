@@ -28,6 +28,23 @@ describe("githubIssueCaseTags", () => {
     ]);
   });
 
+  it("tags a Feature Request s_dip like a Discussion, plus migration when it is one", () => {
+    expect(githubIssueCaseTags({ reason: "default", issueTypeLabel: "Type/Feature" }, OFF)).toEqual([
+      "s_dip",
+    ]);
+    expect(githubIssueCaseTags({ reason: "migration", issueTypeLabel: "Type/Feature" }, OFF)).toEqual([
+      "s_dip",
+      "migration",
+    ]);
+  });
+
+  it("leaves a Feature Request's s_dip to the server when it manages the issue tags", () => {
+    expect(githubIssueCaseTags({ reason: "default", issueTypeLabel: "Type/Feature" }, ON)).toEqual([]);
+    expect(githubIssueCaseTags({ reason: "migration", issueTypeLabel: "Type/Feature" }, ON)).toEqual([
+      "migration",
+    ]);
+  });
+
   it("tags the case patch, and not s_dip, for a patch issue", () => {
     expect(githubIssueCaseTags({ reason: "default", issueTypeLabel: "Type/Patch" }, OFF)).toEqual([
       "patch",
