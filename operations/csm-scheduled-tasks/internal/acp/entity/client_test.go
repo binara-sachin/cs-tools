@@ -197,7 +197,7 @@ func TestDoSuccess(t *testing.T) {
 	}
 }
 
-func TestProductIssueReconcileCallsTheReconcileRoute(t *testing.T) {
+func TestProductDiscussionReconcileCallsTheReconcileRoute(t *testing.T) {
 	var gotBody string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/product-work-items/reconcile" {
@@ -210,7 +210,7 @@ func TestProductIssueReconcileCallsTheReconcileRoute(t *testing.T) {
 	}))
 	defer upstream.Close()
 	client := mustNewClient(t, Config{BaseURL: upstream.URL, TokenURL: tokenServer(t).URL, ClientID: "test-client", ClientSecret: "test-secret", Scopes: testScopes})
-	out, err := client.ProductIssueReconcile(context.Background(), []byte(`{"limit":200}`))
+	out, err := client.ProductDiscussionReconcile(context.Background(), []byte(`{"limit":200}`))
 	if err != nil || string(out) != `{"more":false}` || gotBody != `{"limit":200}` {
 		t.Fatalf("out=%q body=%q err=%v", out, gotBody, err)
 	}

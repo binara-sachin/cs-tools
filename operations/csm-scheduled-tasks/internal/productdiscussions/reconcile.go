@@ -14,12 +14,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Package productissues drives entity-service's daily reconciliation of the
-// product issues linked to GitHub (git internals): it brings every linked
+// Package productdiscussions drives entity-service's daily reconciliation of the
+// product discussions linked to GitHub (git internals): it brings every linked
 // issue's state, labels and board status up to date for the day a webhook was
 // missed. entity-service does the work (POST /product-work-items/reconcile, see
-// its CLAUDE.md, "Product issues"); this only calls it page after page.
-package productissues
+// its CLAUDE.md, "Product discussions"); this only calls it page after page.
+package productdiscussions
 
 import (
 	"context"
@@ -32,7 +32,7 @@ import (
 
 // TaskName is the ledger key of the daily reconciliation. Renaming it orphans
 // its history there.
-const TaskName = "product_issue_reconcile"
+const TaskName = "product_discussion_reconcile"
 
 // DefaultSchedule is 01:00 UTC every day (06:30 in Colombo), before the working day.
 const DefaultSchedule = "0 1 * * *"
@@ -40,7 +40,7 @@ const DefaultSchedule = "0 1 * * *"
 // Reconciler is the entity-service call the task makes: one call of
 // POST /product-work-items/reconcile. Satisfied by *entity.Client.
 type Reconciler interface {
-	ProductIssueReconcile(ctx context.Context, body []byte) ([]byte, error)
+	ProductDiscussionReconcile(ctx context.Context, body []byte) ([]byte, error)
 }
 
 // maxPages stops a run whose calls never end (an upstream that keeps answering
@@ -88,7 +88,7 @@ type response struct {
 	RetryAfterSeconds   int    `json:"retryAfterSeconds"`
 }
 
-// RunReconcile returns the product_issue_reconcile handler: call entity-service
+// RunReconcile returns the product_discussion_reconcile handler: call entity-service
 // from the start while it says more is left, following nextCursor. A call that
 // stopped on GitHub's rate limit (retryAfterSeconds) of at most 15 minutes is
 // waited out (at most 3 times a run) and the run goes on from the cursor it
@@ -107,19 +107,19 @@ func runReconcile(client Reconciler, sleep sleepFunc) func(ctx context.Context) 
 		waits := 0
 		for page := 0; ; page++ {
 			if page >= maxPages {
-				return fmt.Errorf("product issue reconcile: still more after %d calls; stopping", maxPages)
+				return fmt.Errorf("product discussion reconcile: still more after %d calls; stopping", maxPages)
 			}
 			body, err := json.Marshal(request{Cursor: cursor, Limit: pageLimit})
 			if err != nil {
-				return fmt.Errorf("product issue reconcile: build request: %w", err)
+				return fmt.Errorf("product discussion reconcile: build request: %w", err)
 			}
-			raw, err := client.ProductIssueReconcile(ctx, body)
+			raw, err := client.ProductDiscussionReconcile(ctx, body)
 			if err != nil {
-				return fmt.Errorf("product issue reconcile: call after cursor %q: %w", cursor, err)
+				return fmt.Errorf("product discussion reconcile: call after cursor %q: %w", cursor, err)
 			}
 			var r response
 			if err := json.Unmarshal(raw, &r); err != nil {
-				return fmt.Errorf("product issue reconcile: parse the answer after cursor %q: %w", cursor, err)
+				return fmt.Errorf("product discussion reconcile: parse the answer after cursor %q: %w", cursor, err)
 			}
 			total.Boards += r.Boards
 			total.ItemsChecked += r.ItemsChecked
@@ -130,14 +130,14 @@ func runReconcile(client Reconciler, sleep sleepFunc) func(ctx context.Context) 
 			if r.RetryAfterSeconds > 0 {
 				wait := time.Duration(r.RetryAfterSeconds) * time.Second
 				if wait > maxRateLimitWait || waits >= maxRateLimitWaits || !r.More || r.NextCursor == "" {
-					return fmt.Errorf("product issue reconcile: GitHub is rate limiting (retry after %ds, %d wait(s) used of %d); stopped at %s with %d items checked, %d links updated, %d failed",
+					return fmt.Errorf("product discussion reconcile: GitHub is rate limiting (retry after %ds, %d wait(s) used of %d); stopped at %s with %d items checked, %d links updated, %d failed",
 						r.RetryAfterSeconds, waits, maxRateLimitWaits, position(r.NextCursor), total.ItemsChecked, total.LinksUpdated, total.Failed)
 				}
 				waits++
-				slog.WarnContext(ctx, "product issue reconcile: GitHub is rate limiting; waiting",
+				slog.WarnContext(ctx, "product discussion reconcile: GitHub is rate limiting; waiting",
 					"retryAfterSeconds", r.RetryAfterSeconds, "wait", waits, "position", position(r.NextCursor), "itemsChecked", total.ItemsChecked)
 				if err := sleep(ctx, wait); err != nil {
-					return fmt.Errorf("product issue reconcile: interrupted while waiting for the rate limit at %s with %d items checked: %w",
+					return fmt.Errorf("product discussion reconcile: interrupted while waiting for the rate limit at %s with %d items checked: %w",
 						position(r.NextCursor), total.ItemsChecked, err)
 				}
 				cursor = r.NextCursor
@@ -149,11 +149,11 @@ func runReconcile(client Reconciler, sleep sleepFunc) func(ctx context.Context) 
 				break
 			}
 			if r.NextCursor == "" || r.NextCursor == cursor {
-				return fmt.Errorf("product issue reconcile: no progress after %q (more is set but the cursor did not move)", cursor)
+				return fmt.Errorf("product discussion reconcile: no progress after %q (more is set but the cursor did not move)", cursor)
 			}
 			cursor = r.NextCursor
 		}
-		slog.InfoContext(ctx, "product issue reconcile: finished",
+		slog.InfoContext(ctx, "product discussion reconcile: finished",
 			"boards", total.Boards, "itemsChecked", total.ItemsChecked, "linksUpdated", total.LinksUpdated,
 			"statusEventsWritten", total.StatusEventsWritten, "notOnBoard", total.NotOnBoard, "failed", total.Failed)
 		return failedError(total.Failed)
@@ -182,5 +182,5 @@ func failedError(failed int) error {
 	if failed == 0 {
 		return nil
 	}
-	return fmt.Errorf("product issue reconcile: %d board(s) or issue(s) failed; see entity-service's log for each error", failed)
+	return fmt.Errorf("product discussion reconcile: %d board(s) or issue(s) failed; see entity-service's log for each error", failed)
 }

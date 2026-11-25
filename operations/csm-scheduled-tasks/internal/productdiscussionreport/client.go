@@ -14,10 +14,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Package productissuereport is the client for entity-service's product issue
-// report routes (GET /reports/product-issues and its recipients route), the
-// source of the weekly and monthly product issue report emails.
-package productissuereport
+// Package productdiscussionreport is the client for entity-service's product discussion
+// report routes (GET /reports/product-discussions and its recipients route), the
+// source of the weekly and monthly product discussion report emails.
+package productdiscussionreport
 
 import (
 	"context"
@@ -59,7 +59,7 @@ type CaseRef struct {
 	Number string `json:"number"`
 }
 
-// Item is one issue in a list (ProductIssueDashboardItem).
+// Item is one issue in a list (ProductDiscussionDashboardItem).
 type Item struct {
 	ID           string     `json:"id"`
 	Number       string     `json:"number"`
@@ -131,7 +131,7 @@ type WocAgeing struct {
 	Oldest  []Item         `json:"oldest"`
 }
 
-// BlockedIssue is one product issue blocking a case.
+// BlockedIssue is one product discussion blocking a case.
 type BlockedIssue struct {
 	ID          string    `json:"id"`
 	Number      string    `json:"number"`
@@ -173,7 +173,7 @@ type TrendBucket struct {
 	Resolved int       `json:"resolved"`
 }
 
-// Dashboard is entity-service's ProductIssueDashboard.
+// Dashboard is entity-service's ProductDiscussionDashboard.
 type Dashboard struct {
 	PeriodStart  time.Time     `json:"periodStart"`
 	PeriodEnd    time.Time     `json:"periodEnd"`
@@ -213,10 +213,10 @@ type Client struct {
 // NewClient constructs a Client. Both URLs must be https.
 func NewClient(cfg Config) (*Client, error) {
 	if err := httpsec.RequireSecureURL(cfg.TokenURL); err != nil {
-		return nil, fmt.Errorf("productissuereport: token URL: %w", err)
+		return nil, fmt.Errorf("productdiscussionreport: token URL: %w", err)
 	}
 	if err := httpsec.RequireSecureURL(cfg.BaseURL); err != nil {
-		return nil, fmt.Errorf("productissuereport: base URL: %w", err)
+		return nil, fmt.Errorf("productdiscussionreport: base URL: %w", err)
 	}
 
 	cc := clientcredentials.Config{
@@ -252,7 +252,7 @@ func (c *Client) Dashboard(ctx context.Context, period, date string, products []
 		q.Set("products", strings.Join(products, ","))
 	}
 	var d Dashboard
-	if err := c.get(ctx, "/reports/product-issues?"+q.Encode(), &d); err != nil {
+	if err := c.get(ctx, "/reports/product-discussions?"+q.Encode(), &d); err != nil {
 		return Dashboard{}, err
 	}
 	return d, nil
@@ -263,7 +263,7 @@ func (c *Client) Recipients(ctx context.Context) ([]Lead, error) {
 	var out struct {
 		Leads []Lead `json:"leads"`
 	}
-	if err := c.get(ctx, "/reports/product-issues/recipients", &out); err != nil {
+	if err := c.get(ctx, "/reports/product-discussions/recipients", &out); err != nil {
 		return nil, err
 	}
 	return out.Leads, nil
@@ -283,25 +283,25 @@ func ContainsComma(names []string) bool {
 func (c *Client) get(ctx context.Context, pathAndQuery string, into any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+pathAndQuery, nil)
 	if err != nil {
-		return fmt.Errorf("productissuereport: build request: %w", err)
+		return fmt.Errorf("productdiscussionreport: build request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("productissuereport: fetch: %w", err)
+		return fmt.Errorf("productdiscussionreport: fetch: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return fmt.Errorf("productissuereport: read response: %w", err)
+		return fmt.Errorf("productdiscussionreport: read response: %w", err)
 	}
 	if resp.StatusCode != http.StatusOK {
 		return &apierror.Error{StatusCode: resp.StatusCode, Body: string(body)}
 	}
 	if err := json.Unmarshal(body, into); err != nil {
-		return fmt.Errorf("productissuereport: decode response: %w", err)
+		return fmt.Errorf("productdiscussionreport: decode response: %w", err)
 	}
 	return nil
 }

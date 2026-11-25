@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-package productissues
+package productdiscussions
 
 import (
 	"context"
@@ -34,7 +34,7 @@ type fakeReconciler struct {
 	requests int
 }
 
-func (f *fakeReconciler) ProductIssueReconcile(_ context.Context, body []byte) ([]byte, error) {
+func (f *fakeReconciler) ProductDiscussionReconcile(_ context.Context, body []byte) ([]byte, error) {
 	var req request
 	if err := json.Unmarshal(body, &req); err != nil {
 		return nil, err
@@ -181,7 +181,7 @@ func TestRunReconcile_StopsAtTheCallCap(t *testing.T) {
 
 type endlessReconciler struct{ calls int }
 
-func (e *endlessReconciler) ProductIssueReconcile(context.Context, []byte) ([]byte, error) {
+func (e *endlessReconciler) ProductDiscussionReconcile(context.Context, []byte) ([]byte, error) {
 	e.calls++
 	return json.Marshal(response{ItemsChecked: 1, NextCursor: string(rune('a' + e.calls%2)), More: true, Boards: e.calls})
 }

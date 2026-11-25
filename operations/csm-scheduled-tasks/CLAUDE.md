@@ -849,14 +849,14 @@ both places.
   refusal every project would get stops the run before the first notice. The cost is one extra CSM
   write per notice.
 
-## Product issue reports
+## Product discussion reports
 
-`productissuescan.Send`, registered as **`product_issue_weekly_report`** (`30 3 * * 1`, Monday 09:00 IST)
-and **`product_issue_monthly_report`** (`30 3 1 * *`, the 1st 09:00 IST) by `productIssueReportTasks`
-(cmd/server/product_issue_reports.go), **only when `PRODUCT_ISSUE_REPORTS_ENABLED=true`**. Data comes from
-entity-service (`internal/productissuereport`): `GET /reports/product-issues?period=week|month&date=YYYY-MM-DD&products=a,b`
-and `GET /reports/product-issues/recipients` (`{"leads":[{"email","productNames"}]}`); all metrics are
-computed there, this component only renders (`notify.RenderProductIssueReport`).
+`productdiscussionscan.Send`, registered as **`product_discussion_weekly_report`** (`30 3 * * 1`, Monday 09:00 IST)
+and **`product_discussion_monthly_report`** (`30 3 1 * *`, the 1st 09:00 IST) by `productDiscussionReportTasks`
+(cmd/server/product_discussion_reports.go), **only when `PRODUCT_DISCUSSION_REPORTS_ENABLED=true`**. Data comes from
+entity-service (`internal/productdiscussionreport`): `GET /reports/product-discussions?period=week|month&date=YYYY-MM-DD&products=a,b`
+and `GET /reports/product-discussions/recipients` (`{"leads":[{"email","productNames"}]}`); all metrics are
+computed there, this component only renders (`notify.RenderProductDiscussionReport`).
 
 - The period is derived from the engine's period key (`schedule.PeriodFromContext`; `Options.Anchor` is the
   fallback outside the engine), in Asia/Kolkata: weekly sends `date` = the Monday of the week before the
@@ -873,20 +873,20 @@ computed there, this component only renders (`notify.RenderProductIssueReport`).
 - The `products` filter is comma-separated, so a product name containing a comma is refused for that lead
   (logged and skipped, never a different filter). The recipients are in `regressionTasksWithRecipients` for the
   EMAIL_BASE_URL startup check; `registry.Task.To/Cc` stay empty so failures alert `ALERT_RECIPIENTS` only.
-- `PRODUCT_ISSUE_REPORT_LINK_BASE_URL` (optional, https): dashboard `{base}/dashboard/product-issues`, case
+- `PRODUCT_DISCUSSION_REPORT_LINK_BASE_URL` (optional, https): dashboard `{base}/dashboard/product-discussions`, case
   `{base}/cases/{caseId}`; unset means plain text.
 - Both tasks are in `reportTaskNames()` (run-now `--recipients`/`--cc`); the startup check expects them only
   when the flag is on (`reportTaskNamesFor`).
 
-## Product issue reconcile
+## Product discussion reconcile
 
-`productissues.RunReconcile`, registered as **`product_issue_reconcile`** (default `0 1 * * *`, 06:30
-Colombo every day), drives entity-service's daily reconciliation of the product issues linked to GitHub
+`productdiscussions.RunReconcile`, registered as **`product_discussion_reconcile`** (default `0 1 * * *`, 06:30
+Colombo every day), drives entity-service's daily reconciliation of the product discussions linked to GitHub
 (git internals): `POST /product-work-items/reconcile`, `{cursor, limit: 200}`, call after call from the
 start while the answer says `more`, following `nextCursor`. entity-service reads each product's tracking
 board, corrects the linked issues' title, labels, state and board status (writing the missed status
 changes as events), and refreshes the linked issues a board no longer lists; see its CLAUDE.md,
-"Product issues". This task decides nothing itself. **Off unless `PRODUCT_ISSUE_RECONCILE_ENABLED=true`**
+"Product discussions". This task decides nothing itself. **Off unless `PRODUCT_DISCUSSION_RECONCILE_ENABLED=true`**
 (exactly `true`), and it needs entity-service with `GIT_INTERNALS_ENABLED=true` and an engineering entity
 URL (the route is not registered otherwise: the run fails with a 404 and alerts), and this client's id in
 `M2M_CLIENT_IDS`.
@@ -1019,7 +1019,7 @@ reading the handlers' code and doc comments (a judgement, not a test):
 - **Idempotent (safe):** `case_autoclosure` (entity-service's per-ticket compare-and-set claim and its audit-table
   daily limit); `incident_autoclose` (entity-service's row-locked re-check and per-call daily budget); `acp_closure` (each notice and suspension is recorded in CSM, so the scheduled run does not repeat
   them; it is a real run, sending real notices and suspending, with the configured `ACP_*` settings);
-  `acp_reopen_check` (entity-service records each reopen); `product_issue_reconcile` (writes only what differs from GitHub, deduplicated); `usage_rollup_daily`, `usage_rollup_monthly` (rebuild rows, documented idempotent);
+  `acp_reopen_check` (entity-service records each reopen); `product_discussion_reconcile` (writes only what differs from GitHub, deduplicated); `usage_rollup_daily`, `usage_rollup_monthly` (rebuild rows, documented idempotent);
   `housekeeping_cleanup` (deletes resolved rows older than retention); `publish_scheduled_announcements` and
   `cloud_status_webhooks` (a handled item leaves the due or pending set; documented idempotent per period);
   `rota_manual_reminder` (claims waiting requests, each reported once).
@@ -1273,9 +1273,9 @@ report emails" below for why that's not a generic engine feature.
 | `ACP_STANDING_CC_RECIPIENTS` / `ACP_TEST_PROJECT_ID` / `ACP_EXCLUDED_PROJECT_IDS` | No | Distribution lists on every notice; one CSM project to scope a run to; CSM project ids to skip |
 | `ACP_SALES_ENTITY_BASE_URL` / `_TOKEN_URL` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_SCOPES` | When `ACP_ENABLED=true` (scopes optional, space-separated) | sales-entity-service (Salesforce) and its own client credentials |
 | `ACP_REOPEN_CHECK_ENABLED` | No (default `false`) | Registers `acp_reopen_check`, entity-service's daily ACP reopen check — see "ACP reopen check" above |
-| `PRODUCT_ISSUE_RECONCILE_ENABLED` | No (default `false`) | Registers `product_issue_reconcile`, entity-service's daily reconciliation of linked product issues with GitHub; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product issue reconcile" above |
-| `PRODUCT_ISSUE_REPORTS_ENABLED` | No (default `false`) | Registers `product_issue_weekly_report` and `product_issue_monthly_report`; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product issue reports" |
-| `PRODUCT_ISSUE_REPORT_LINK_BASE_URL` | No | https base of the portal; links the dashboard and cases in those reports, plain text when unset |
+| `PRODUCT_DISCUSSION_RECONCILE_ENABLED` | No (default `false`) | Registers `product_discussion_reconcile`, entity-service's daily reconciliation of linked product discussions with GitHub; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reconcile" above |
+| `PRODUCT_DISCUSSION_REPORTS_ENABLED` | No (default `false`) | Registers `product_discussion_weekly_report` and `product_discussion_monthly_report`; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reports" |
+| `PRODUCT_DISCUSSION_REPORT_LINK_BASE_URL` | No | https base of the portal; links the dashboard and cases in those reports, plain text when unset |
 | `DEPRECATED_USAGE_REPORT_PORTAL_BASE_URL` | No | The CSM portal's base URL (https), for the account and project links in the deprecated product usage report (`<base>/customers/accounts/<id>`, `<base>/customers/projects/<id>`). Unset renders plain text |
 | `HOUSEKEEPING_RETENTION_DAYS` | No (default `30`) | Plain integer number of days of resolved history the `housekeeping_cleanup` sub-cron keeps — see "Housekeeping" above |
 | `AUDIT_LOG_MAINTENANCE_ENABLED` | No (default `false`) | Registers the `audit_log_maintenance` sub-cron — see "Audit log maintenance" above |

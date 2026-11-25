@@ -65,8 +65,8 @@ import (
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/opencases"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/plgsignups"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/plgvalidation"
-	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productissuereport"
-	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productissues"
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productdiscussionreport"
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productdiscussions"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/queryhours"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/queryhoursreport"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/registry"
@@ -952,22 +952,22 @@ func main() {
 		})
 	}
 
-	productIssueReportsEnabled := envBool("PRODUCT_ISSUE_REPORTS_ENABLED", false)
-	// The weekly and monthly product issue reports (git internals): one
+	productDiscussionReportsEnabled := envBool("PRODUCT_DISCUSSION_REPORTS_ENABLED", false)
+	// The weekly and monthly product discussion reports (git internals): one
 	// all-products mail to this task's SUB_CRON_RECIPIENTS plus one per product
-	// lead, from entity-service's GET /reports/product-issues. OFF unless
-	// PRODUCT_ISSUE_REPORTS_ENABLED=true; it needs entity-service with
+	// lead, from entity-service's GET /reports/product-discussions. OFF unless
+	// PRODUCT_DISCUSSION_REPORTS_ENABLED=true; it needs entity-service with
 	// GIT_INTERNALS_ENABLED=true (else the routes are a 404 and a run logs and
-	// does nothing). See this component's CLAUDE.md, "Product issue reports".
-	if productIssueReportsEnabled {
-		linkBase := strings.TrimRight(os.Getenv("PRODUCT_ISSUE_REPORT_LINK_BASE_URL"), "/")
+	// does nothing). See this component's CLAUDE.md, "Product discussion reports".
+	if productDiscussionReportsEnabled {
+		linkBase := strings.TrimRight(os.Getenv("PRODUCT_DISCUSSION_REPORT_LINK_BASE_URL"), "/")
 		if linkBase != "" {
 			if err := httpsec.RequireSecureURL(linkBase); err != nil {
-				slog.Error("invalid PRODUCT_ISSUE_REPORT_LINK_BASE_URL", "err", err)
+				slog.Error("invalid PRODUCT_DISCUSSION_REPORT_LINK_BASE_URL", "err", err)
 				os.Exit(1)
 			}
 		}
-		productIssueReportClient, err := productissuereport.NewClient(productissuereport.Config{
+		productDiscussionReportClient, err := productdiscussionreport.NewClient(productdiscussionreport.Config{
 			BaseURL:      entityServiceBaseURL,
 			TokenURL:     oauthTokenURL,
 			ClientID:     oauthClientID,
@@ -975,13 +975,13 @@ func main() {
 			Scopes:       entityServiceScopes,
 		})
 		if err != nil {
-			slog.Error("failed to construct entity-service product-issue-report client", "err", err)
+			slog.Error("failed to construct entity-service product-discussion-report client", "err", err)
 			os.Exit(1)
 		}
-		piTasks, piWithRecipients := productIssueReportTasks(productIssueReportClient, emailClient, linkBase, alertsEnabled,
+		pdTasks, pdWithRecipients := productDiscussionReportTasks(productDiscussionReportClient, emailClient, linkBase, alertsEnabled,
 			scheduleOverrides, recipientOverrides)
-		regressionTasks = append(regressionTasks, piTasks...)
-		regressionTasksWithRecipients = append(regressionTasksWithRecipients, piWithRecipients...)
+		regressionTasks = append(regressionTasks, pdTasks...)
+		regressionTasksWithRecipients = append(regressionTasksWithRecipients, pdWithRecipients...)
 	}
 
 	// The monthly time card report: each project in TIME_CARD_REPORT_PROJECT_KEYS
@@ -1795,13 +1795,13 @@ func main() {
 		tasks = append(tasks, acpReopenCheckTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
 			entityServiceScopes, scheduleOverrides, recipientOverrides))
 	}
-	// entity-service's daily reconciliation of linked product issues with GitHub
-	// (git internals) -- see internal/productissues and this component's CLAUDE.md,
-	// "Product issue reconcile". OFF unless PRODUCT_ISSUE_RECONCILE_ENABLED=true; it
+	// entity-service's daily reconciliation of linked product discussions with GitHub
+	// (git internals) -- see internal/productdiscussions and this component's CLAUDE.md,
+	// "Product discussion reconcile". OFF unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=true; it
 	// needs entity-service with GIT_INTERNALS_ENABLED=true (else the route is a 404
 	// and the run fails and alerts).
-	if envBool("PRODUCT_ISSUE_RECONCILE_ENABLED", false) {
-		tasks = append(tasks, productIssueReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
+	if envBool("PRODUCT_DISCUSSION_RECONCILE_ENABLED", false) {
+		tasks = append(tasks, productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
 			entityServiceScopes, scheduleOverrides, recipientOverrides))
 	}
 	// The Account Closure Process -- see internal/acp's package doc and this
@@ -1847,7 +1847,7 @@ func main() {
 	// Every report task takes --recipients/--cc on --run-now. A report task
 	// added to reportTaskNames without the hook is a code error: stop rather
 	// than leave it out quietly.
-	if missing := tasksMissingReportRunNow(tasks, reportTaskNamesFor(productIssueReportsEnabled)); len(missing) > 0 {
+	if missing := tasksMissingReportRunNow(tasks, reportTaskNamesFor(productDiscussionReportsEnabled)); len(missing) > 0 {
 		slog.Error("report tasks without the run-now recipient override", "tasks", missing)
 		os.Exit(1)
 	}
@@ -1940,14 +1940,14 @@ func acpReopenCheckTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oaut
 	}
 }
 
-// productIssueReconcileCallTimeout bounds one call of the reconciliation:
+// productDiscussionReconcileCallTimeout bounds one call of the reconciliation:
 // entity-service works up to its own request deadline per call (it stops short of
 // it and answers with a cursor), so a call can take most of a minute.
-const productIssueReconcileCallTimeout = 2 * time.Minute
+const productDiscussionReconcileCallTimeout = 2 * time.Minute
 
-// productIssueReconcileTask builds the product_issue_reconcile task. Called only
-// when PRODUCT_ISSUE_RECONCILE_ENABLED=true.
-func productIssueReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret string, entityServiceScopes []string,
+// productDiscussionReconcileTask builds the product_discussion_reconcile task. Called only
+// when PRODUCT_DISCUSSION_RECONCILE_ENABLED=true.
+func productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret string, entityServiceScopes []string,
 	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients) registry.Task {
 	// The shared OAUTH2_* client; its id must be in entity-service's M2M_CLIENT_IDS
 	// (the route is for a service credential only).
@@ -1957,17 +1957,17 @@ func productIssueReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientI
 		ClientID:     oauthClientID,
 		ClientSecret: oauthClientSecret,
 		Scopes:       entityServiceScopes,
-		Timeout:      productIssueReconcileCallTimeout,
+		Timeout:      productDiscussionReconcileCallTimeout,
 	})
 	if err != nil {
-		slog.Error("invalid entity-service configuration for the product issue reconcile; refusing to start", "err", err)
+		slog.Error("invalid entity-service configuration for the product discussion reconcile; refusing to start", "err", err)
 		os.Exit(1)
 	}
-	to, cc := recipientsFor(recipientOverrides, productissues.TaskName)
+	to, cc := recipientsFor(recipientOverrides, productdiscussions.TaskName)
 	return registry.Task{
-		Name:     productissues.TaskName,
-		Schedule: scheduleFor(scheduleOverrides, productissues.TaskName, productissues.DefaultSchedule),
-		Handler:  productissues.RunReconcile(client),
+		Name:     productdiscussions.TaskName,
+		Schedule: scheduleFor(scheduleOverrides, productdiscussions.TaskName, productdiscussions.DefaultSchedule),
+		Handler:  productdiscussions.RunReconcile(client),
 		// A retry repeats nothing outward, but a failure that lasts (entity-service's
 		// git internals off, a board that does not exist) would alert every
 		// driver tick; one retry a day, tomorrow's run catches up.

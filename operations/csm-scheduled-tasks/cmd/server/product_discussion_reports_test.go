@@ -22,26 +22,26 @@ import (
 	"testing"
 
 	"github.com/adhocore/gronx"
-	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productissuereport"
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productdiscussionreport"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/registry"
 )
 
 type stubReportSource struct{ calls int }
 
-func (s *stubReportSource) Dashboard(context.Context, string, string, []string) (productissuereport.Dashboard, error) {
+func (s *stubReportSource) Dashboard(context.Context, string, string, []string) (productdiscussionreport.Dashboard, error) {
 	s.calls++
-	return productissuereport.Dashboard{}, nil
+	return productdiscussionreport.Dashboard{}, nil
 }
 
-func (s *stubReportSource) Recipients(context.Context) ([]productissuereport.Lead, error) {
+func (s *stubReportSource) Recipients(context.Context) ([]productdiscussionreport.Lead, error) {
 	s.calls++
 	return nil, nil
 }
 
-func TestProductIssueReportTasks(t *testing.T) {
-	rec := map[string]subCronRecipients{"product_issue_weekly_report": {To: []string{"all@x.invalid"}, Debug: []string{"d@x.invalid"}}}
-	tasks, withRec := productIssueReportTasks(&stubReportSource{}, &recordingSender{}, "", true, nil, rec)
-	if len(tasks) != 2 || tasks[0].Name != "product_issue_weekly_report" || tasks[1].Name != "product_issue_monthly_report" {
+func TestProductDiscussionReportTasks(t *testing.T) {
+	rec := map[string]subCronRecipients{"product_discussion_weekly_report": {To: []string{"all@x.invalid"}, Debug: []string{"d@x.invalid"}}}
+	tasks, withRec := productDiscussionReportTasks(&stubReportSource{}, &recordingSender{}, "", true, nil, rec)
+	if len(tasks) != 2 || tasks[0].Name != "product_discussion_weekly_report" || tasks[1].Name != "product_discussion_monthly_report" {
 		t.Fatalf("tasks = %+v", tasks)
 	}
 	if tasks[0].Schedule != "30 3 * * 1" || tasks[1].Schedule != "30 3 1 * *" {
@@ -53,13 +53,13 @@ func TestProductIssueReportTasks(t *testing.T) {
 			t.Errorf("task %s misconfigured: %+v", tk.Name, tk)
 		}
 	}
-	if !slices.Equal(withRec, []string{"product_issue_weekly_report", "product_issue_monthly_report"}) {
+	if !slices.Equal(withRec, []string{"product_discussion_weekly_report", "product_discussion_monthly_report"}) {
 		t.Errorf("withRecipients = %v", withRec)
 	}
 
 	// A schedule override applies.
-	tasks, _ = productIssueReportTasks(&stubReportSource{}, &recordingSender{}, "", true,
-		map[string]string{"product_issue_monthly_report": "0 5 2 * *"}, nil)
+	tasks, _ = productDiscussionReportTasks(&stubReportSource{}, &recordingSender{}, "", true,
+		map[string]string{"product_discussion_monthly_report": "0 5 2 * *"}, nil)
 	if tasks[1].Schedule != "0 5 2 * *" || tasks[0].Schedule != "30 3 * * 1" {
 		t.Errorf("override: %q %q", tasks[0].Schedule, tasks[1].Schedule)
 	}
@@ -67,20 +67,20 @@ func TestProductIssueReportTasks(t *testing.T) {
 
 func TestReportTaskNamesForTheStartupCheck(t *testing.T) {
 	on, off := reportTaskNamesFor(true), reportTaskNamesFor(false)
-	for _, n := range []string{"product_issue_weekly_report", "product_issue_monthly_report"} {
+	for _, n := range []string{"product_discussion_weekly_report", "product_discussion_monthly_report"} {
 		if !slices.Contains(on, n) || slices.Contains(off, n) {
 			t.Errorf("%s: on=%v off=%v", n, slices.Contains(on, n), slices.Contains(off, n))
 		}
 	}
 	if len(on)-len(off) != 2 {
-		t.Errorf("only the two product issue tasks may differ: %d vs %d", len(on), len(off))
+		t.Errorf("only the two product discussion tasks may differ: %d vs %d", len(on), len(off))
 	}
 }
 
-func TestProductIssueReportRunNowRecipientsReplaceAudience(t *testing.T) {
+func TestProductDiscussionReportRunNowRecipientsReplaceAudience(t *testing.T) {
 	raw := &recordingSender{}
 	src := &stubReportSource{}
-	tasks, _ := productIssueReportTasks(src, raw, "", true, nil, nil)
+	tasks, _ := productDiscussionReportTasks(src, raw, "", true, nil, nil)
 	// With --recipients the (otherwise empty) configured audience becomes the
 	// override list, as a [Test copy].
 	h, _, err := tasks[0].RunNowNarrow(registry.RunNowOptions{Recipients: []string{"jane@x.invalid"}})

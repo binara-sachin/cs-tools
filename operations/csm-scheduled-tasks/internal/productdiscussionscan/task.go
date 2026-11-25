@@ -14,10 +14,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Package productissuescan sends the weekly and monthly product issue reports:
+// Package productdiscussionscan sends the weekly and monthly product discussion reports:
 // one all-products mail to the configured recipients and one mail per product
 // lead covering that lead's products.
-package productissuescan
+package productdiscussionscan
 
 import (
 	"context"
@@ -31,14 +31,14 @@ import (
 
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/apierror"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/notify"
-	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productissuereport"
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productdiscussionreport"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/schedule"
 )
 
 // Task names, which are also the SUB_CRON_SCHEDULES / SUB_CRON_RECIPIENTS keys.
 const (
-	WeeklyTaskName  = "product_issue_weekly_report"
-	MonthlyTaskName = "product_issue_monthly_report"
+	WeeklyTaskName  = "product_discussion_weekly_report"
+	MonthlyTaskName = "product_discussion_monthly_report"
 
 	// WeeklySchedule is Monday 09:00 IST; cron strings run in the process
 	// zone, which is UTC in deployment.
@@ -64,10 +64,10 @@ func TaskName(c Cadence) string {
 	return WeeklyTaskName
 }
 
-// Fetcher is the subset of *productissuereport.Client this package uses.
+// Fetcher is the subset of *productdiscussionreport.Client this package uses.
 type Fetcher interface {
-	Dashboard(ctx context.Context, period, date string, products []string) (productissuereport.Dashboard, error)
-	Recipients(ctx context.Context) ([]productissuereport.Lead, error)
+	Dashboard(ctx context.Context, period, date string, products []string) (productdiscussionreport.Dashboard, error)
+	Recipients(ctx context.Context) ([]productdiscussionreport.Lead, error)
 }
 
 // EmailSender is the subset of *notify.Client this package uses.
@@ -127,17 +127,17 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 		var errs []error
 
 		if len(opt.To) == 0 {
-			slog.Info("product issue report has no configured recipients; skipping the all-products report", "task", TaskName(opt.Cadence))
+			slog.Info("product discussion report has no configured recipients; skipping the all-products report", "task", TaskName(opt.Cadence))
 		} else {
 			err := sendOne(ctx, src, email, opt, period, date, nil, opt.To, opt.Cc)
 			switch {
 			case isNotFound(err):
-				slog.Info("product issue reports are not available in entity-service (git internals off?); nothing sent", "task", TaskName(opt.Cadence))
+				slog.Info("product discussion reports are not available in entity-service (git internals off?); nothing sent", "task", TaskName(opt.Cadence))
 				return nil
 			case err != nil && isPermanent(err):
-				slog.Error("product issue report failed for the configured recipients (permanent; not retried)", "task", TaskName(opt.Cadence), "err", err)
+				slog.Error("product discussion report failed for the configured recipients (permanent; not retried)", "task", TaskName(opt.Cadence), "err", err)
 			case err != nil:
-				slog.Error("product issue report failed for the configured recipients", "task", TaskName(opt.Cadence), "err", err)
+				slog.Error("product discussion report failed for the configured recipients", "task", TaskName(opt.Cadence), "err", err)
 				errs = append(errs, fmt.Errorf("all-products report: %w", err))
 			}
 		}
@@ -145,7 +145,7 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 		leads, err := src.Recipients(ctx)
 		switch {
 		case isNotFound(err):
-			slog.Info("product issue reports are not available in entity-service (git internals off?); product leads not mailed", "task", TaskName(opt.Cadence))
+			slog.Info("product discussion reports are not available in entity-service (git internals off?); product leads not mailed", "task", TaskName(opt.Cadence))
 			return errors.Join(errs...)
 		case err != nil && isPermanent(err):
 			slog.Error("product leads cannot be fetched (permanent error; not retried)", "task", TaskName(opt.Cadence), "err", err)
@@ -169,7 +169,7 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 				slog.Error("product lead has no usable product names; skipped (permanent)", "task", TaskName(opt.Cadence))
 				continue
 			}
-			if productissuereport.ContainsComma(names) {
+			if productdiscussionreport.ContainsComma(names) {
 				// The products parameter is comma-separated: a name with a comma
 				// would select a different set. Refuse rather than mail the
 				// lead the wrong report. Permanent: a retry cannot fix it.
@@ -179,13 +179,13 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 			err := sendOne(ctx, src, email, opt, period, date, names, []string{addr}, nil)
 			switch {
 			case isNotFound(err):
-				slog.Info("product issue reports are not available in entity-service; stopping", "task", TaskName(opt.Cadence))
+				slog.Info("product discussion reports are not available in entity-service; stopping", "task", TaskName(opt.Cadence))
 				return errors.Join(errs...)
 			case err != nil && isPermanent(err):
 				// The address is not logged, as everywhere else here.
-				slog.Error("product issue report failed for a product lead (permanent; not retried)", "task", TaskName(opt.Cadence), "products", len(names), "err", err)
+				slog.Error("product discussion report failed for a product lead (permanent; not retried)", "task", TaskName(opt.Cadence), "products", len(names), "err", err)
 			case err != nil:
-				slog.Error("product issue report failed for a product lead", "task", TaskName(opt.Cadence), "products", len(names), "err", err)
+				slog.Error("product discussion report failed for a product lead", "task", TaskName(opt.Cadence), "products", len(names), "err", err)
 				errs = append(errs, fmt.Errorf("product lead report (%d products): %w", len(names), err))
 			}
 		}
@@ -251,11 +251,11 @@ func sendOne(ctx context.Context, src Fetcher, email EmailSender, opt Options, p
 	if !sameProducts(d.Products, products) {
 		return &permanentError{fmt.Errorf("report scope mismatch: asked for %d products, response names %d", len(products), len(d.Products))}
 	}
-	slog.Info("sending a product issue report",
+	slog.Info("sending a product discussion report",
 		"task", TaskName(opt.Cadence), "date", date, "products", len(products),
 		"open", d.Totals.Open, "to", len(to), "cc", len(cc))
-	subject := notify.ProductIssueReportSubject(period, d, products)
-	body := notify.RenderProductIssueReport(d, period, products, opt.LinkBase)
+	subject := notify.ProductDiscussionReportSubject(period, d, products)
+	body := notify.RenderProductDiscussionReport(d, period, products, opt.LinkBase)
 	if err := email.SendEmail(ctx, to, cc, subject, body); err != nil {
 		return fmt.Errorf("send report: %w", err)
 	}

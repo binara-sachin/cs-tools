@@ -22,21 +22,21 @@ import (
 	"github.com/adhocore/gronx"
 )
 
-func TestProductIssueReconcileTask(t *testing.T) {
+func TestProductDiscussionReconcileTask(t *testing.T) {
 	build := func(overrides map[string]string) (name, schedule string, attempts int, hasHandler bool) {
-		task := productIssueReconcileTask("https://entity.example.test", "https://auth.example.test/token", "client", "secret",
+		task := productDiscussionReconcileTask("https://entity.example.test", "https://auth.example.test/token", "client", "secret",
 			[]string{"scope"}, overrides, nil)
 		return task.Name, task.Schedule, task.MaxAttempts, task.Handler != nil
 	}
 	name, schedule, attempts, ok := build(nil)
-	if name != "product_issue_reconcile" || schedule != "0 1 * * *" || attempts != acpMaxAttempts || !ok {
+	if name != "product_discussion_reconcile" || schedule != "0 1 * * *" || attempts != acpMaxAttempts || !ok {
 		t.Errorf("task = %q %q %d %v", name, schedule, attempts, ok)
 	}
 	if !gronx.IsValid(schedule) {
 		t.Errorf("default schedule %q is not a valid cron expression", schedule)
 	}
 	// SUB_CRON_SCHEDULES overrides it, as for every sub-cron.
-	if _, schedule, _, _ = build(map[string]string{"product_issue_reconcile": "15 2 * * *"}); schedule != "15 2 * * *" {
+	if _, schedule, _, _ = build(map[string]string{"product_discussion_reconcile": "15 2 * * *"}); schedule != "15 2 * * *" {
 		t.Errorf("overridden schedule = %q", schedule)
 	}
 }

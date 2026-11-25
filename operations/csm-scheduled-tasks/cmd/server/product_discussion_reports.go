@@ -20,12 +20,12 @@ import (
 	"context"
 
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/notify"
-	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productissuescan"
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productdiscussionscan"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/registry"
 )
 
-// productIssueReportTasks builds the weekly and monthly product issue report
-// tasks (called only when PRODUCT_ISSUE_REPORTS_ENABLED=true) and both names,
+// productDiscussionReportTasks builds the weekly and monthly product discussion report
+// tasks (called only when PRODUCT_DISCUSSION_REPORTS_ENABLED=true) and both names,
 // for the EMAIL_BASE_URL check.
 //
 // registry.Task.To/Cc stay nil, as for the SLA breach reports: the audience is
@@ -33,29 +33,29 @@ import (
 // MaxAttempts 2 as time_card_report: a retry re-sends the audiences that had
 // already succeeded; the period comes from the engine's anchor, so a retry
 // reports the same period.
-func productIssueReportTasks(src productissuescan.Fetcher, emailClient notify.Sender, linkBase string, alertsEnabled bool,
+func productDiscussionReportTasks(src productdiscussionscan.Fetcher, emailClient notify.Sender, linkBase string, alertsEnabled bool,
 	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients) (tasks []registry.Task, withRecipients []string) {
 	for _, def := range []struct {
-		cadence  productissuescan.Cadence
+		cadence  productdiscussionscan.Cadence
 		schedule string
 	}{
-		{productissuescan.Weekly, productissuescan.WeeklySchedule},
-		{productissuescan.Monthly, productissuescan.MonthlySchedule},
+		{productdiscussionscan.Weekly, productdiscussionscan.WeeklySchedule},
+		{productdiscussionscan.Monthly, productdiscussionscan.MonthlySchedule},
 	} {
-		name := productissuescan.TaskName(def.cadence)
+		name := productdiscussionscan.TaskName(def.cadence)
 		to, cc := recipientsFor(recipientOverrides, name)
 		// Counted for the EMAIL_BASE_URL check whether or not "to" is set: the
 		// product leads are an audience of their own.
 		withRecipients = append(withRecipients, name)
 		sched := scheduleFor(scheduleOverrides, name, def.schedule)
-		opt := productissuescan.Options{
+		opt := productdiscussionscan.Options{
 			Cadence: def.cadence, To: to, Cc: cc, LinkBase: linkBase,
 			EmailsEnabled: alertsEnabled, Anchor: periodStart(sched),
 		}
 		tasks = append(tasks, registry.Task{
 			Name:        name,
 			Schedule:    sched,
-			Handler:     productissuescan.Send(src, notify.ForReport(emailClient, debugFor(recipientOverrides, name)), opt),
+			Handler:     productdiscussionscan.Send(src, notify.ForReport(emailClient, debugFor(recipientOverrides, name)), opt),
 			MaxAttempts: 2,
 			// --recipients/--cc of a manual run-now only; see reportRunNow.
 			RunNowFlags: reportRunNowFlags,
@@ -63,7 +63,7 @@ func productIssueReportTasks(src productissuescan.Fetcher, emailClient notify.Se
 				func(email notify.Sender, rec []string) func(ctx context.Context) error {
 					o := opt
 					o.To = orRecipients(to, rec)
-					return productissuescan.Send(src, email, o)
+					return productdiscussionscan.Send(src, email, o)
 				}),
 		})
 	}

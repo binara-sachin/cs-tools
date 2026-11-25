@@ -116,10 +116,10 @@ func (c *Client) ReopenCheck(ctx context.Context, body []byte) ([]byte, error) {
 	return c.do(ctx, http.MethodPost, "/acp/reopen-check", body)
 }
 
-// ProductIssueReconcile calls POST /product-work-items/reconcile, one call of
-// entity-service's daily reconciliation of linked product issues with GitHub.
+// ProductDiscussionReconcile calls POST /product-work-items/reconcile, one call of
+// entity-service's daily reconciliation of linked product discussions with GitHub.
 // Response is returned as raw JSON.
-func (c *Client) ProductIssueReconcile(ctx context.Context, body []byte) ([]byte, error) {
+func (c *Client) ProductDiscussionReconcile(ctx context.Context, body []byte) ([]byte, error) {
 	return c.do(ctx, http.MethodPost, "/product-work-items/reconcile", body)
 }
 

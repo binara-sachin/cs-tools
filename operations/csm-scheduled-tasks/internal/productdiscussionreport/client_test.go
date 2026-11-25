@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-package productissuereport
+package productdiscussionreport
 
 import (
 	"context"
@@ -51,7 +51,7 @@ func TestDashboardQueryAndDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotPath != "/reports/product-issues" || gotAuth != "Bearer test-token" {
+	if gotPath != "/reports/product-discussions" || gotAuth != "Bearer test-token" {
 		t.Errorf("path=%q auth=%q", gotPath, gotAuth)
 	}
 	if gotQuery["period"][0] != "week" || gotQuery["date"][0] != "2026-11-09" || gotQuery["products"][0] != "API Manager,Identity Server" {
@@ -97,7 +97,7 @@ func TestDashboardEncodesSpecialCharacters(t *testing.T) {
 
 func TestRecipients(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/reports/product-issues/recipients" || r.Header.Get("Authorization") == "" {
+		if r.URL.Path != "/reports/product-discussions/recipients" || r.Header.Get("Authorization") == "" {
 			http.Error(w, "bad", 400)
 			return
 		}

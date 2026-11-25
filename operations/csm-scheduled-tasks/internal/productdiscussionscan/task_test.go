@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-package productissuescan
+package productdiscussionscan
 
 import (
 	"context"
@@ -26,7 +26,7 @@ import (
 
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/apierror"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/notify"
-	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productissuereport"
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/productdiscussionreport"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/schedule"
 )
 
@@ -37,14 +37,14 @@ type dashCall struct {
 
 type fakeFetcher struct {
 	calls     []dashCall
-	leads     []productissuereport.Lead
+	leads     []productdiscussionreport.Lead
 	leadsErr  error
 	dashErr   func(products []string) error
-	dashboard productissuereport.Dashboard
+	dashboard productdiscussionreport.Dashboard
 	echo      func(requested []string) []string
 }
 
-func (f *fakeFetcher) Dashboard(_ context.Context, period, date string, products []string) (productissuereport.Dashboard, error) {
+func (f *fakeFetcher) Dashboard(_ context.Context, period, date string, products []string) (productdiscussionreport.Dashboard, error) {
 	f.calls = append(f.calls, dashCall{period, date, products})
 	d := f.dashboard
 	d.Products = products
@@ -53,13 +53,13 @@ func (f *fakeFetcher) Dashboard(_ context.Context, period, date string, products
 	}
 	if f.dashErr != nil {
 		if err := f.dashErr(products); err != nil {
-			return productissuereport.Dashboard{}, err
+			return productdiscussionreport.Dashboard{}, err
 		}
 	}
 	return d, nil
 }
 
-func (f *fakeFetcher) Recipients(context.Context) ([]productissuereport.Lead, error) {
+func (f *fakeFetcher) Recipients(context.Context) ([]productdiscussionreport.Lead, error) {
 	return f.leads, f.leadsErr
 }
 
@@ -93,9 +93,9 @@ func ist(t *testing.T) *time.Location {
 	return loc
 }
 
-func weekDash() productissuereport.Dashboard {
+func weekDash() productdiscussionreport.Dashboard {
 	loc, _ := time.LoadLocation("Asia/Kolkata")
-	return productissuereport.Dashboard{
+	return productdiscussionreport.Dashboard{
 		PeriodStart: time.Date(2026, 11, 9, 0, 0, 0, 0, loc),
 		PeriodEnd:   time.Date(2026, 11, 16, 0, 0, 0, 0, loc),
 	}
@@ -159,7 +159,7 @@ func TestSendUsesAnchorFromContextThenFallback(t *testing.T) {
 
 func TestSendMonthlySubjectAndPeriod(t *testing.T) {
 	loc := ist(t)
-	f := &fakeFetcher{dashboard: productissuereport.Dashboard{
+	f := &fakeFetcher{dashboard: productdiscussionreport.Dashboard{
 		PeriodStart: time.Date(2026, 11, 1, 0, 0, 0, 0, loc), PeriodEnd: time.Date(2026, 12, 1, 0, 0, 0, 0, loc)}}
 	s := &fakeSender{}
 	h := Send(f, s, Options{Cadence: Monthly, To: []string{"all@x.invalid"}, EmailsEnabled: true})
@@ -169,13 +169,13 @@ func TestSendMonthlySubjectAndPeriod(t *testing.T) {
 	if f.calls[0].period != "month" || f.calls[0].date != "2026-11-01" {
 		t.Errorf("call = %+v", f.calls[0])
 	}
-	if s.mails[0].subject != "Product issues: monthly report, November 2026" {
+	if s.mails[0].subject != "Product discussions: monthly report, November 2026" {
 		t.Errorf("subject = %q", s.mails[0].subject)
 	}
 }
 
 func TestAudiences(t *testing.T) {
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{
 		{Email: "all@x.invalid", ProductNames: []string{"API Manager"}}, // also in the configured to-list
 		{Email: "lead2@x.invalid", ProductNames: []string{"API Manager", "Identity Server"}},
 		{Email: "  ", ProductNames: []string{"X"}},
@@ -190,23 +190,23 @@ func TestAudiences(t *testing.T) {
 		t.Fatalf("mails=%d calls=%d", len(s.mails), len(f.calls))
 	}
 	if len(f.calls[0].products) != 0 || s.mails[0].to[0] != "all@x.invalid" || s.mails[0].cc[0] != "cc@x.invalid" ||
-		s.mails[0].subject != "Product issues: weekly report, 9-15 Nov 2026" {
+		s.mails[0].subject != "Product discussions: weekly report, 9-15 Nov 2026" {
 		t.Errorf("all-products mail = %+v call %+v", s.mails[0], f.calls[0])
 	}
 	// The lead who is also a configured recipient still gets their own report.
 	if s.mails[1].to[0] != "all@x.invalid" || len(s.mails[1].cc) != 0 ||
-		s.mails[1].subject != "Product issues: weekly report, 9-15 Nov 2026 (API Manager)" ||
+		s.mails[1].subject != "Product discussions: weekly report, 9-15 Nov 2026 (API Manager)" ||
 		strings.Join(f.calls[1].products, "|") != "API Manager" {
 		t.Errorf("lead 1 mail = %+v call %+v", s.mails[1], f.calls[1])
 	}
-	if s.mails[2].subject != "Product issues: weekly report, 9-15 Nov 2026 (API Manager, Identity Server)" ||
+	if s.mails[2].subject != "Product discussions: weekly report, 9-15 Nov 2026 (API Manager, Identity Server)" ||
 		strings.Join(f.calls[2].products, "|") != "API Manager|Identity Server" || s.mails[2].to[0] != "lead2@x.invalid" {
 		t.Errorf("lead 2 mail = %+v call %+v", s.mails[2], f.calls[2])
 	}
 }
 
 func TestEmptyToSkipsOnlyTheConfiguredAudience(t *testing.T) {
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{{Email: "lead@x.invalid", ProductNames: []string{"A"}}}}
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{{Email: "lead@x.invalid", ProductNames: []string{"A"}}}}
 	s := &fakeSender{}
 	h := Send(f, s, Options{Cadence: Weekly, EmailsEnabled: true})
 	if err := h(context.Background()); err != nil {
@@ -218,7 +218,7 @@ func TestEmptyToSkipsOnlyTheConfiguredAudience(t *testing.T) {
 }
 
 func TestDisabledDoesNothing(t *testing.T) {
-	f := &fakeFetcher{leads: []productissuereport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A"}}}}
+	f := &fakeFetcher{leads: []productdiscussionreport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A"}}}}
 	s := &fakeSender{}
 	if err := Send(f, s, Options{Cadence: Weekly, To: []string{"a@x.invalid"}})(context.Background()); err != nil {
 		t.Fatal(err)
@@ -229,7 +229,7 @@ func TestDisabledDoesNothing(t *testing.T) {
 }
 
 func TestOneFailureDoesNotStopTheOthers(t *testing.T) {
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{
 		{Email: "bad@x.invalid", ProductNames: []string{"Bad"}},
 		{Email: "good@x.invalid", ProductNames: []string{"Good"}},
 	}}
@@ -278,7 +278,7 @@ func TestRecipientsFailureStillSendsConfiguredAndReturnsError(t *testing.T) {
 
 func TestNotFoundIsLoggedAndNil(t *testing.T) {
 	nf := &apierror.Error{StatusCode: http.StatusNotFound}
-	f := &fakeFetcher{dashErr: func([]string) error { return nf }, leads: []productissuereport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A"}}}}
+	f := &fakeFetcher{dashErr: func([]string) error { return nf }, leads: []productdiscussionreport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A"}}}}
 	s := &fakeSender{}
 	if err := Send(f, s, Options{Cadence: Weekly, To: []string{"a@x.invalid"}, EmailsEnabled: true})(context.Background()); err != nil {
 		t.Errorf("404 must be nil, got %v", err)
@@ -295,7 +295,7 @@ func TestNotFoundIsLoggedAndNil(t *testing.T) {
 }
 
 func TestCommaInProductNameIsRefusedWithoutRetry(t *testing.T) {
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{{Email: "l@x.invalid", ProductNames: []string{"Open, Banking"}}}}
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{{Email: "l@x.invalid", ProductNames: []string{"Open, Banking"}}}}
 	s := &fakeSender{}
 	err := Send(f, s, Options{Cadence: Weekly, EmailsEnabled: true})(context.Background())
 	if err != nil || len(f.calls) != 0 || len(s.mails) != 0 {
@@ -304,7 +304,7 @@ func TestCommaInProductNameIsRefusedWithoutRetry(t *testing.T) {
 }
 
 func TestDebugRedirectCoversEveryAudience(t *testing.T) {
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{{Email: "lead@x.invalid", ProductNames: []string{"A"}}}}
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{{Email: "lead@x.invalid", ProductNames: []string{"A"}}}}
 	raw := &fakeSender{}
 	debug := notify.ForReport(raw, []string{"debug@x.invalid"})
 	if err := Send(f, debug, Options{Cadence: Weekly, To: []string{"all@x.invalid"}, EmailsEnabled: true})(context.Background()); err != nil {
@@ -314,14 +314,14 @@ func TestDebugRedirectCoversEveryAudience(t *testing.T) {
 		t.Fatalf("mails = %d", len(raw.mails))
 	}
 	for _, m := range raw.mails {
-		if len(m.to) != 1 || m.to[0] != "debug@x.invalid" || !strings.HasPrefix(m.subject, "[Test copy] Product issues: weekly report") {
+		if len(m.to) != 1 || m.to[0] != "debug@x.invalid" || !strings.HasPrefix(m.subject, "[Test copy] Product discussions: weekly report") {
 			t.Errorf("not redirected: %+v", m)
 		}
 	}
 }
 
 func TestPermanentLeadFailureIsNotReturnedAndOthersSend(t *testing.T) {
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{
 		{Email: "comma@x.invalid", ProductNames: []string{"Open, Banking"}},
 		{Email: "blank@x.invalid", ProductNames: []string{"  ", ""}},
 		{Email: "forbidden@x.invalid", ProductNames: []string{"Forbidden"}},
@@ -343,7 +343,7 @@ func TestPermanentLeadFailureIsNotReturnedAndOthersSend(t *testing.T) {
 
 func TestTransientFailuresAreReturned(t *testing.T) {
 	for _, code := range []int{408, 429, 500, 503} {
-		f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A"}}},
+		f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A"}}},
 			dashErr: func(p []string) error { return &apierror.Error{StatusCode: code} }}
 		if err := Send(f, &fakeSender{}, Options{Cadence: Weekly, EmailsEnabled: true})(context.Background()); err == nil {
 			t.Errorf("%d must be returned", code)
@@ -363,7 +363,7 @@ func TestTransientFailuresAreReturned(t *testing.T) {
 
 func TestScopeEchoMustMatch(t *testing.T) {
 	// Case and order are ignored.
-	f := &fakeFetcher{dashboard: weekDash(), leads: []productissuereport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A", "B"}}},
+	f := &fakeFetcher{dashboard: weekDash(), leads: []productdiscussionreport.Lead{{Email: "l@x.invalid", ProductNames: []string{"A", "B"}}},
 		echo: func([]string) []string { return []string{"b", "a"} }}
 	s := &fakeSender{}
 	if err := Send(f, s, Options{Cadence: Weekly, EmailsEnabled: true})(context.Background()); err != nil || len(s.mails) != 1 {
