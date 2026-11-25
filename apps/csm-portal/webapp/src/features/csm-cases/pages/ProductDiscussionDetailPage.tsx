@@ -242,7 +242,6 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     productDiscussionSlaToRow(item.responseSla, { kind: "response", name: responseName }),
     productDiscussionSlaToRow(item.sla, { kind: "resolution", name: "Resolution" }),
   ] : []).filter((row): row is NonNullable<typeof row> => row !== null);
-  const isP0 = priorityText.toUpperCase() === "P0";
 
   /** Delivery state of a portal comment, shown under it in the timeline. */
   const deliveryFooter = (comment: ProductDiscussionComment): JSX.Element | null => {
@@ -406,23 +405,16 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
                 (none for P0, so its table has only the Response row). A Feature
                 Request has no priority and so no SLA. */}
             {hasKnownPriority ? (
-              <>
-                <WorkItemSlaCard
-                  slas={slaRows}
-                  count={slaRows.length}
-                  isLoading={false}
-                  isError={false}
-                  isFetching={isFetching}
-                  dataUpdatedAt={dataUpdatedAt}
-                  onRefresh={() => void refetch()}
-                  workItemLabel="product discussion"
-                />
-                {isP0 && (
-                  <Typography variant="body2" color="text.secondary">
-                    No resolution SLA for P0
-                  </Typography>
-                )}
-              </>
+              <WorkItemSlaCard
+                slas={slaRows}
+                count={slaRows.length}
+                isLoading={false}
+                isError={false}
+                isFetching={isFetching}
+                dataUpdatedAt={dataUpdatedAt}
+                onRefresh={() => void refetch()}
+                workItemLabel="product discussion"
+              />
             ) : (
               <Typography variant="body2" color="text.secondary">
                 {noSlaText}

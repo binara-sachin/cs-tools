@@ -304,17 +304,16 @@ describe("ProductDiscussionDetailPage", () => {
       expect(screen.getByRole("row", { name: "P1 Resolution 1% elapsed" })).toBeInTheDocument();
       expect(screen.getByText("2 total")).toBeInTheDocument();
       expect(screen.queryByRole("region", { name: /Acknowledgement|Response|Resolution/ })).toBeNull();
-      expect(screen.queryByText("No resolution SLA for P0")).toBeNull();
       expect(screen.getByRole("tab", { name: "SLAs (2)" })).toBeInTheDocument();
     });
 
-    it("shows only the Response row for P0 and says there is no resolution SLA", async () => {
+    it("shows only the Response row for P0, with no extra line about the resolution SLA", async () => {
       getMock.mockResolvedValue(
         detail({ priority: "P0", responseSla: ack({ budgetSeconds: 3600, remainingSeconds: 3000, policyName: "P0 Response" }), sla: none }),
       );
       renderPage(undefined, "?tab=sla");
       await screen.findByRole("row", { name: "P0 Response 1% elapsed" });
-      expect(screen.getByText("No resolution SLA for P0")).toBeInTheDocument();
+      expect(screen.queryByText(/No resolution SLA/)).toBeNull();
       expect(screen.queryByRole("region", { name: /Acknowledgement|Response|Resolution/ })).toBeNull();
       expect(screen.getByText("1 total")).toBeInTheDocument();
     });
