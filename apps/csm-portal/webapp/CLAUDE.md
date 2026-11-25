@@ -1056,9 +1056,22 @@ sharing by link"); the webapp only shows them.
   <owner>" (`sharedViaLink`); a team share's wording wins when both are set. A dashboard whose owner was
   deleted names them "a former user"; it stays while somebody can still see it, its link included.
 
+## Product discussion page: GitHub Markdown in and out
+
+The product discussion page (`ProductDiscussionDetailPage.tsx`) reads and writes GitHub-flavoured Markdown, because
+comments are stored and sent to GitHub as Markdown. Bodies and the description render through `CsmCaseCommentBubble`
+with `bodyFormat: "markdown"` (`markdownToHtml`, `html: false`, then `sanitizeRichTextHtml`), never as raw HTML. The
+composer (`MarkdownCommentInput`) uses `Editor` with `format="markdown"`: `value`/`onChange` are Markdown (converted
+with `@lexical/markdown`, transformers in `markdownTransformers.ts`; tables export as GFM tables), the toolbar hides
+what Markdown cannot express, and the initial value is imported once per mount, so give the editor a new `key` to
+load a different value (re-importing while typing moved the caret to the start). The default `format="html"` is
+unchanged for every other editor.
+
 ## Testing
 
 - Runner: Vitest (`jsdom` environment), configured inline in `vite.config.ts` — no separate `vitest.config.ts`.
+- On Node 25+ run Vitest with `NODE_OPTIONS=--no-experimental-webstorage`: Node's own `localStorage` global
+  shadows jsdom's and every test that uses storage fails with "Cannot read properties of undefined".
 - **`@api/backend/client` and `@config/apiConfig` read `window.config` at module load time**, which doesn't exist under Vitest. Any test that transitively imports the real client/config (even through an unrelated import chain — e.g. a dashboard list-widget renderer pulling in a mapper that imports `@config/apiConfig`) must mock it first:
   ```ts
   vi.mock("@api/backend/client", () => ({ useBackendApi: () => ({ post: postMock }) }));

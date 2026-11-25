@@ -95,8 +95,10 @@ import { useLogger } from "@hooks/useLogger";
 import { $generateHtmlFromNodes, $generateNodesFromDOM } from "@lexical/html";
 import { $createParagraphNode, $getNodeByKey, $getRoot, $setSelection, $isTextNode, type RangeSelection } from "lexical";
 import { OnChangePlugin } from "@lexical/react/LexicalOnChangePlugin";
+import { $exportEditorMarkdown, $importEditorMarkdown } from "@components/rich-text-editor/markdownTransformers";
 import {
   KEY_ENTER_COMMAND,
+  FORMAT_TEXT_COMMAND,
   COMMAND_PRIORITY_HIGH,
   $getSelection,
   $isRangeSelection,
@@ -156,6 +158,56 @@ const InitialValuePlugin = ({ initialHtml }: { initialHtml?: string }) => {
   }, [editor, initialHtml]);
 
   return null;
+};
+
+/**
+ * Markdown mode: imports only the `markdown` present on mount. Later changes of the prop are
+ * ignored: in a controlled parent the value is fed back from onChange, and re-importing it would
+ * clear the root and move the caret (typing "Hello" gave "elloH"). To load a new value, remount
+ * the editor with a new `key`.
+ */
+const MarkdownInitialValuePlugin = ({ markdown }: { markdown?: string }) => {
+  const [editor] = useLexicalComposerContext();
+  const appliedRef = useRef(false);
+
+  useEffect(() => {
+    if (appliedRef.current) return;
+    appliedRef.current = true;
+    if (!markdown?.trim()) return;
+    editor.update(() => $importEditorMarkdown(markdown));
+  }, [editor, markdown]);
+
+  return null;
+};
+
+/** Markdown mode: swallows underline/highlight formatting (Ctrl/Cmd+U), which the export drops. */
+const MarkdownFormatGuardPlugin = () => {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(
+    () =>
+      editor.registerCommand(
+        FORMAT_TEXT_COMMAND,
+        (format) => format === "underline" || format === "highlight",
+        COMMAND_PRIORITY_HIGH,
+      ),
+    [editor],
+  );
+
+  return null;
+};
+
+/** Markdown mode: exports GitHub-flavoured Markdown on every change. */
+const MarkdownOnChangePlugin = ({ onChange }: { onChange?: (markdown: string) => void }) => {
+  return (
+    <OnChangePlugin
+      onChange={(editorState) => {
+        editorState.read(() => {
+          onChange?.($exportEditorMarkdown());
+        });
+      }}
+    />
+  );
 };
 
 /**
@@ -1006,6 +1058,7 @@ const Editor = ({
   onPasteError,
   onImageUpload,
   ariaRequired = false,
+  format = "html",
 }: {
   onAttachmentClick?: () => void;
   attachments?: File[];
@@ -1066,9 +1119,16 @@ const Editor = ({
   onImageUpload?: ImageUploadHandler;
   /** Tells assistive tech the field is mandatory (`aria-required` on the editable area). */
   ariaRequired?: boolean;
+  /**
+   * `"html"` (default): `value` and `onChange` are HTML. `"markdown"`: `value` is GitHub-flavoured
+   * Markdown and `onChange` receives Markdown; Enter always starts a new paragraph
+   * (`enterInsertsLineBreak` is ignored) and the toolbar offers only what Markdown can express.
+   * Fixed for the editor's lifetime; to change it, mount a new editor (give `Editor` a different `key`).
+   */
+  format?: "html" | "markdown";
 }): JSX.Element => {
   const oxygenTheme = useTheme();
-  const lineBreakMode = enterInsertsLineBreak && !enterToSubmit;
+  const lineBreakMode = format !== "markdown" && enterInsertsLineBreak && !enterToSubmit;
   const logger = useLogger();
   // Without an `onPasteError` handler a refused pasted image is said right
   // below the editor, for a few seconds.
@@ -1173,6 +1233,7 @@ const Editor = ({
               enterToSubmit={enterToSubmit}
               enterInsertsLineBreak={lineBreakMode}
               imageUploader={onImageUpload}
+              markdownMode={format === "markdown"}
             />
             <Divider sx={{ my: 1 }} />
           </>
@@ -1326,8 +1387,18 @@ const Editor = ({
           />
           <LinkPlugin />
           <ClickableLinkPlugin />
-          <InitialValuePlugin initialHtml={value} />
-          <OnChangeHTMLPlugin onChange={onChange} />
+          {format === "markdown" ? (
+            <>
+              <MarkdownInitialValuePlugin markdown={value} />
+              <MarkdownFormatGuardPlugin />
+              <MarkdownOnChangePlugin onChange={onChange} />
+            </>
+          ) : (
+            <>
+              <InitialValuePlugin initialHtml={value} />
+              <OnChangeHTMLPlugin onChange={onChange} />
+            </>
+          )}
           <ResetPlugin resetTrigger={resetTrigger} />
           {lineBreakMode ? (
             <EnterLineBreakPlugin />

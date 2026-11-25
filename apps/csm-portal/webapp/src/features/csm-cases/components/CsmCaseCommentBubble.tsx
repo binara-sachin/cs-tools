@@ -33,7 +33,7 @@ import {
   useTheme,
 } from "@wso2/oxygen-ui";
 import { Bot, Lock, MoreVertical, Pencil, Trash2 } from "@wso2/oxygen-ui-icons-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import RelativeTime from "@components/RelativeTime";
 import SemanticChip from "@components/SemanticChip";
 import UserRefLink from "@components/UserRefLink";
@@ -90,6 +90,12 @@ interface CsmCaseCommentBubbleProps {
    * omit-to-disable/author-or-admin visibility rule as `onEditComment`.
    */
   onDeleteComment?: () => Promise<unknown>;
+  /** Extra header content (e.g. a source chip), rendered right after the role
+   * chip and before the "Internal note" chip / timestamp. Absent = nothing. */
+  badge?: ReactNode;
+  /** Extra content rendered inside the bubble after the body (e.g. delivery
+   * status). Rendered only when provided. */
+  footer?: ReactNode;
 }
 
 const SAFE_PROTOCOLS = ["http:", "https:"];
@@ -129,6 +135,8 @@ export default function CsmCaseCommentBubble({
   compact = false,
   onEditComment,
   onDeleteComment,
+  badge,
+  footer,
 }: CsmCaseCommentBubbleProps): JSX.Element | null {
   const theme = useTheme();
   const isDarkMode = useDarkMode();
@@ -484,6 +492,7 @@ export default function CsmCaseCommentBubble({
               variant="outlined"
             />
           )}
+          {badge}
           {/* Filled + amber (not the neutral "default" role) so the marker
               still reads as "internal only" on its own, independent of the
               tinted background — e.g. if the bubble is copied out of
@@ -727,6 +736,7 @@ export default function CsmCaseCommentBubble({
           )}
         </Box>
         )}
+        {footer}
       </Paper>
       {showDeleteAffordance && (
         <Dialog

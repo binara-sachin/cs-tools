@@ -1,0 +1,106 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+
+import type { CsmCaseComment } from "@features/csm-cases/types/csmCases";
+import type {
+  ProductDiscussionComment,
+  ProductDiscussionDetail,
+  ProductDiscussionStatusEvent,
+} from "@features/csm-cases/types/productWorkItems";
+import { hasText } from "@features/csm-cases/utils/productDiscussionInfo";
+
+/**
+ * Maps a discussion comment onto the case comment shape so it renders through
+ * `CsmCaseCommentBubble`. The body is untrusted GitHub Markdown (`bodyFormat:
+ * "markdown"`). Both origins use the "wso2_engineer" role; a GitHub author is
+ * marked with a "GitHub" badge by the caller, never as customer/system/chatbot.
+ */
+export function discussionCommentToCaseComment(
+  c: ProductDiscussionComment,
+  opts: { workItemId: string; authorName: string },
+): CsmCaseComment {
+  return {
+    id: c.id,
+    caseId: opts.workItemId,
+    authorName: opts.authorName,
+    authorEmail: c.author.includes("@") ? c.author : undefined,
+    authorRole: "wso2_engineer",
+    bodyHtml: c.body,
+    createdAt: c.createdOn,
+    bodyFormat: "markdown",
+    isEdited: !!c.lastEditedOn,
+    lastEditedOn: c.lastEditedOn ?? undefined,
+  };
+}
+
+/** The issue description as a pinned, synthetic Markdown comment; null when it has no text. */
+export function descriptionToCaseComment(
+  item: ProductDiscussionDetail,
+  authorName: string,
+): CsmCaseComment | null {
+  if (!hasText(item.description)) return null;
+  return {
+    id: `description-${item.id}`,
+    caseId: item.id,
+    authorName,
+    authorRole: "wso2_engineer",
+    bodyHtml: item.description,
+    createdAt: item.createdOn ?? "",
+    synthetic: true,
+    bodyFormat: "markdown",
+  };
+}
+
+export type DiscussionTimelineEntry =
+  | { kind: "comment"; at: number; comment: ProductDiscussionComment }
+  | { kind: "status"; at: number; event: ProductDiscussionStatusEvent };
+
+function toEpoch(iso: string | null | undefined): number {
+  const t = Date.parse(iso ?? "");
+  return Number.isNaN(t) ? 0 : t;
+}
+
+function entryId(e: DiscussionTimelineEntry): string {
+  return e.kind === "comment" ? e.comment.id : e.event.id;
+}
+
+/** Oldest-first order: by time, then status before comment, then id. */
+function compareOldest(a: DiscussionTimelineEntry, b: DiscussionTimelineEntry): number {
+  if (a.at !== b.at) return a.at - b.at;
+  if (a.kind !== b.kind) return a.kind === "status" ? -1 : 1;
+  const ia = entryId(a);
+  const ib = entryId(b);
+  return ia < ib ? -1 : ia > ib ? 1 : 0;
+}
+
+/** Merges comments and status events into one time-ordered list. Newest-first is the exact reverse of oldest-first. */
+export function buildDiscussionTimeline(
+  conversation: ProductDiscussionComment[] | undefined,
+  statusHistory: ProductDiscussionStatusEvent[] | undefined,
+  order: "newest" | "oldest",
+): DiscussionTimelineEntry[] {
+  const entries: DiscussionTimelineEntry[] = [
+    ...(conversation ?? []).map(
+      (comment): DiscussionTimelineEntry => ({ kind: "comment", at: toEpoch(comment.createdOn), comment }),
+    ),
+    ...(statusHistory ?? []).map(
+      (event): DiscussionTimelineEntry => ({ kind: "status", at: toEpoch(event.occurredOn), event }),
+    ),
+  ];
+  entries.sort(compareOldest);
+  return order === "newest" ? entries.reverse() : entries;
+}

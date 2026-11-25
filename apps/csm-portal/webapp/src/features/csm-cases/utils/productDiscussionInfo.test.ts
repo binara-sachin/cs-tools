@@ -17,6 +17,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hasText,
+  productPriorityLabel,
   productPriorityRole,
   splitProductLabel,
 } from "@features/csm-cases/utils/productDiscussionInfo";
@@ -57,6 +58,22 @@ describe("productPriorityRole", () => {
     expect(productPriorityRole("P3")).toBe("info");
     expect(productPriorityRole("P9")).toBe("default");
     expect(productPriorityRole(null)).toBe("default");
+  });
+});
+
+describe("productPriorityLabel", () => {
+  it("spells out P1-P3 case-insensitively and trims", () => {
+    expect(productPriorityLabel("P1")).toBe("P1 (Critical)");
+    expect(productPriorityLabel(" p2 ")).toBe("P2 (High)");
+    expect(productPriorityLabel("P3")).toBe("P3 (Medium)");
+  });
+
+  it("returns other values trimmed and blank as null", () => {
+    expect(productPriorityLabel(" P0 ")).toBe("P0");
+    expect(productPriorityLabel("urgent")).toBe("urgent");
+    expect(productPriorityLabel("  ")).toBeNull();
+    expect(productPriorityLabel(null)).toBeNull();
+    expect(productPriorityLabel(undefined)).toBeNull();
   });
 });
 

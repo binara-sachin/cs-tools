@@ -66,3 +66,18 @@ describe("ProductDiscussionOverview linked cases", () => {
     expect(screen.getByText("Linked cases (0)")).toBeInTheDocument();
   });
 });
+
+describe("ProductDiscussionOverview priority", () => {
+  it("shows the priority label as a chip", () => {
+    renderOverview({ ...base, priority: "P2" });
+    expect(screen.getByText("Priority")).toBeInTheDocument();
+    expect(screen.getByText("P2 (High)")).toBeInTheDocument();
+  });
+
+  it("shows a dash when there is no priority", () => {
+    renderOverview(base);
+    const cell = screen.getByText("Priority").parentElement as HTMLElement;
+    expect(cell).toHaveTextContent("—");
+    expect(screen.queryByText(/^P\d/)).not.toBeInTheDocument();
+  });
+});

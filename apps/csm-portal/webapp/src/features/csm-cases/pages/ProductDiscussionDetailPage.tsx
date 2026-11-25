@@ -14,9 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Alert, Box, Button, Card, Chip, Skeleton, Tab, Tabs, Typography } from "@wso2/oxygen-ui";
+import { Alert, Box, Button, Chip, Skeleton, Tab, Tabs, Typography } from "@wso2/oxygen-ui";
 import { Activity, ArrowLeft, Clock, RefreshCw } from "@wso2/oxygen-ui-icons-react";
-import { useState, type JSX, type ReactNode } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import { useLocation } from "react-router";
 import type {
   ProductGitHubCommand,
@@ -27,17 +27,25 @@ import { usePortalAccess } from "@context/current-user/usePortalAccess";
 import {
   ProductDiscussionActionsProvider,
   ProductDiscussionActionStatus,
-  ProductDiscussionCommentBox,
+  ProductDiscussionComposer,
   ProductDiscussionStateMenu,
 } from "@features/csm-cases/components/ProductDiscussionWriteBack";
-import type { ProductDiscussionActionContext } from "@features/csm-cases/components/productDiscussionActionState";
+import {
+  useComposedKey,
+  type ProductDiscussionActionContext,
+} from "@features/csm-cases/components/productDiscussionActionState";
+import {
+  ProductDiscussionDescriptionCard,
+  ProductDiscussionTimelineCard,
+  discussionTimelineCount,
+} from "@features/csm-cases/components/ProductDiscussionTimeline";
 import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
 import SemanticChip from "@components/SemanticChip";
 import { WorkItemSlaCard } from "@features/csm-sla/components/WorkItemSlaCard";
 import { productDiscussionSlaToRow } from "@features/csm-sla/utils/productDiscussionSlaRow";
 import { ProductDiscussionStatusTimeline } from "@features/csm-sla/components/ProductDiscussionStatusTimeline";
 import { useQueryParamTabs } from "@hooks/useSectionTabs";
-import { creatorOf, hasText, productPriorityRole } from "@features/csm-cases/utils/productDiscussionInfo";
+import { productPriorityLabel, productPriorityRole } from "@features/csm-cases/utils/productDiscussionInfo";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
 import { useRetryProductDiscussionCommand } from "@features/csm-cases/api/useProductDiscussionActions";
 import {
@@ -45,72 +53,29 @@ import {
   productDiscussionStatusLabel,
   productLinkStateLabel,
 } from "@features/csm-cases/utils/productWorkItems";
+import { scrollToFragmentWithRetry } from "@features/csm-cases/utils/permalinkScroll";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
 import { useReportCaseTabMeta } from "@features/case-tabs/hooks/useReportCaseTabMeta";
 import { useReportCaseTabDraft } from "@features/case-tabs/hooks/useReportCaseTabDraft";
 import { useNavTransition } from "@hooks/useNavTransition";
 import { useNormalizedIdParam } from "@hooks/useNormalizedIdParam";
-import { formatAbsoluteForUser } from "@utils/dateTime";
 
 const DEFAULT_BACK_PATH = "/cases";
 
 type ProductDiscussionTabId = "activities" | "sla";
 const TAB_DEFS: Array<{ id: ProductDiscussionTabId; label: string; icon: JSX.Element }> = [
   { id: "activities", label: "Activities", icon: <Activity size={16} /> },
-  { id: "sla", label: "SLA", icon: <Clock size={16} /> },
+  { id: "sla", label: "SLAs", icon: <Clock size={16} /> },
 ];
 const TAB_IDS: readonly ProductDiscussionTabId[] = TAB_DEFS.map((t) => t.id);
-
-/** One entry of the conversation: the issue description or a comment. `body`
- * is untrusted GitHub markdown, rendered as plain text only (line breaks kept,
- * long tokens wrapped), never as HTML or through a markdown renderer. */
-function ConversationEntry({
-  author,
-  when,
-  origin,
-  body,
-  label,
-  children,
-}: {
-  author: string;
-  when?: string | null;
-  origin?: "PORTAL" | "GITHUB" | null;
-  body: string;
-  /** Marks a special entry (the issue description). */
-  label?: string;
-  children?: ReactNode;
-}): JSX.Element {
-  return (
-    <Card
-      variant="outlined"
-      sx={{ p: 1.5, display: "flex", flexDirection: "column", gap: 0.5, minWidth: 0 }}
-    >
-      <Box sx={{ display: "flex", gap: 1, alignItems: "center", flexWrap: "wrap" }}>
-        <Typography variant="body2" sx={{ fontWeight: 600 }}>
-          {author}
-        </Typography>
-        {label && <Chip size="small" variant="outlined" label={label} />}
-        <Typography variant="caption" color="text.secondary">
-          {formatAbsoluteForUser(when) ?? "—"}
-          {origin ? ` · ${origin === "GITHUB" ? "GitHub" : "Portal"}` : ""}
-        </Typography>
-      </Box>
-      <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-        {body}
-      </Typography>
-      {children}
-    </Card>
-  );
-}
 
 /**
  * One product discussion as a page (and as an in-app tab, see `CaseDetailRouteSync`),
  * laid out like the support case page: header, Overview card, then Activities
- * (the description and the conversation) and SLA (the SLA table and the status
- * timeline) tabs kept in `?tab=`. The description and comment bodies are
- * untrusted GitHub markdown, so they are rendered as plain text (line breaks
- * kept via `white-space: pre-wrap`) — never as HTML and never through a
- * markdown renderer.
+ * (the comment composer, the description and the activity timeline) and SLAs
+ * (the SLA table and the status timeline) tabs kept in `?tab=`. The description
+ * and comment bodies are untrusted GitHub markdown, rendered as sanitized
+ * GitHub-flavoured Markdown by the timeline components.
  */
 export default function ProductDiscussionDetailPage(): JSX.Element {
   // Real router hooks are called unconditionally; their values are used only
@@ -136,16 +101,19 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     internalId: item?.number,
     subject: item?.title,
   });
-  const [hasDraft, setHasDraft] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [draftSourceMode, setDraftSourceMode] = useState(false);
+  const composedKey = useComposedKey();
   const { activeTab, setActiveTab } = useQueryParamTabs<ProductDiscussionTabId>(TAB_IDS, "activities");
 
   const linkNote = item ? productLinkStateLabel(item.linkState) : null;
-  const conversation = item?.conversation ?? [];
   const { canWrite } = usePortalAccess();
-  // The comment box renders only for a writer on an ACTIVE link (same
-  // condition as `ProductDiscussionCommentBox`); once it unmounts its text is gone,
-  // so a stale `hasDraft` must not keep the tab's close-confirm armed.
-  useReportCaseTabDraft(id, hasDraft && canWrite && item?.linkState === "ACTIVE");
+  // The composer is offered only to a writer on an ACTIVE link; once it is
+  // replaced by the reason its draft is not sendable, so it must not keep the
+  // tab's close-confirm armed.
+  const canComment = canWrite && item?.linkState === "ACTIVE";
+  useReportCaseTabDraft(id, canComment && (composerOpen || draft.trim().length > 0));
   const retry = useRetryProductDiscussionCommand(id ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
   const ctx: ProductDiscussionActionContext = {
@@ -157,6 +125,34 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     },
   };
   const commands = item?.commands ?? [];
+
+  // Permalinks (same behaviour as the case page): a `#<commentId>` fragment on the location this
+  // page renders under opens the Activities tab once per (id, fragment), then scrolls to the entry.
+  // The routed tab switch (`setSearchParams`) drops the URL's hash, so the fragment is remembered
+  // (per item id) once seen; otherwise forcing the tab would erase the very link being followed.
+  const urlFragment = (routeOverride ? routeOverride.hash : routedLocation.hash)?.replace(/^#/, "") ?? "";
+  const [linked, setLinked] = useState({ id, fragment: urlFragment });
+  if (linked.id !== id || (urlFragment && linked.fragment !== urlFragment)) {
+    setLinked({ id, fragment: urlFragment });
+  }
+  const permalinkFragment = linked.id === id ? linked.fragment : urlFragment;
+  const permalinkForceRef = useRef<{ id: string | undefined; fragment: string } | undefined>(undefined);
+  useEffect(() => {
+    const prev = permalinkForceRef.current;
+    const changed = !prev || prev.id !== id || prev.fragment !== permalinkFragment;
+    permalinkForceRef.current = { id, fragment: permalinkFragment };
+    if (changed && permalinkFragment) setActiveTab("activities");
+  }, [id, permalinkFragment, setActiveTab]);
+  const itemLoaded = !!item;
+  useEffect(() => {
+    if (!permalinkFragment || !itemLoaded) return;
+    return scrollToFragmentWithRetry(permalinkFragment, {
+      onNotFound: () =>
+        setActionError(
+          "Could not find the linked entry — it may have been removed, or you may not have permission to view it.",
+        ),
+    });
+  }, [permalinkFragment, itemLoaded]);
 
   /** Delivery of a portal comment: the command's live status wins over the
    * comment's own flag, which only refreshes with the next detail fetch. */
@@ -185,6 +181,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   if (isLoading) {
     return (
       <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        {BackButton}
         <Skeleton variant="rounded" height={32} width={240} />
         <Skeleton variant="rounded" height={160} />
       </Box>
@@ -232,7 +229,50 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     parentState: backState,
   };
   const slaRow = productDiscussionSlaToRow(item.sla);
-  const descriptionAuthor = creatorOf(item) ?? "Discussion description";
+
+  /** Delivery state of a portal comment, shown under it in the timeline. */
+  const deliveryFooter = (comment: ProductDiscussionComment): JSX.Element | null => {
+    const delivery = deliveryOf(comment);
+    if (!delivery.status) return null;
+    return (
+      <>
+        {delivery.status === "PENDING" && (
+          <Chip size="small" variant="outlined" label="Pending" sx={{ alignSelf: "flex-start" }} />
+        )}
+        {delivery.status === "CANCELLED" && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+            <Chip size="small" variant="outlined" color="warning" label="Not sent" />
+            {delivery.command?.lastError && (
+              <Typography variant="caption" color="text.secondary">
+                {delivery.command.lastError}
+              </Typography>
+            )}
+          </Box>
+        )}
+        {delivery.status === "FAILED" && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+            <Chip size="small" variant="outlined" color="error" label="Failed" />
+            {delivery.command?.lastError && (
+              <Typography variant="caption" color="error">
+                {delivery.command.lastError}
+              </Typography>
+            )}
+            {canWrite && delivery.command && (
+              <Button
+                size="small"
+                variant="outlined"
+                disabled={retry.isPending}
+                onClick={() => ctx.retry((delivery.command as ProductGitHubCommand).id)}
+                sx={{ textTransform: "none" }}
+              >
+                Retry
+              </Button>
+            )}
+          </Box>
+        )}
+      </>
+    );
+  };
 
   return (
     <ProductDiscussionActionsProvider item={item} ctx={ctx}>
@@ -265,8 +305,8 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
             </Typography>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
               <Chip size="small" variant="outlined" label="Product Discussion" sx={{ fontWeight: 600 }} />
-              {item.priority && (
-                <SemanticChip role={productPriorityRole(item.priority)} label={item.priority} bold />
+              {item.priority && productPriorityLabel(item.priority) && (
+                <SemanticChip role={productPriorityRole(item.priority)} label={productPriorityLabel(item.priority) as string} bold />
               )}
               <SemanticChip role={productDiscussionStatusColor(item)} label={productDiscussionStatusLabel(item)} />
               {item.category && <Chip size="small" variant="outlined" label={item.category} />}
@@ -303,16 +343,19 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
             variant="scrollable"
             scrollButtons="auto"
           >
-            {TAB_DEFS.map((t) => (
+            {TAB_DEFS.map((t) => {
+              const count = t.id === "activities" ? discussionTimelineCount(item) : slaRow ? 1 : 0;
+              return (
               <Tab
                 key={t.id}
                 value={t.id}
                 icon={t.icon}
                 iconPosition="start"
-                label={t.label}
+                label={count ? `${t.label} (${count})` : t.label}
                 sx={{ minHeight: 44, textTransform: "none" }}
               />
-            ))}
+              );
+            })}
           </Tabs>
         </Box>
 
@@ -323,73 +366,23 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
           hidden={activeTab !== "activities"}
           sx={{ display: activeTab === "activities" ? "flex" : "none", flexDirection: "column", gap: 1.5 }}
         >
-          {hasText(item.description) && (
-            <ConversationEntry
-              author={descriptionAuthor}
-              when={item.createdOn}
-              origin="GITHUB"
-              body={item.description}
-              label="Discussion description"
-            />
-          )}
-          {item.conversationTruncated && (
-            <Typography variant="caption" color="text.secondary">
-              Older comments are not shown.
-            </Typography>
-          )}
-          {conversation.length === 0 && !hasText(item.description) && (
-            <Typography variant="body2" color="text.secondary">
-              No comments yet.
-            </Typography>
-          )}
-          {conversation.map((comment) => {
-            const delivery = deliveryOf(comment);
-            return (
-              <ConversationEntry
-                key={comment.id}
-                author={comment.author}
-                when={comment.createdOn}
-                origin={comment.origin}
-                body={comment.body}
-              >
-                {delivery.status === "PENDING" && (
-                  <Chip size="small" variant="outlined" label="Pending" sx={{ alignSelf: "flex-start" }} />
-                )}
-                {delivery.status === "CANCELLED" && (
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                    <Chip size="small" variant="outlined" color="warning" label="Not sent" />
-                    {delivery.command?.lastError && (
-                      <Typography variant="caption" color="text.secondary">
-                        {delivery.command.lastError}
-                      </Typography>
-                    )}
-                  </Box>
-                )}
-                {delivery.status === "FAILED" && (
-                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-                    <Chip size="small" variant="outlined" color="error" label="Failed" />
-                    {delivery.command?.lastError && (
-                      <Typography variant="caption" color="error">
-                        {delivery.command.lastError}
-                      </Typography>
-                    )}
-                    {canWrite && delivery.command && (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        disabled={retry.isPending}
-                        onClick={() => ctx.retry((delivery.command as ProductGitHubCommand).id)}
-                        sx={{ textTransform: "none" }}
-                      >
-                        Retry
-                      </Button>
-                    )}
-                  </Box>
-                )}
-              </ConversationEntry>
-            );
-          })}
-          <ProductDiscussionCommentBox item={item} ctx={ctx} onDraftChange={setHasDraft} />
+          <ProductDiscussionComposer
+            item={item}
+            open={composerOpen}
+            onOpenChange={setComposerOpen}
+            draft={draft}
+            onDraftChange={setDraft}
+            sourceMode={draftSourceMode}
+            onSourceModeChange={setDraftSourceMode}
+            composedKey={composedKey}
+          />
+          <ProductDiscussionDescriptionCard item={item} />
+          <ProductDiscussionTimelineCard
+            item={item}
+            isFetching={isFetching}
+            onRefresh={() => void refetch()}
+            commentFooter={deliveryFooter}
+          />
         </Box>
 
         {activeTab === "sla" && (

@@ -134,6 +134,8 @@ export interface ProductDiscussionComment {
   /** Portal-origin comments only: whether GitHub has it yet. null for a GitHub comment. */
   delivery?: "PENDING" | "DELIVERED" | "FAILED" | "CANCELLED" | null;
   commandId?: string | null;
+  /** When the comment was last edited on GitHub. */
+  lastEditedOn?: string | null;
 }
 
 export type ProductCommandKind = "ADD_COMMENT" | "SET_BOARD_STATUS" | "SET_STATE";
@@ -188,7 +190,8 @@ export interface ProductDiscussionInfo {
 }
 
 export interface ProductDiscussionDetail extends ProductDiscussionSummary {
-  /** The GitHub issue body. Untrusted plain text (markdown source), never rendered as HTML. */
+  /** The GitHub issue body. Untrusted GitHub Markdown, rendered as sanitized Markdown
+   * (markdown-it html:false + sanitizeRichTextHtml), never as raw HTML. */
   description?: string | null;
   /** Absent on an older backend. */
   issueInfo?: ProductDiscussionInfo | null;

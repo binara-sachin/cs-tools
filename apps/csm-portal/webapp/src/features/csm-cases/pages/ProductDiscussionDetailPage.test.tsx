@@ -18,7 +18,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { CaseRouteOverrideProvider } from "@context/case-tabs/CaseRouteOverrideContext";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 
 const getMock = vi.fn();
@@ -26,8 +26,30 @@ const postMock = vi.fn();
 const metaMock = vi.fn();
 const draftMock = vi.fn();
 
+const accessMock = vi.fn();
 vi.mock("@context/current-user/usePortalAccess", () => ({
-  usePortalAccess: () => ({ canWrite: true }),
+  usePortalAccess: () => accessMock(),
+}));
+vi.mock("@hooks/useLogger", () => ({
+  useLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock("@context/error-banner/ErrorBannerContext", () => ({
+  useErrorBanner: () => ({ showError: vi.fn(), clearError: vi.fn(), showErrorBanner: vi.fn() }),
+}));
+beforeAll(() => {
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }) as DOMRect;
+  }
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  }
+});
+vi.mock("@features/csm-cases/api/useResolvedInlineImageHtml", () => ({
+  useResolvedInlineImageHtml: vi.fn((html: string) => ({ resolvedHtml: html, isLoading: false })),
+}));
+vi.mock("@context/current-user/CurrentUserContext", () => ({
+  useCurrentUser: () => ({ user: undefined, isLoading: false, isError: false, error: null }),
 }));
 vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock }),
@@ -37,6 +59,11 @@ vi.mock("@features/case-tabs/hooks/useReportCaseTabMeta", () => ({
 }));
 vi.mock("@features/case-tabs/hooks/useReportCaseTabDraft", () => ({
   useReportCaseTabDraft: (...args: unknown[]) => draftMock(...args),
+}));
+
+const scrollMock = vi.fn();
+vi.mock("@features/csm-cases/utils/permalinkScroll", () => ({
+  scrollToFragmentWithRetry: (...args: unknown[]) => scrollMock(...args),
 }));
 
 import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
@@ -77,11 +104,11 @@ function SearchProbe() {
   return <div data-testid="search">{location.search}</div>;
 }
 
-function renderPage(state: unknown = { from: "/dashboard/product-discussions" }, search = "") {
+function renderPage(state: unknown = { from: "/dashboard/product-discussions" }, search = "", hash = "") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return { qc, ...render(
     <QueryClientProvider client={qc}>
-      <MemoryRouter initialEntries={[{ pathname: "/product-discussions/wi-1", search, state }]}>
+      <MemoryRouter initialEntries={[{ pathname: "/product-discussions/wi-1", search, hash, state }]}>
         <SearchProbe />
         <Routes>
           <Route path="/product-discussions/:id" element={<ProductDiscussionDetailPage />} />
@@ -92,12 +119,30 @@ function renderPage(state: unknown = { from: "/dashboard/product-discussions" },
   ) };
 }
 
+/** The description card around a rendered body: the nearest ancestor holding the "Discussion description" chip. */
+function descriptionCardOf(body: HTMLElement): HTMLElement {
+  let el: HTMLElement = body;
+  while (el.parentElement && within(el).queryAllByText("Discussion description").length === 0) el = el.parentElement;
+  return el;
+}
+
+const OPEN_COMPOSER = /Comment on the GitHub discussion/;
+
+/** Opens the collapsed composer and switches to the Markdown source textarea. */
+async function openComposerSource(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: OPEN_COMPOSER }));
+  fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+  return screen.getByRole("textbox", { name: "Markdown source" });
+}
+
 describe("ProductDiscussionDetailPage", () => {
   beforeEach(() => {
     getMock.mockReset();
     postMock.mockReset();
     metaMock.mockReset();
     draftMock.mockReset();
+    accessMock.mockReset();
+    accessMock.mockReturnValue({ canWrite: true });
     postMock.mockResolvedValue({ slas: [], total: 0 });
   });
 
@@ -105,7 +150,7 @@ describe("ProductDiscussionDetailPage", () => {
     getMock.mockReturnValue(new Promise(() => {}));
     renderPage();
     expect(screen.queryByText("Login fails")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
   });
 
   it("shows an error with Retry that refetches", async () => {
@@ -137,26 +182,27 @@ describe("ProductDiscussionDetailPage", () => {
     expect(screen.getByText("PD0000001")).toBeInTheDocument();
   });
 
-  it("renders comment bodies as literal text, never HTML or markdown", async () => {
+  it("renders comment bodies as sanitized Markdown, never as live script or handlers", async () => {
     getMock.mockResolvedValue(
       detail({
         conversation: [
           {
             id: "c1",
             author: "alice",
-            body: "<b>x</b> **bold**\nline two",
+            body: "## Title\n\n- a\n\n<script>window.__pwned = 1</script>\n\n<img src=x onerror=\"window.__pwned = 2\">",
             createdOn: "2026-01-01T00:00:00Z",
             origin: "GITHUB",
           },
         ],
       }),
     );
-    renderPage();
-    const body = await screen.findByText(/line two/);
-    expect(body.textContent).toBe("<b>x</b> **bold**\nline two");
-    expect(body.querySelector("b")).toBeNull();
-    expect(body.querySelector("strong")).toBeNull();
-    expect(document.querySelector("b")).toBeNull();
+    const { container } = renderPage();
+    await waitFor(() => expect(container.querySelector("h2")).toHaveTextContent("Title"));
+    expect(container.querySelector("li")).toHaveTextContent("a");
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.querySelector("[onerror]")).toBeNull();
+    expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
   });
 
   it("links to GitHub safely", async () => {
@@ -199,7 +245,7 @@ describe("ProductDiscussionDetailPage", () => {
     // no standalone chip line above the table
     expect(screen.queryByText("25h of 24h")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show details" }));
-    expect(screen.getByText(/Open → In progress/)).toBeInTheDocument();
+    expect(within(screen.getByLabelText("Status timeline")).getByText(/Open → In progress/)).toBeInTheDocument();
   });
 
   it("shows a MET clock as a Completed row with its stop time", async () => {
@@ -264,22 +310,24 @@ describe("ProductDiscussionDetailPage", () => {
   it("reports an unsent comment draft to the tab", async () => {
     getMock.mockResolvedValue(detail());
     renderPage();
-    const box = await screen.findByLabelText("Comment");
+    await screen.findByText("Login fails");
     expect(draftMock).toHaveBeenLastCalledWith("wi-1", false);
+    const box = await openComposerSource();
+    expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
     fireEvent.change(box, { target: { value: "hello" } });
     expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
-    fireEvent.change(box, { target: { value: "" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(draftMock).toHaveBeenLastCalledWith("wi-1", false);
   });
 
-  it("stops reporting a draft once the comment box is gone (link no longer active)", async () => {
+  it("stops reporting a draft once the composer is gone (link no longer active)", async () => {
     getMock.mockResolvedValue(detail());
     const { qc } = renderPage();
-    fireEvent.change(await screen.findByLabelText("Comment"), { target: { value: "hello" } });
+    fireEvent.change(await openComposerSource(), { target: { value: "hello" } });
     expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
     getMock.mockResolvedValue(detail({ linkState: "INACCESSIBLE" }));
     await qc.invalidateQueries();
-    await waitFor(() => expect(screen.queryByLabelText("Comment")).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Markdown source" })).toBeNull());
     expect(draftMock).toHaveBeenLastCalledWith("wi-1", false);
   });
 
@@ -349,13 +397,22 @@ describe("ProductDiscussionDetailPage", () => {
       const idLine = screen.getByText("product-is#12").closest("h6") as HTMLElement;
       expect(idLine).toHaveTextContent("PD0000001/product-is#12");
       expect(screen.getByText("Product Discussion")).toBeInTheDocument();
-      expect(screen.getByText("P1")).toBeInTheDocument();
+      expect(screen.getAllByText("P1 (Critical)")[0]).toBeInTheDocument();
       expect(screen.getByText("Waiting on product team")).toBeInTheDocument();
       // the category chip, and the Overview's Category cell
       expect(screen.getAllByText("Type/Incident")).toHaveLength(2);
       // id line above chips above the title
       expect(idLine.compareDocumentPosition(screen.getByText("Product Discussion")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-      expect(screen.getByText("P1").compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.getAllByText("P1 (Critical)")[0].compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("renders no priority chip for a whitespace-only priority", async () => {
+      getMock.mockResolvedValue(detail({ priority: "  " }));
+      const { container } = renderPage();
+      await screen.findByRole("heading", { name: "Login fails" });
+      const labels = Array.from(container.querySelectorAll(".MuiChip-label")).map((el) => el.textContent ?? "");
+      expect(labels.filter((t) => t.trim() === "")).toEqual([]);
+      expect(screen.getByText("Product Discussion")).toBeInTheDocument();
     });
 
     it("notes a link that is no longer active", async () => {
@@ -465,7 +522,7 @@ describe("ProductDiscussionDetailPage", () => {
   });
 
   describe("description", () => {
-    it("is the first entry of Activities, before the comments, as literal text", async () => {
+    it("is the first entry of Activities, before the comments, rendered as sanitized Markdown", async () => {
       getMock.mockResolvedValue(
         detail({
           description: "<b>x</b> **bold**\nsecond line",
@@ -476,12 +533,11 @@ describe("ProductDiscussionDetailPage", () => {
           ],
         }),
       );
-      renderPage();
+      const { container } = renderPage();
       const body = await screen.findByText(/second line/);
-      expect(body.textContent).toBe("<b>x</b> **bold**\nsecond line");
-      expect(body).toHaveStyle({ whiteSpace: "pre-wrap" });
-      expect(document.querySelector("b")).toBeNull();
-      const entry = body.parentElement as HTMLElement;
+      expect(body.querySelector("strong")).toHaveTextContent("bold");
+      expect(container.querySelector("script")).toBeNull();
+      const entry = descriptionCardOf(body);
       expect(within(entry).getByText("Discussion description")).toBeInTheDocument();
       expect(within(entry).getByText("gh-alice")).toBeInTheDocument();
       expect(
@@ -492,7 +548,7 @@ describe("ProductDiscussionDetailPage", () => {
     it("is labelled with the opener's email when issueInfo has no opener", async () => {
       getMock.mockResolvedValue(detail({ description: "text", openedByEmail: "alice@example.com" }));
       renderPage();
-      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      const entry = descriptionCardOf(await screen.findByText("text"));
       expect(within(entry).getByText("alice@example.com")).toBeInTheDocument();
     });
 
@@ -510,21 +566,21 @@ describe("ProductDiscussionDetailPage", () => {
   });
 
   describe("tabs", () => {
-    it("starts on Activities and switches to SLA and back through ?tab=", async () => {
+    it("starts on Activities and switches to SLAs and back through ?tab=", async () => {
       getMock.mockResolvedValue(detail());
       renderPage();
       await screen.findByText("Login fails");
       expect(screen.getByRole("tab", { name: "Activities" })).toHaveAttribute("aria-selected", "true");
-      expect(screen.getByLabelText("Comment")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: OPEN_COMPOSER })).toBeInTheDocument();
       expect(screen.queryByLabelText("Status timeline")).toBeNull();
 
-      fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
+      fireEvent.click(screen.getByRole("tab", { name: "SLAs" }));
       expect(await screen.findByLabelText("Status timeline")).toBeInTheDocument();
       expect(screen.getByTestId("search")).toHaveTextContent("tab=sla");
-      expect(screen.getByLabelText("Comment")).not.toBeVisible();
+      expect(screen.getByRole("button", { name: OPEN_COMPOSER, hidden: true })).not.toBeVisible();
 
       fireEvent.click(screen.getByRole("tab", { name: "Activities" }));
-      await waitFor(() => expect(screen.getByLabelText("Comment")).toBeVisible());
+      await waitFor(() => expect(screen.getByRole("button", { name: OPEN_COMPOSER })).toBeVisible());
       expect(screen.getByTestId("search")).toHaveTextContent("tab=activities");
     });
 
@@ -534,7 +590,7 @@ describe("ProductDiscussionDetailPage", () => {
       expect(await screen.findByLabelText("Status timeline")).toBeInTheDocument();
       first.unmount();
       renderPage(undefined, "?tab=nope");
-      expect(await screen.findByLabelText("Comment")).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: OPEN_COMPOSER })).toBeInTheDocument();
     });
 
     it("inside a case tab, a tab switch goes through the override and stays in that tab", async () => {
@@ -568,7 +624,7 @@ describe("ProductDiscussionDetailPage", () => {
         </QueryClientProvider>,
       );
       await screen.findByText("Login fails");
-      fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
+      fireEvent.click(screen.getByRole("tab", { name: "SLAs" }));
       expect(overrideNavigate).toHaveBeenCalledWith(
         { pathname: "/product-discussions/wi-1", search: "?tab=sla", hash: "" },
         expect.objectContaining({ state: { from: "/dashboard/product-discussions" } }),
@@ -580,16 +636,16 @@ describe("ProductDiscussionDetailPage", () => {
     it("keeps a half-written comment, and the draft flag, through a tab switch", async () => {
       getMock.mockResolvedValue(detail());
       renderPage();
-      fireEvent.change(await screen.findByLabelText("Comment"), { target: { value: "half written" } });
+      fireEvent.change(await openComposerSource(), { target: { value: "half written" } });
       expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
 
-      fireEvent.click(screen.getByRole("tab", { name: "SLA" }));
+      fireEvent.click(screen.getByRole("tab", { name: "SLAs" }));
       expect(await screen.findByLabelText("Status timeline")).toBeInTheDocument();
       expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
 
       fireEvent.click(screen.getByRole("tab", { name: "Activities" }));
-      await waitFor(() => expect(screen.getByLabelText("Comment")).toBeVisible());
-      expect(screen.getByLabelText("Comment")).toHaveValue("half written");
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Markdown source" })).toBeVisible());
+      expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("half written");
       expect(draftMock).toHaveBeenLastCalledWith("wi-1", true);
     });
 
@@ -620,7 +676,7 @@ describe("ProductDiscussionDetailPage", () => {
         detail({ description: "text", openedByEmail: "", issueInfo: info("gh-alice") }),
       );
       renderPage();
-      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      const entry = descriptionCardOf(await screen.findByText("text"));
       expect(within(entry).getByText("gh-alice")).toBeInTheDocument();
       expect(screen.getByText("Created by").parentElement).toHaveTextContent("gh-alice");
     });
@@ -630,7 +686,7 @@ describe("ProductDiscussionDetailPage", () => {
         detail({ description: "text", openedByEmail: "alice@example.com", issueInfo: info("gh-alice") }),
       );
       renderPage();
-      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      const entry = descriptionCardOf(await screen.findByText("text"));
       expect(within(entry).getByText("alice@example.com")).toBeInTheDocument();
       expect(screen.getByText("Created by").parentElement).toHaveTextContent("alice@example.com");
     });
@@ -638,7 +694,7 @@ describe("ProductDiscussionDetailPage", () => {
     it("falls back to the description label and a dash when neither is usable", async () => {
       getMock.mockResolvedValue(detail({ description: "text", openedByEmail: " ", issueInfo: info("") }));
       renderPage();
-      const entry = (await screen.findByText("text")).parentElement as HTMLElement;
+      const entry = descriptionCardOf(await screen.findByText("text"));
       expect(within(entry).getAllByText("Discussion description").length).toBeGreaterThan(0);
       expect(screen.getByText("Created by").parentElement).toHaveTextContent("—");
     });
@@ -684,6 +740,156 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail());
       renderPage(undefined, "?tab=sla");
       expect(await screen.findByText("No status changes recorded.")).toBeInTheDocument();
+    });
+  });
+
+  describe("composer", () => {
+    const sent = {
+      comment: { id: "cm-1", author: "Me", body: "hi", createdOn: "2026-01-02T00:00:00Z", origin: "PORTAL", delivery: "PENDING", commandId: "cmd-c" },
+      command: { id: "cmd-c", kind: "ADD_COMMENT", status: "PENDING", attempts: 0, requestedBy: "u", createdOn: "2026-01-02T00:00:00Z", commentId: "cm-1" },
+    };
+
+    it("sits above the activity timeline", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      const button = await screen.findByRole("button", { name: OPEN_COMPOSER });
+      const heading = screen.getByText("Activity timeline");
+      expect(button.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it("opens the card on click, and Cancel collapses it and clears the draft", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      fireEvent.change(await openComposerSource(), { target: { value: "draft text" } });
+      expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
+      expect(screen.getByText("Comment", { selector: "h6, .MuiTypography-subtitle2" })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(screen.getByRole("button", { name: OPEN_COMPOSER })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: OPEN_COMPOSER }));
+      // source mode was reset too, so the editor (not the textarea) is back, empty
+      expect(screen.queryByRole("textbox", { name: "Markdown source" })).toBeNull();
+      fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+      expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("");
+    });
+
+    it.each([
+      ["Ctrl", { ctrlKey: true }],
+      ["Meta", { metaKey: true }],
+    ])("%s+Enter sends the Markdown with an idempotency key", async (_n, mods) => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockResolvedValue(sent);
+      renderPage();
+      const box = await openComposerSource();
+      fireEvent.change(box, { target: { value: "  **hi**  " } });
+      fireEvent.keyDown(box, { key: "Enter", ...mods });
+      await waitFor(() =>
+        expect(postMock).toHaveBeenCalledWith(
+          "/product-work-items/wi-1/comments",
+          { body: "**hi**" },
+          expect.objectContaining({ headers: { "Idempotency-Key": expect.any(String) } }),
+        ),
+      );
+      // collapses after a successful send
+      expect(await screen.findByRole("button", { name: OPEN_COMPOSER })).toBeInTheDocument();
+    });
+
+    it("shows a failed send inside the composer, not in the page-top alert", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockRejectedValue(new Error("GitHub is unavailable."));
+      renderPage();
+      const box = await openComposerSource();
+      fireEvent.change(box, { target: { value: "x" } });
+      fireEvent.click(screen.getByRole("button", { name: "Send to GitHub" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("GitHub is unavailable.");
+      expect(screen.getByTestId("markdown-comment-composer")).toContainElement(alert);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("x");
+    });
+
+    it("tells a read-only user why there is no composer", async () => {
+      accessMock.mockReturnValue({ canWrite: false });
+      getMock.mockResolvedValue(detail());
+      renderPage();
+      expect(await screen.findByText("You have read-only access")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
+    });
+
+    it("tells the user the discussion is no longer accessible when the link is not active", async () => {
+      getMock.mockResolvedValue(detail({ linkState: "INACCESSIBLE" }));
+      renderPage();
+      expect(
+        await screen.findByText("The GitHub discussion is no longer accessible (access was lost)"),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
+    });
+  });
+
+  describe("activities", () => {
+    it("counts the timeline in the Activities tab label, and leaves SLAs bare without a clock", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          conversation: [{ id: "c1", author: "bob", body: "hi", createdOn: "2026-01-02T00:00:00Z", origin: "GITHUB" }],
+          statusHistory: [
+            { id: "s1", fromStatus: "OPEN", toStatus: "IN_PROGRESS", occurredOn: "2026-01-02T00:00:00Z", source: "WEBHOOK" },
+          ],
+        }),
+      );
+      renderPage();
+      expect(await screen.findByRole("tab", { name: "Activities (2)" })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: "SLAs" })).toBeInTheDocument();
+    });
+
+    it("counts one SLA when the discussion has a clock", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          sla: { state: "OK", budgetSeconds: 86400, consumedSeconds: 600, remainingSeconds: 85800, percentage: 1, running: true },
+        }),
+      );
+      renderPage();
+      expect(await screen.findByRole("tab", { name: "SLAs (1)" })).toBeInTheDocument();
+    });
+
+    it("marks an edited comment", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          conversation: [
+            { id: "c1", author: "bob", body: "fixed", createdOn: "2026-01-02T00:00:00Z", lastEditedOn: "2026-01-03T00:00:00Z", origin: "GITHUB" },
+          ],
+        }),
+      );
+      renderPage();
+      expect(await screen.findByText(/\(edited\)/)).toBeInTheDocument();
+    });
+  });
+
+  describe("permalinks", () => {
+    beforeEach(() => scrollMock.mockReset());
+
+    it("opens on Activities for ?tab=sla#<commentId> and scrolls to the comment once loaded", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage(undefined, "?tab=sla", "#c42");
+      await screen.findByText("Login fails");
+      await waitFor(() => expect(screen.getByRole("tab", { name: /Activities/ })).toHaveAttribute("aria-selected", "true"));
+      await waitFor(() => expect(scrollMock).toHaveBeenCalledWith("c42", expect.objectContaining({ onNotFound: expect.any(Function) })));
+    });
+
+    it("does not scroll before the item has loaded, and not at all without a fragment", async () => {
+      getMock.mockResolvedValue(detail());
+      renderPage(undefined, "?tab=sla");
+      await screen.findByText("Login fails");
+      expect(scrollMock).not.toHaveBeenCalled();
+      expect(screen.getByRole("tab", { name: /SLAs/ })).toHaveAttribute("aria-selected", "true");
+    });
+
+    it("says so when the linked entry is not found", async () => {
+      getMock.mockResolvedValue(detail());
+      scrollMock.mockImplementation((_f: string, opts?: { onNotFound?: () => void }) => {
+        opts?.onNotFound?.();
+        return () => undefined;
+      });
+      renderPage(undefined, "", "#gone");
+      expect(await screen.findByText(/Could not find the linked entry/)).toBeInTheDocument();
     });
   });
 });

@@ -17,6 +17,7 @@
 import {
   Box,
   Button,
+  Card,
   Dialog,
   DialogActions,
   DialogContent,
@@ -24,11 +25,11 @@ import {
   ListItemText,
   Menu,
   MenuItem,
-  TextField,
   Typography,
 } from "@wso2/oxygen-ui";
-import { CheckCircle, ChevronDown, Clock } from "@wso2/oxygen-ui-icons-react";
+import { CheckCircle, ChevronDown, Clock, MessageSquarePlus } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
+import { MarkdownCommentInput } from "@features/csm-cases/components/MarkdownCommentInput";
 import { useAddProductDiscussionComment } from "@features/csm-cases/api/useProductDiscussionActions";
 import {
   ProductDiscussionActionStateContext,
@@ -46,75 +47,162 @@ import { usePortalAccess } from "@context/current-user/usePortalAccess";
 
 const MAX_COMMENT_CHARS = 60000;
 
-/** Comment box under the conversation. */
-export function ProductDiscussionCommentBox({
+const LINK_LOST_DETAIL: Record<string, string> = {
+  INACCESSIBLE: "access was lost",
+  DELETED: "deleted on GitHub",
+  TRANSFERRED: "transferred to another repository",
+};
+
+/** Why the comment composer is not offered, or null when it is. The short
+ * detail is the portal's own wording (`productLinkStateLabel` is already a
+ * sentence fragment such as "No longer accessible", which would read doubled
+ * inside this sentence). */
+// eslint-disable-next-line react-refresh/only-export-components -- helper colocated with the composer it serves (fast-refresh DX only)
+export function productDiscussionCommentDisabledReason(
+  item: ProductDiscussionDetail,
+  canWrite: boolean,
+): string | null {
+  if (!canWrite) return "You have read-only access";
+  if (item.linkState !== "ACTIVE") {
+    const detail = LINK_LOST_DETAIL[item.linkState] ?? String(item.linkState).toLowerCase();
+    return `The GitHub discussion is no longer accessible (${detail})`;
+  }
+  return null;
+}
+
+const COMPOSER_DASHED_SX = {
+  justifyContent: "flex-start",
+  textTransform: "none",
+  gap: 0.5,
+  py: 1.5,
+  px: 2,
+  color: "text.secondary",
+  borderColor: "divider",
+  borderStyle: "dashed",
+} as const;
+
+/** Comment composer of the activities tab, styled like the case's: a collapsed
+ * dashed bar that opens a Markdown composer card. The draft, source mode and
+ * idempotency key live in the page so they survive this unmounting. When the
+ * user cannot comment, the reason takes the composer's place. */
+export function ProductDiscussionComposer({
   item,
-  ctx,
+  open,
+  onOpenChange,
+  draft,
   onDraftChange,
+  sourceMode,
+  onSourceModeChange,
+  composedKey,
 }: {
   item: ProductDiscussionDetail;
-  ctx: ProductDiscussionActionContext;
-  /** Called when the text becomes non-empty or empty (the page reports an
-   * unsent draft to its tab). */
-  onDraftChange?: (hasText: boolean) => void;
-}): JSX.Element | null {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  draft: string;
+  onDraftChange: (md: string) => void;
+  sourceMode: boolean;
+  onSourceModeChange: (b: boolean) => void;
+  /** Held by the page so a retry after an ambiguous failure reuses the key even if this unmounts. */
+  composedKey: ReturnType<typeof useComposedKey>;
+}): JSX.Element {
   const { canWrite } = usePortalAccess();
-  const [text, setText] = useState("");
   const add = useAddProductDiscussionComment(item.id);
-  const key = useComposedKey();
-  if (!canWrite || item.linkState !== "ACTIVE") return null;
+  const [error, setError] = useState<string | null>(null);
+  const [resetKey, setResetKey] = useState(0);
 
-  const body = text.trim();
-  const tooLong = body.length > MAX_COMMENT_CHARS;
+  const reason = productDiscussionCommentDisabledReason(item, canWrite);
+  if (reason) {
+    return (
+      <Box
+        className="csm-print-hide"
+        sx={{ border: 1, borderStyle: "dashed", borderColor: "divider", borderRadius: 1, py: 1.5, px: 2 }}
+      >
+        <Typography variant="body2" color="text.secondary">
+          {reason}
+        </Typography>
+      </Box>
+    );
+  }
 
-  const send = (): void => {
-    if (!body || tooLong || add.isPending) return;
-    ctx.setActionError(null);
+  if (!open) {
+    return (
+      <Button
+        fullWidth
+        variant="outlined"
+        color="inherit"
+        className="csm-print-hide"
+        startIcon={<MessageSquarePlus size={18} />}
+        onClick={() => {
+          setError(null);
+          onOpenChange(true);
+        }}
+        sx={{
+          ...COMPOSER_DASHED_SX,
+          "&:hover": {
+            borderColor: "primary.main",
+            borderStyle: "solid",
+            backgroundColor: "action.hover",
+          },
+        }}
+      >
+        Comment on the GitHub discussion…
+      </Button>
+    );
+  }
+
+  const send = (body: string): void => {
+    if (!body || add.isPending) return;
+    setError(null);
     add.mutate(
-      { body, idempotencyKey: key.keyFor(body) },
+      { body, idempotencyKey: composedKey.keyFor(body) },
       {
         onSuccess: () => {
-          key.clear();
-          setText("");
-          onDraftChange?.(false);
+          composedKey.clear();
+          onDraftChange("");
+          onSourceModeChange(false);
+          setResetKey((k) => k + 1);
+          onOpenChange(false);
         },
         onError: (e) => {
-          if (requestWasAnswered(e)) key.clear();
-          ctx.setActionError(e.message);
+          if (requestWasAnswered(e)) composedKey.clear();
+          setError(e.message);
         },
       },
     );
   };
 
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-      <TextField
-        label="Comment"
-        multiline
-        minRows={3}
-        fullWidth
-        size="small"
-        value={text}
-        disabled={add.isPending}
-        onChange={(e) => {
-          setText(e.target.value);
-          onDraftChange?.(e.target.value.length > 0);
-        }}
-        error={tooLong}
-        helperText={tooLong ? `Comments are limited to ${MAX_COMMENT_CHARS} characters.` : undefined}
-      />
-      <Box>
+    <Card className="csm-print-hide" sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 1.5 }}>
+      <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <Typography variant="subtitle2">Comment</Typography>
         <Button
           size="small"
-          variant="contained"
-          onClick={send}
-          disabled={!body || tooLong || add.isPending}
-          sx={{ textTransform: "none" }}
+          variant="text"
+          color="inherit"
+          disabled={add.isPending}
+          onClick={() => {
+            onDraftChange("");
+            onSourceModeChange(false);
+            setError(null);
+            onOpenChange(false);
+          }}
         >
-          Send
+          Cancel
         </Button>
       </Box>
-    </Box>
+      <MarkdownCommentInput
+        autoFocus
+        value={draft}
+        onChange={onDraftChange}
+        sourceMode={sourceMode}
+        onSourceModeChange={onSourceModeChange}
+        onSubmit={send}
+        submitting={add.isPending}
+        error={error}
+        resetKey={resetKey}
+        maxChars={MAX_COMMENT_CHARS}
+      />
+    </Card>
   );
 }
 

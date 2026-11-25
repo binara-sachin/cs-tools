@@ -52,6 +52,23 @@ export function productPriorityRole(
   }
 }
 
+/** Display label for a GitHub-board priority: P1 (Critical), P2 (High), P3 (Medium);
+ * any other value as given (trimmed); null when blank or absent. */
+export function productPriorityLabel(priority: string | null | undefined): string | null {
+  const trimmed = priority?.trim();
+  if (!trimmed) return null;
+  switch (trimmed.toUpperCase()) {
+    case "P1":
+      return "P1 (Critical)";
+    case "P2":
+      return "P2 (High)";
+    case "P3":
+      return "P3 (Medium)";
+    default:
+      return trimmed;
+  }
+}
+
 /** Who opened the issue: the opener's email when there is one, else the login
  * parsed from the issue body. Blank values fall through; null when neither. */
 export function creatorOf(item: {

@@ -21,8 +21,15 @@ import OverviewCard, {
   OverviewLink as LinkText,
 } from "@features/csm-cases/components/OverviewCard";
 import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
-import { creatorOf, hasText, splitProductLabel } from "@features/csm-cases/utils/productDiscussionInfo";
+import {
+  creatorOf,
+  hasText,
+  productPriorityLabel,
+  productPriorityRole,
+  splitProductLabel,
+} from "@features/csm-cases/utils/productDiscussionInfo";
 import { productDiscussionStatusLabel } from "@features/csm-cases/utils/productWorkItems";
+import SemanticChip from "@components/SemanticChip";
 import { formatAbsoluteForUser } from "@utils/dateTime";
 import { isHttpUrl } from "@utils/isHttpUrl";
 
@@ -54,6 +61,7 @@ export default function ProductDiscussionOverview({
   const repo = `${item.github.owner}/${item.github.repository}#${item.github.issueNumber}`;
   const url = item.github.htmlUrl;
   const createdBy = creatorOf(item);
+  const priorityLabel = productPriorityLabel(item.priority);
   // Every active link, originating first; an older backend sends only `case`.
   const linkedCases: { id: string; number: string; originating: boolean }[] =
     item.linkedCases && item.linkedCases.length > 0
@@ -165,6 +173,15 @@ export default function ProductDiscussionOverview({
             <Typography variant="body2" noWrap>
               {text(item.category)}
             </Typography>
+          </Cell>
+          <Cell label="Priority">
+            {priorityLabel ? (
+              <SemanticChip role={productPriorityRole(item.priority)} label={priorityLabel} bold />
+            ) : (
+              <Typography variant="body2" noWrap>
+                {DASH}
+              </Typography>
+            )}
           </Cell>
           <Cell label="Last synced">
             <Typography variant="body2" noWrap>

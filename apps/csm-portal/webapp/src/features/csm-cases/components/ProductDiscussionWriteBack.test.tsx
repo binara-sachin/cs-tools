@@ -17,7 +17,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 
 const getMock = vi.fn();
@@ -28,10 +28,33 @@ vi.mock("@context/current-user/usePortalAccess", () => ({
   usePortalAccess: () => accessMock(),
 }));
 
+vi.mock("@hooks/useLogger", () => ({
+  useLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
+}));
+vi.mock("@context/error-banner/ErrorBannerContext", () => ({
+  useErrorBanner: () => ({ showError: vi.fn(), clearError: vi.fn(), showErrorBanner: vi.fn() }),
+}));
+beforeAll(() => {
+  if (!Range.prototype.getBoundingClientRect) {
+    Range.prototype.getBoundingClientRect = () =>
+      ({ x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0 }) as DOMRect;
+  }
+  if (!Range.prototype.getClientRects) {
+    Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  }
+});
+vi.mock("@features/csm-cases/api/useResolvedInlineImageHtml", () => ({
+  useResolvedInlineImageHtml: vi.fn((html: string) => ({ resolvedHtml: html, isLoading: false })),
+}));
+vi.mock("@context/current-user/CurrentUserContext", () => ({
+  useCurrentUser: () => ({ user: undefined, isLoading: false, isError: false, error: null }),
+}));
 vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock }),
 }));
 
+import { productDiscussionCommentDisabledReason } from "@features/csm-cases/components/ProductDiscussionWriteBack";
+import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
 
 function cmd(over: Record<string, unknown> = {}) {
@@ -80,6 +103,17 @@ function renderDialog(queryClient?: QueryClient) {
 async function loaded() {
   await screen.findByText("Login fails");
 }
+
+const OPEN_COMPOSER = /Comment on the GitHub discussion/;
+
+/** Opens the collapsed composer and switches to the Markdown source textarea. */
+async function openComposerSource(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: OPEN_COMPOSER }));
+  fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+  return screen.getByRole("textbox", { name: "Markdown source" });
+}
+
+const SEND = "Send to GitHub";
 
 const MOVE = /^Waiting on Product Team/;
 const CLOSE = /^Close\b/;
@@ -208,7 +242,7 @@ describe("product discussion write-back", () => {
   });
 
   describe("permission", () => {
-    it("hides the comment box, the Change state menu and every Retry without write access", async () => {
+    it("replaces the composer with the reason, and hides the Change state menu and every Retry, without write access", async () => {
       accessMock.mockReturnValue({ canWrite: false });
       getMock.mockResolvedValue(
         detail({
@@ -224,7 +258,8 @@ describe("product discussion write-back", () => {
       renderDialog();
       await loaded();
       expect(screen.getByText("Failed")).toBeInTheDocument();
-      expect(screen.queryByLabelText("Comment")).toBeNull();
+      expect(screen.getByText("You have read-only access")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
       expect(screen.queryByRole("button", { name: "Change state" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
@@ -294,7 +329,7 @@ describe("product discussion write-back", () => {
       expect(await screen.findByRole("alert")).toHaveTextContent("Retry refused.");
     });
 
-    it("keeps one error slot: a new action replaces the previous error", async () => {
+    it("shows a failed comment inline in the composer and leaves the page-top action error alone", async () => {
       getMock.mockResolvedValue(detail());
       postMock
         .mockRejectedValueOnce(new Error("Move refused."))
@@ -303,10 +338,11 @@ describe("product discussion write-back", () => {
       await loaded();
       pressItem(MOVE);
       expect(await screen.findByText("Move refused.")).toBeInTheDocument();
-      fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "hi" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
-      expect(await screen.findByText("Comment refused.")).toBeInTheDocument();
-      expect(screen.queryByText("Move refused.")).toBeNull();
+      fireEvent.change(await openComposerSource(), { target: { value: "hi" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      const inline = await screen.findByText("Comment refused.");
+      expect(screen.getByTestId("markdown-comment-composer")).toContainElement(inline);
+      expect(screen.getByText("Move refused.")).toBeInTheDocument();
     });
   });
 
@@ -367,9 +403,9 @@ describe("product discussion write-back", () => {
       postMock.mockReturnValue(new Promise(() => {}));
       renderDialog();
       await loaded();
-      fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "x" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
-      await waitFor(() => expect(screen.getByLabelText("Comment")).toBeDisabled());
+      fireEvent.change(await openComposerSource(), { target: { value: "x" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "Markdown source" })).toBeDisabled());
     });
 
     it("labels the confirm dialog, focuses Cancel, and closes it when Close stops being available", async () => {
@@ -481,8 +517,8 @@ describe("product discussion write-back", () => {
       );
       renderDialog();
       await loaded();
-      fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "hello team" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.change(await openComposerSource(), { target: { value: "hello team" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
       expect(await screen.findByText("hello team", { selector: "p" })).toBeInTheDocument();
       expect(screen.getByText("Pending")).toBeInTheDocument();
       expect(postMock).toHaveBeenCalledWith(
@@ -490,7 +526,11 @@ describe("product discussion write-back", () => {
         { body: "hello team" },
         expect.objectContaining({ headers: { "Idempotency-Key": expect.any(String) } }),
       );
-      await waitFor(() => expect(screen.getByLabelText("Comment")).toHaveValue(""));
+      // the composer collapsed and its draft was cleared
+      expect(await screen.findByRole("button", { name: OPEN_COMPOSER })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: OPEN_COMPOSER }));
+      fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+      expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("");
     });
 
     it("shows a failed comment with its error and retries its command", async () => {
@@ -526,15 +566,15 @@ describe("product discussion write-back", () => {
       );
     });
 
-    it("shows the server message on a 409 and keeps the text", async () => {
+    it("shows the server message on a 409 inline and keeps the text", async () => {
       getMock.mockResolvedValue(detail());
       postMock.mockRejectedValue(new Error("This issue is no longer linked."));
       renderDialog();
       await loaded();
-      fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "x" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.change(await openComposerSource(), { target: { value: "x" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
       expect(await screen.findByText("This issue is no longer linked.")).toBeInTheDocument();
-      expect(screen.getByLabelText("Comment")).toHaveValue("x");
+      expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("x");
     });
 
     it("disables Send while the request is in flight (no double submit)", async () => {
@@ -543,11 +583,12 @@ describe("product discussion write-back", () => {
       postMock.mockReturnValue(new Promise((r) => (resolve = r)));
       renderDialog();
       await loaded();
-      fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "x" } });
-      const send = screen.getByRole("button", { name: "Send" });
+      fireEvent.change(await openComposerSource(), { target: { value: "x" } });
+      const send = screen.getByRole("button", { name: SEND });
       fireEvent.click(send);
-      await waitFor(() => expect(send).toBeDisabled());
-      fireEvent.click(send);
+      const sending = await screen.findByRole("button", { name: "Sending…" });
+      expect(sending).toBeDisabled();
+      fireEvent.click(sending);
       expect(postMock).toHaveBeenCalledTimes(1);
       await act(async () => {
         resolve({
@@ -557,7 +598,7 @@ describe("product discussion write-back", () => {
       });
     });
 
-    it("reuses the key when the same comment is resent after a failure, and uses a new key for the next comment", async () => {
+    it("reuses the key when the same comment is resent after an unanswered failure, and uses a new key for the next comment", async () => {
       getMock.mockResolvedValue(detail());
       const ok = {
         comment: { id: "cm-1", author: "Me", body: "same", createdOn: "2026-01-02T00:00:00Z", delivery: "PENDING" },
@@ -569,21 +610,103 @@ describe("product discussion write-back", () => {
         .mockResolvedValueOnce(ok);
       renderDialog();
       await loaded();
-      const box = screen.getByLabelText("Comment");
-      fireEvent.change(box, { target: { value: "same" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.change(await openComposerSource(), { target: { value: "same" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
       await screen.findByText("network");
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
       await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
-      await waitFor(() => expect(screen.getByLabelText("Comment")).toHaveValue(""));
-      // Next composed comment, identical text: still a new key.
-      fireEvent.change(screen.getByLabelText("Comment"), { target: { value: "same" } });
-      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      // success collapses the composer; the next composed comment, identical text: still a new key.
+      fireEvent.change(await openComposerSource(), { target: { value: "same" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
       await waitFor(() => expect(postMock).toHaveBeenCalledTimes(3));
       const [k1, k2, k3] = postMock.mock.calls.map(keyOf);
       expect(k1).toBeTruthy();
       expect(k2).toBe(k1);
       expect(k3).not.toBe(k1);
+    });
+
+    it("drops the key after an answered failure, so the resend gets a new one", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock
+        .mockRejectedValueOnce(Object.assign(new Error("refused"), { status: 409 }))
+        .mockRejectedValueOnce(new Error("network"));
+      renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "same" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await screen.findByText("refused");
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await screen.findByText("network");
+      const [k1, k2] = postMock.mock.calls.map(keyOf);
+      expect(k1).toBeTruthy();
+      expect(k2).not.toBe(k1);
+    });
+
+    it("keeps the key through Cancel: the same text re-sent after an unanswered failure reuses it", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockRejectedValue(new Error("network"));
+      renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "same" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await screen.findByText("network");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByRole("button", { name: OPEN_COMPOSER }));
+      fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
+      expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("");
+      fireEvent.change(screen.getByRole("textbox", { name: "Markdown source" }), { target: { value: "same" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
+      const [k1, k2] = postMock.mock.calls.map(keyOf);
+      expect(k1).toBeTruthy();
+      expect(k2).toBe(k1);
+    });
+
+    it("disables Cancel while the comment is being sent", async () => {
+      getMock.mockResolvedValue(detail());
+      let resolvePost: (v: unknown) => void = () => undefined;
+      postMock.mockReturnValue(new Promise((r) => (resolvePost = r)));
+      renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "slow" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled());
+      resolvePost({ command: cmd() });
+    });
+
+    it("does not show a stale error after Cancel and reopen", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockRejectedValue(new Error("boom stale"));
+      renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "x" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await screen.findByText("boom stale");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      fireEvent.click(screen.getByRole("button", { name: OPEN_COMPOSER }));
+      expect(screen.queryByText("boom stale")).toBeNull();
+    });
+  });
+
+  describe("productDiscussionCommentDisabledReason", () => {
+    const base = { linkState: "ACTIVE" } as ProductDiscussionDetail;
+
+    it("is null for a writer on an active link", () => {
+      expect(productDiscussionCommentDisabledReason(base, true)).toBeNull();
+    });
+    it("names read-only access first", () => {
+      expect(productDiscussionCommentDisabledReason({ ...base, linkState: "DELETED" }, false)).toBe(
+        "You have read-only access",
+      );
+    });
+    it.each([
+      ["INACCESSIBLE", "access was lost"],
+      ["DELETED", "deleted on GitHub"],
+      ["TRANSFERRED", "transferred to another repository"],
+    ])("reads naturally for %s", (state, detailText) => {
+      expect(
+        productDiscussionCommentDisabledReason({ ...base, linkState: state as ProductDiscussionDetail["linkState"] }, true),
+      ).toBe(`The GitHub discussion is no longer accessible (${detailText})`);
     });
   });
 
