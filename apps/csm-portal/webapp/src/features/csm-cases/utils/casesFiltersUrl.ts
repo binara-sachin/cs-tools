@@ -24,7 +24,7 @@ import type {
   BeEngagementType,
 } from "@api/backend/types";
 import type { CasesFilters } from "@features/csm-cases/components/CasesFilterBar";
-import { ALL_CASE_TYPES } from "@features/csm-cases/utils/caseType";
+import { FILTERABLE_CASE_TYPES } from "@features/csm-cases/utils/caseType";
 import {
   isCompleteAdvancedFilterRow,
   parseAdvancedFiltersParam,
@@ -86,7 +86,7 @@ const VALID_STATES: CaseState[] = [
   "reopened",
   "closed",
 ];
-const VALID_CASE_TYPES: BeCaseType[] = ALL_CASE_TYPES;
+const VALID_CASE_TYPES: BeCaseType[] = FILTERABLE_CASE_TYPES;
 const VALID_WORK_STATES: BeCaseWorkState[] = ["ongoing", "paused"];
 const VALID_ENGAGEMENT_TYPES: BeEngagementType[] = [
   "migration",

@@ -111,7 +111,8 @@ export type BeCaseType =
   | "service_request"
   | "security_report_analysis"
   | "announcement"
-  | "engagement";
+  | "engagement"
+  | "product_discussion";
 
 export type BeCaseState =
   | "open"

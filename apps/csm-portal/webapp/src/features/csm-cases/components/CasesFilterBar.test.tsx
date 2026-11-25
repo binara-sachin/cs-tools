@@ -570,7 +570,7 @@ describe("CasesFilterBar — 'Sales Region' control (opt-in)", () => {
 
 // The tri-state include/exclude toggle (digiops-cs#2907) was removed —
 // Simple mode's "State" control is now a plain include-only multi-select,
-// same as every other Simple-mode field (Severity, Case type, ...).
+// same as every other Simple-mode field (Severity, Type, ...).
 // Exclusion (`excludeStates`) is still expressible, just Advanced-mode-only
 // now (the "State"/"is not one of" row) — see `filterFieldAdapters.test.ts`.
 describe("CasesFilterBar — 'State' control (plain include-only multi-select)", () => {
@@ -904,9 +904,15 @@ describe("CasesFilterBar — case-type control label", () => {
     postMock.mockReset();
   });
 
-  it("defaults the case-type control's label to \"Case type\"", () => {
+  it("defaults the case-type control's label to \"Type\"", () => {
     renderBar({ ...DEFAULT_CASES_FILTERS });
-    expect(screen.getByLabelText("Case type")).toBeInTheDocument();
+    expect(screen.getByLabelText("Type", { exact: true })).toBeInTheDocument();
+  });
+
+  it("offers Product discussion as a type option", () => {
+    renderBar({ ...DEFAULT_CASES_FILTERS });
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Type" }));
+    expect(screen.getByRole("option", { name: "Product discussion" })).toBeInTheDocument();
   });
 
   it("renders a caller-supplied typeFilterLabel instead (e.g. a project's mixed work-items view)", () => {
@@ -914,7 +920,7 @@ describe("CasesFilterBar — case-type control label", () => {
       typeFilterLabel: "Work item type",
     });
     expect(screen.getByLabelText("Work item type")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Case type")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Type", { exact: true })).not.toBeInTheDocument();
   });
 
   it("hides the control entirely when hideTypeFilter is set, regardless of typeFilterLabel", () => {
@@ -923,7 +929,7 @@ describe("CasesFilterBar — case-type control label", () => {
       typeFilterLabel: "Work item type",
     });
     expect(screen.queryByLabelText("Work item type")).not.toBeInTheDocument();
-    expect(screen.queryByLabelText("Case type")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Type", { exact: true })).not.toBeInTheDocument();
   });
 });
 

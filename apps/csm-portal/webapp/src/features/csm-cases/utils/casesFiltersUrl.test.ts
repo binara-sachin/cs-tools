@@ -103,6 +103,15 @@ describe("writeCasesFiltersToUrl", () => {
     expect(writeCasesFiltersToUrl(DEFAULT_CASES_FILTERS).toString()).toBe("");
   });
 
+  it("round-trips the product_discussion type", () => {
+    const filters: CasesFilters = {
+      ...DEFAULT_CASES_FILTERS,
+      caseTypes: ["product_discussion"],
+    };
+    const round = readCasesFiltersFromUrl(writeCasesFiltersToUrl(filters));
+    expect(round).toEqual(filters);
+  });
+
   it("round-trips a non-default filter set", () => {
     const filters: CasesFilters = {
       ...DEFAULT_CASES_FILTERS,

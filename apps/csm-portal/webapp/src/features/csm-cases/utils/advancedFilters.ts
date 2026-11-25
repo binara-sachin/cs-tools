@@ -25,7 +25,7 @@ import {
   STATE_OPTIONS,
   WORK_STATE_OPTIONS,
 } from "@features/csm-cases/utils/caseFilterOptions";
-import { ALL_CASE_TYPES, CASE_TYPE_LABEL } from "@features/csm-cases/utils/caseType";
+import { FILTERABLE_CASE_TYPES, CASE_TYPE_LABEL } from "@features/csm-cases/utils/caseType";
 
 /**
  * The complete `POST /cases/search` field/op catalogue offered by the
@@ -178,7 +178,7 @@ const ISSUE_TYPE_OPTIONS: { value: string; label: string }[] = ALL_ISSUE_TYPES.m
   label: ISSUE_TYPE_LABEL[v],
 }));
 
-const CASE_TYPE_OPTIONS: { value: string; label: string }[] = ALL_CASE_TYPES.map((v) => ({
+const CASE_TYPE_OPTIONS: { value: string; label: string }[] = FILTERABLE_CASE_TYPES.map((v) => ({
   value: v,
   label: CASE_TYPE_LABEL[v],
 }));
@@ -223,7 +223,7 @@ export const ADVANCED_FILTER_FIELDS: AdvancedFilterFieldMeta[] = [
   },
   {
     field: "type",
-    label: "Case type",
+    label: "Type",
     ops: [{ op: "in", label: "is one of", valueKind: "multiSelect" }],
     options: CASE_TYPE_OPTIONS,
   },

@@ -53,7 +53,7 @@ import type {
   BeEngagementType,
 } from "@api/backend/types";
 import {
-  ALL_CASE_TYPES,
+  FILTERABLE_CASE_TYPES,
   CASE_TYPE_LABEL,
 } from "@features/csm-cases/utils/caseType";
 import AsyncProjectMultiSelect from "@features/csm-cases/components/AsyncProjectMultiSelect";
@@ -235,7 +235,7 @@ interface CasesFilterBarProps {
   /** Hide the case-type control when the surrounding view locks the type. */
   hideTypeFilter?: boolean;
   /**
-   * Label for the case-type control. Defaults to "Case type"; a view that
+   * Label for the case-type control. Defaults to "Type"; a view that
    * mixes every record type under a broader umbrella term (e.g. a project's
    * Work items tab, which spans cases/service requests/security reports/
    * engagements/announcements) can override it to "Work item type" so the
@@ -537,7 +537,7 @@ export default function CasesFilterBar({
   hideOnboardingStatusFilter = false,
   hideCreTeamFilter = false,
   hideSreTeamFilter = false,
-  typeFilterLabel = "Case type",
+  typeFilterLabel = "Type",
   hideProjectFilter = false,
   showEngagementTypeFilter = false,
   showSalesRegionFilter = false,
@@ -696,7 +696,7 @@ export default function CasesFilterBar({
   // not `useMemo`'d, since they're static imports, not derived from props.
   const stateOptions = STATE_OPTIONS;
   const caseTypeOptions = useMemo(
-    () => ALL_CASE_TYPES.map((t) => ({ value: t, label: CASE_TYPE_LABEL[t] })),
+    () => FILTERABLE_CASE_TYPES.map((t) => ({ value: t, label: CASE_TYPE_LABEL[t] })),
     [],
   );
   const engagementTypeOptions = ENGAGEMENT_TYPE_OPTIONS;
