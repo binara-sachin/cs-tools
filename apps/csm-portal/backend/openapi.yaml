@@ -7171,7 +7171,7 @@ paths:
         With `GIT_INTERNALS_ENABLED=true` the request is forwarded to the entity service's
         product-work-items endpoint, which builds the issue body and labels, writes the work note
         and, for a Type/Patch issue, the `patch` case tag. The response then also carries `kind`
-        (`PRODUCT_ISSUE` or `UNTRACKED_PATCH`) and `workItem` (null for a patch), and a replay of
+        (`PRODUCT_DISCUSSION` or `UNTRACKED_PATCH`) and `workItem` (null for a patch), and a replay of
         an earlier identical request answers 201 as well. A 400 or 409 carries the reason in
         `message`.
 
@@ -7255,7 +7255,7 @@ paths:
 
   /cases/{id}/product-work-items:
     get:
-      summary: List the product issues linked to a case.
+      summary: List the product discussions linked to a case.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Untracked patches (Type/Patch issues) are not listed.
         Every issue carries `sla` (always present) and `nonStandardColumn`. `sla` has `state` (`NONE` no clock: no priority or not measured, numbers 0 and `pausedSince`, `policyName`, `schedule` null; `OK`; `AT_RISK` at 75% or more consumed; `PAUSED` waiting on CS, the clock is paused; `MET`; `BREACHED`), `budgetSeconds`, `consumedSeconds`, `remainingSeconds`, `percentage`, `running`, `pausedSince`, `priority`, `policyName` and `schedule`. `nonStandardColumn` is true when the issue sits in a board column outside the standard set (`boardStatus` OTHER, the column name in `boardStatusRaw`).
@@ -7273,7 +7273,7 @@ paths:
             format: uuid
       responses:
         "200":
-          description: The linked product issues, newest first.
+          description: The linked product discussions, newest first.
           content:
             application/json:
               schema:
@@ -7317,7 +7317,7 @@ paths:
 
   /cases/{id}/product-work-items/links:
     post:
-      summary: Link a product issue to a case.
+      summary: Link a product discussion to a case.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body gives exactly one of `workItemId`, or `owner`, `repository` and
         `issueNumber`. An issue may be linked to many cases. Answers 201 when a link was created (a work note on the case is written and one GitHub comment naming the case number is queued) and 200 when the case was already linked (nothing is written). A 409 carries
@@ -7341,13 +7341,13 @@ paths:
               $ref: '#/components/schemas/ProductWorkItemPassthrough'
       responses:
         "200":
-          description: The case was already linked. The product issue summary.
+          description: The case was already linked. The product discussion summary.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ProductWorkItemPassthrough'
         "201":
-          description: A link was created. The product issue summary.
+          description: A link was created. The product discussion summary.
           content:
             application/json:
               schema:
@@ -7403,9 +7403,9 @@ paths:
 
   /cases/{id}/product-work-items/{workItemId}/link:
     delete:
-      summary: Unlink a product issue from a case.
+      summary: Unlink a product discussion from a case.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The link of the case the issue was raised from is refused with 409 `errorCode` `originating_link`. Otherwise a work note is written on the case and nothing is posted to GitHub. The product issue appears among the unmatched issues of
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The link of the case the issue was raised from is refused with 409 `errorCode` `originating_link`. Otherwise a work note is written on the case and nothing is posted to GitHub. The product discussion appears among the unmatched issues of
         POST /product-work-items/search only when no active link remains.
       operationId: unlinkCaseProductWorkItem
       security:
@@ -7421,7 +7421,7 @@ paths:
         - name: workItemId
           in: path
           required: true
-          description: UUID of the product issue work item.
+          description: UUID of the product discussion work item.
           schema:
             type: string
             format: uuid
@@ -7473,7 +7473,7 @@ paths:
 
   /product-work-items/{id}:
     get:
-      summary: Get one product issue with its conversation and status history.
+      summary: Get one product discussion with its conversation and status history.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Raw base64 inline images in the response (the conversation and the description) are redacted for a caller
         without the attachment download permission.
@@ -7489,13 +7489,13 @@ paths:
         - name: id
           in: path
           required: true
-          description: UUID of the product issue work item.
+          description: UUID of the product discussion work item.
           schema:
             type: string
             format: uuid
       responses:
         "200":
-          description: The product issue.
+          description: The product discussion.
           content:
             application/json:
               schema:
@@ -7539,7 +7539,7 @@ paths:
 
   /product-work-items/search:
     post:
-      summary: Search product issues.
+      summary: Search product discussions.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is one JSON object of filters (it may be empty); the entity
         service validates them.
@@ -7557,7 +7557,7 @@ paths:
               $ref: '#/components/schemas/ProductWorkItemPassthrough'
       responses:
         "200":
-          description: A page of product issues, newest first.
+          description: A page of product discussions, newest first.
           content:
             application/json:
               schema:
@@ -7601,12 +7601,12 @@ paths:
 
   /product-work-items/dashboard:
     get:
-      summary: Product issue dashboard (cs_lead and admin).
+      summary: Product discussion dashboard (cs_lead and admin).
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). Needs the `cs_lead` or `admin` role (`cs_lead` grants nothing else, not even viewing); anyone else gets 403. The entity service re-checks that the caller is internal.
 
-        Forwards only `from`, `to`, `bucket` and `products` to the entity service and returns its aggregate as is: totals, a per-bucket trend, per-product counts, waiting-on-CS ageing, cases blocked by open product issues (every linked case of an issue is listed), and the breached open issues. Each item carries `linkedCases` (`[{id, number}]`), and each issue is counted once whatever its number of linked cases. Counts are over the filtered products; the open and waiting counts are as of the time of the call, while the opened, resolved and SLA outcome counts and the trend use the period. Not cached.
-      operationId: getProductIssueDashboard
+        Forwards only `from`, `to`, `bucket` and `products` to the entity service and returns its aggregate as is: totals, a per-bucket trend, per-product counts, waiting-on-CS ageing, cases blocked by open product discussions (every linked case of an issue is listed), and the breached open issues. Each item carries `linkedCases` (`[{id, number}]`), and each issue is counted once whatever its number of linked cases. Counts are over the filtered products; the open and waiting counts are as of the time of the call, while the opened, resolved and SLA outcome counts and the trend use the period. Not cached.
+      operationId: getProductDiscussionDashboard
       security:
         - bearerAuth: []
       parameters:
@@ -7677,7 +7677,7 @@ paths:
 
   /product-work-items/{id}/comments:
     post:
-      summary: Add a portal comment to a product issue.
+      summary: Add a portal comment to a product discussion.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"body":"text"}` (1 to 60000 characters after trimming). Answers `{comment, command}`. 409 `link_inactive`. Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
       operationId: commentProductWorkItem
@@ -7687,7 +7687,7 @@ paths:
         - name: id
           in: path
           required: true
-          description: UUID of the product issue.
+          description: UUID of the product discussion.
           schema:
             type: string
             format: uuid
@@ -7768,7 +7768,7 @@ paths:
 
   /product-work-items/{id}/board-status:
     post:
-      summary: Move a product issue from Waiting on CS to Waiting on Product Team.
+      summary: Move a product discussion from Waiting on CS to Waiting on Product Team.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"status":"WAITING_ON_PRODUCT_TEAM"}`; any other value is a 400 `unsupported_status`. Answers `{command}`. 409 `not_waiting_on_cs`, `command_pending`, `link_inactive` or `no_tracking_board`. Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
       operationId: setProductWorkItemBoardStatus
@@ -7778,7 +7778,7 @@ paths:
         - name: id
           in: path
           required: true
-          description: UUID of the product issue.
+          description: UUID of the product discussion.
           schema:
             type: string
             format: uuid
@@ -7859,7 +7859,7 @@ paths:
 
   /product-work-items/{id}/close:
     post:
-      summary: Close a product issue on GitHub.
+      summary: Close a product discussion on GitHub.
       description: |
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{}` (may be omitted). Answers `{command}`. 409 `already_closed`, `command_pending` or `link_inactive`. Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
       operationId: closeProductWorkItem
@@ -7869,7 +7869,7 @@ paths:
         - name: id
           in: path
           required: true
-          description: UUID of the product issue.
+          description: UUID of the product discussion.
           schema:
             type: string
             format: uuid
@@ -7960,7 +7960,7 @@ paths:
         - name: id
           in: path
           required: true
-          description: UUID of the product issue.
+          description: UUID of the product discussion.
           schema:
             type: string
             format: uuid
@@ -26397,7 +26397,7 @@ components:
             - case_feedback
             - plg_organization
             - plg_registration
-            - product_issue
+            - product_discussion
           description: >
             Which resource's /search endpoint this widget's filters target.
             service_request, security_report_analysis, announcement and
@@ -26414,8 +26414,8 @@ components:
             searched with POST /plg/organizations/search, which only PLG
             users may call. plg_registration is PLG registrations (one per
             organisation and product), searched with POST
-            /plg/registrations/search, PLG users only as well. product_issue
-            is product issues (internal GitHub issues linked to support
+            /plg/registrations/search, PLG users only as well. product_discussion
+            is product discussions (internal GitHub issues linked to support
             cases), searched with POST /product-work-items/search; only the
             count and list shapes apply, and it is not offered to generated
             dashboards.
@@ -31700,12 +31700,12 @@ components:
               description: Repository where the issue was created. "owner/repo" when the backend files the issue through the engineering entity service.
         kind:
           type: string
-          enum: [PRODUCT_ISSUE, UNTRACKED_PATCH]
+          enum: [PRODUCT_DISCUSSION, UNTRACKED_PATCH]
           description: Present only with GIT_INTERNALS_ENABLED=true.
         workItem:
           type: object
           nullable: true
-          description: The registered product issue (`id`, `number`); null for an untracked patch. Present only with GIT_INTERNALS_ENABLED=true.
+          description: The registered product discussion (`id`, `number`); null for an untracked patch. Present only with GIT_INTERNALS_ENABLED=true.
           properties:
             id:
               type: string

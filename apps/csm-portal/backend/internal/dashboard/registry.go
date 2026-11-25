@@ -772,10 +772,10 @@ var validWidgetResourceTypes = map[ResourceType]bool{
 	// injectImpliedTypeFilters).
 	ResourceServiceRequest: true, ResourceSecurityReportAnalysis: true,
 	ResourceAnnouncement: true, ResourceEngagement: true,
-	ResourceProductIssue:    true,
-	ResourceCaseFeedback:    true,
-	ResourcePlgOrganization: true,
-	ResourcePlgRegistration: true,
+	ResourceProductDiscussion: true,
+	ResourceCaseFeedback:      true,
+	ResourcePlgOrganization:   true,
+	ResourcePlgRegistration:   true,
 }
 
 var validWidgetShapes = map[Shape]bool{
@@ -1022,11 +1022,11 @@ func validateWidgets(d Dashboard, source string) error {
 			return fmt.Errorf("dashboard definitions: %s (id %q): widget %q: shape %q needs either \"slices\" or \"groupBy\"",
 				source, d.ID, w.ID, w.Shape)
 		}
-		if w.GroupBy != nil && w.ResourceType == ResourceProductIssue {
-			// Product issues have no group-by endpoint (only POST
+		if w.GroupBy != nil && w.ResourceType == ResourceProductDiscussion {
+			// Product discussions have no group-by endpoint (only POST
 			// /product-work-items/search), so a pie or bar must use "slices".
 			return fmt.Errorf("dashboard definitions: %s (id %q): widget %q: resourceType %q does not support \"groupBy\"; use \"slices\"",
-				source, d.ID, w.ID, ResourceProductIssue)
+				source, d.ID, w.ID, ResourceProductDiscussion)
 		}
 		if w.GroupBy != nil {
 			hasField := strings.TrimSpace(w.GroupBy.Field) != ""

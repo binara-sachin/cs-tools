@@ -77,7 +77,7 @@ func TestAccessGuard_PermissionMatrix(t *testing.T) {
 	// separately below -- approving a time card is a dedicated responsibility
 	// cs_engineer does not share, the same way PermAdmin isn't.
 	csEngineerPerms := []Permission{PermView, PermViewOperations, PermTimeCardsAndUpdates, PermViewUpdates, PermEscalate, PermDownloadAttachment, PermWrite, PermViewSecurityCenter, PermUsePlg, PermViewCustomerHealth, PermViewTimeCardTotals}
-	all := append(append([]Permission{}, csEngineerPerms...), PermAdmin, PermApproveTimeCard, PermManagePlaybooks, PermCreateAnnouncement, PermViewProductIssueDashboard)
+	all := append(append([]Permission{}, csEngineerPerms...), PermAdmin, PermApproveTimeCard, PermManagePlaybooks, PermCreateAnnouncement, PermViewProductDiscussionDashboard)
 	tests := []struct {
 		name  string
 		roles []string
@@ -95,7 +95,7 @@ func TestAccessGuard_PermissionMatrix(t *testing.T) {
 		{"dashboard designer can view only", []string{"test-dashboard-designer"}, []Permission{PermView}},
 		{"sales solutions role alone grants none of these -- it holds PermViewSharedEntity/PermViewerAccess instead, tested separately", []string{"test-sales-solutions"}, nil},
 		{"security team can view, view operations, and view security center -- but no write/escalate/approve permission of any kind", []string{"test-security-team"}, []Permission{PermView, PermViewOperations, PermViewSecurityCenter}},
-		{"cs lead alone holds only the product issue dashboard -- not even view", []string{"test-cs-lead"}, []Permission{PermViewProductIssueDashboard}},
+		{"cs lead alone holds only the product discussion dashboard -- not even view", []string{"test-cs-lead"}, []Permission{PermViewProductDiscussionDashboard}},
 		{"roles combine", []string{"test-viewer", "test-escalator", "test-attachment-downloader"}, []Permission{PermView, PermViewUpdates, PermEscalate, PermDownloadAttachment, PermViewCustomerHealth}},
 		{"unrelated roles grant nothing", []string{"wso2-everyone", "admin", "agent", "customer"}, nil},
 		{"no roles", nil, nil},
@@ -604,7 +604,7 @@ func TestAccessGuard_SecurityReportCasesAlsoAllowsViewer(t *testing.T) {
 // names none.
 func TestAccessGuard_UnconfiguredRolesAreHeldByNobody(t *testing.T) {
 	g := NewAccessGuard(AccessConfig{})
-	for _, perm := range []Permission{PermView, PermViewOperations, PermTimeCardsAndUpdates, PermViewUpdates, PermEscalate, PermDownloadAttachment, PermWrite, PermAdmin, PermViewSecurityCenter, PermViewSecurityReportCases, PermApproveTimeCard, PermUsePlg, PermManagePlaybooks, PermCreateWorkNote, PermCreateAnnouncement, PermUpdateDeleteComment, PermManageOnboarding, PermUpdateProject, PermManageProductCatalog, PermViewTimeCardTotals, PermViewProductIssueDashboard} {
+	for _, perm := range []Permission{PermView, PermViewOperations, PermTimeCardsAndUpdates, PermViewUpdates, PermEscalate, PermDownloadAttachment, PermWrite, PermAdmin, PermViewSecurityCenter, PermViewSecurityReportCases, PermApproveTimeCard, PermUsePlg, PermManagePlaybooks, PermCreateWorkNote, PermCreateAnnouncement, PermUpdateDeleteComment, PermManageOnboarding, PermUpdateProject, PermManageProductCatalog, PermViewTimeCardTotals, PermViewProductDiscussionDashboard} {
 		if status, _ := serveWithRoles(g, perm, []string{"test-admin", "test-viewer", ""}); status != http.StatusForbidden {
 			t.Errorf("permission %d with no roles configured: status = %d, want 403", perm, status)
 		}
@@ -974,14 +974,14 @@ func TestAccessGuard_ProductCatalogPermissions(t *testing.T) {
 	}
 }
 
-// TestAccessGuard_ProductIssueDashboardPermission pins who holds
-// PermViewProductIssueDashboard (cs_lead and admin only), that cs_lead grants
+// TestAccessGuard_ProductDiscussionDashboardPermission pins who holds
+// PermViewProductDiscussionDashboard (cs_lead and admin only), that cs_lead grants
 // nothing else (not even PermView), and that an unset cs_lead is just admin-only.
-func TestAccessGuard_ProductIssueDashboardPermission(t *testing.T) {
+func TestAccessGuard_ProductDiscussionDashboardPermission(t *testing.T) {
 	g := NewAccessGuard(testAccessConfig())
 	for _, role := range []string{"test-cs-lead", "test-admin"} {
-		if status, _ := serveWithRoles(g, PermViewProductIssueDashboard, []string{role}); status != http.StatusNoContent {
-			t.Errorf("%s PermViewProductIssueDashboard: status = %d, want 204", role, status)
+		if status, _ := serveWithRoles(g, PermViewProductDiscussionDashboard, []string{role}); status != http.StatusNoContent {
+			t.Errorf("%s PermViewProductDiscussionDashboard: status = %d, want 204", role, status)
 		}
 	}
 	for _, role := range []string{
@@ -990,8 +990,8 @@ func TestAccessGuard_ProductIssueDashboardPermission(t *testing.T) {
 		"test-comment-updater", "test-announcement-creator", "test-security-team",
 		"test-onboarding-lead", "test-product-catalog-manager", "test-worknote-creator", "test-sales-solutions",
 	} {
-		if status, _ := serveWithRoles(g, PermViewProductIssueDashboard, []string{role}); status != http.StatusForbidden {
-			t.Errorf("%s must not hold PermViewProductIssueDashboard: status = %d, want 403", role, status)
+		if status, _ := serveWithRoles(g, PermViewProductDiscussionDashboard, []string{role}); status != http.StatusForbidden {
+			t.Errorf("%s must not hold PermViewProductDiscussionDashboard: status = %d, want 403", role, status)
 		}
 	}
 	for _, perm := range []Permission{PermView, PermViewSharedEntity, PermWrite, PermAdmin, PermManageOnboarding, PermManageProductCatalog} {
@@ -1006,10 +1006,10 @@ func TestAccessGuard_ProductIssueDashboardPermission(t *testing.T) {
 	cfg := testAccessConfig()
 	cfg.CsLead = nil
 	g = NewAccessGuard(cfg)
-	if status, _ := serveWithRoles(g, PermViewProductIssueDashboard, []string{"test-admin"}); status != http.StatusNoContent {
+	if status, _ := serveWithRoles(g, PermViewProductDiscussionDashboard, []string{"test-admin"}); status != http.StatusNoContent {
 		t.Errorf("admin without cs_lead configured: status = %d, want 204", status)
 	}
-	if status, _ := serveWithRoles(g, PermViewProductIssueDashboard, []string{"test-cs-lead"}); status != http.StatusForbidden {
+	if status, _ := serveWithRoles(g, PermViewProductDiscussionDashboard, []string{"test-cs-lead"}); status != http.StatusForbidden {
 		t.Errorf("unconfigured cs_lead: status = %d, want 403", status)
 	}
 }

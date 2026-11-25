@@ -66,7 +66,7 @@ func TestProductWorkItemRoutePermissions(t *testing.T) {
 		"GET /cases/{id}/product-work-items":                       "handler.PermView",
 		"GET /product-work-items/{id}":                             "handler.PermView",
 		"POST /product-work-items/search":                          "handler.PermView",
-		"GET /product-work-items/dashboard":                        "handler.PermViewProductIssueDashboard",
+		"GET /product-work-items/dashboard":                        "handler.PermViewProductDiscussionDashboard",
 		"POST /product-work-items/{id}/comments":                   "handler.PermWrite",
 		"POST /product-work-items/{id}/board-status":               "handler.PermWrite",
 		"POST /product-work-items/{id}/close":                      "handler.PermWrite",

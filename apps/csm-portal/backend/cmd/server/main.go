@@ -540,7 +540,7 @@ func main() {
 		route("DELETE /cases/{id}/product-work-items/{workItemId}/link", handler.PermWrite, productWorkItemHandler.UnlinkCaseProductWorkItem)
 		route("GET /product-work-items/{id}", handler.PermView, productWorkItemHandler.GetProductWorkItem)
 		route("POST /product-work-items/search", handler.PermView, productWorkItemHandler.SearchProductWorkItems)
-		route("GET /product-work-items/dashboard", handler.PermViewProductIssueDashboard, productWorkItemHandler.GetProductIssueDashboard)
+		route("GET /product-work-items/dashboard", handler.PermViewProductDiscussionDashboard, productWorkItemHandler.GetProductDiscussionDashboard)
 		route("POST /product-work-items/{id}/comments", handler.PermWrite, productWorkItemHandler.CommentProductWorkItem)
 		route("POST /product-work-items/{id}/board-status", handler.PermWrite, productWorkItemHandler.SetProductWorkItemBoardStatus)
 		route("POST /product-work-items/{id}/close", handler.PermWrite, productWorkItemHandler.CloseProductWorkItem)
@@ -1341,7 +1341,7 @@ func loadDirectory() *directory.Directory {
 // never a state that locks anyone out. onboarding_lead is the same: admin
 // already holds PermManageOnboarding regardless; and product_catalog_manager:
 // admin already holds PermManageProductCatalog regardless; and cs_lead: admin
-// already holds PermViewProductIssueDashboard regardless.
+// already holds PermViewProductDiscussionDashboard regardless.
 func loadAccessConfig() handler.AccessConfig {
 	var unset []string
 	roles := func(name string) []string {

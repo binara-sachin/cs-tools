@@ -330,11 +330,11 @@ const (
 	// time card approver) while who may see totals per user is still to be
 	// decided; a separate permission so that decision changes one line here.
 	PermViewTimeCardTotals
-	// PermViewProductIssueDashboard is GET /product-work-items/dashboard: the
-	// product issue dashboard (internal GitHub issues linked to support
+	// PermViewProductDiscussionDashboard is GET /product-work-items/dashboard: the
+	// product discussion dashboard (internal GitHub issues linked to support
 	// cases, aggregated per product). Held ONLY by the cs_lead role and admin.
 	// It grants no read access: cs_lead does not imply PermView.
-	PermViewProductIssueDashboard
+	PermViewProductDiscussionDashboard
 )
 
 // AccessConfig names, per portal role, the role names on the token that grant
@@ -398,10 +398,10 @@ type AccessConfig struct {
 	// onboarding_lead, an unset variable is not a lockout: admin already holds
 	// PermManageProductCatalog regardless.
 	ProductCatalogManager []string
-	// CsLead grants PermViewProductIssueDashboard (see that permission's own
-	// doc comment) -- the product issue dashboard -- and nothing else: no read
+	// CsLead grants PermViewProductDiscussionDashboard (see that permission's own
+	// doc comment) -- the product discussion dashboard -- and nothing else: no read
 	// access and no write. Like product_catalog_manager, an unset variable is
-	// not a lockout: admin already holds PermViewProductIssueDashboard
+	// not a lockout: admin already holds PermViewProductDiscussionDashboard
 	// regardless.
 	CsLead []string
 	// SecurityTeam grants PermView, PermViewOperations,
@@ -504,7 +504,7 @@ type portalRole struct {
 // PermWrite -- and admin alone also holds PermManageOnboarding; cs_engineer
 // deliberately does not. product_catalog_manager is the same shape: it implies
 // only PermManageProductCatalog, which admin alone also holds. cs_lead is the
-// same shape: it implies only PermViewProductIssueDashboard (not PermView),
+// same shape: it implies only PermViewProductDiscussionDashboard (not PermView),
 // which admin alone also holds.
 func NewAccessGuard(cfg AccessConfig) *AccessGuard {
 	build := func(lists ...[]string) map[string]struct{} {
@@ -607,9 +607,9 @@ func NewAccessGuard(cfg AccessConfig) *AccessGuard {
 			// own doc comment.
 			PermManageProductCatalog: build(cfg.ProductCatalogManager, cfg.Admin),
 			PermViewTimeCardTotals:   build(cfg.CsEngineer, cfg.Admin),
-			// cs_lead and admin only. See PermViewProductIssueDashboard's own
+			// cs_lead and admin only. See PermViewProductDiscussionDashboard's own
 			// doc comment.
-			PermViewProductIssueDashboard: build(cfg.CsLead, cfg.Admin),
+			PermViewProductDiscussionDashboard: build(cfg.CsLead, cfg.Admin),
 		},
 	}
 }

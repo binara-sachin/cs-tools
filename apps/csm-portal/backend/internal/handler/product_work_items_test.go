@@ -43,7 +43,7 @@ func TestCreateCaseGithubIssue_GitInternalsForward(t *testing.T) {
 		createCaseProductWorkItemFn: func(_ context.Context, caseID string, body []byte) ([]byte, error) {
 			calls++
 			gotCase, gotBody = caseID, body
-			return []byte(`{"message":"GitHub issue created.","issue":{"url":"https://github.com/o/r/issues/7","number":7,"repo":"o/r"},"kind":"PRODUCT_ISSUE","workItem":{"id":"x","number":"PI0000001"}}`), nil
+			return []byte(`{"message":"GitHub issue created.","issue":{"url":"https://github.com/o/r/issues/7","number":7,"repo":"o/r"},"kind":"PRODUCT_DISCUSSION","workItem":{"id":"x","number":"PD0000001"}}`), nil
 		},
 		createCaseGithubIssueFn: func(context.Context, string, []byte) ([]byte, error) {
 			t.Error("the entity service's github-issues route must not be called")
@@ -84,7 +84,7 @@ func TestCreateCaseGithubIssue_GitInternalsForward(t *testing.T) {
 			}
 		}
 		resp := decodeJSON[map[string]any](t, w)
-		if resp["kind"] != "PRODUCT_ISSUE" || resp["workItem"] == nil || resp["issue"] == nil {
+		if resp["kind"] != "PRODUCT_DISCUSSION" || resp["workItem"] == nil || resp["issue"] == nil {
 			t.Errorf("response = %v", resp)
 		}
 	})
@@ -253,7 +253,7 @@ func (m *mockProductWorkItemClient) GetProductWorkItem(_ context.Context, id str
 func (m *mockProductWorkItemClient) SearchProductWorkItems(_ context.Context, b []byte) ([]byte, error) {
 	return m.rec("search " + string(b))
 }
-func (m *mockProductWorkItemClient) GetProductIssueDashboard(_ context.Context, q url.Values) ([]byte, error) {
+func (m *mockProductWorkItemClient) GetProductDiscussionDashboard(_ context.Context, q url.Values) ([]byte, error) {
 	return m.rec("dashboard " + q.Encode())
 }
 func (m *mockProductWorkItemClient) LinkCaseProductWorkItem(_ context.Context, c string, b []byte) (int, []byte, error) {
@@ -309,7 +309,7 @@ func TestProductWorkItemProxies(t *testing.T) {
 	routes := []route{
 		{"list", "GET", "/cases/" + pwiCaseID + "/product-work-items", map[string]string{"id": pwiCaseID}, "", func(h *ProductWorkItemHandler) http.HandlerFunc { return h.ListCaseProductWorkItems }, "list " + pwiCaseID, 200, true},
 		{"get", "GET", "/product-work-items/" + pwiItemID, map[string]string{"id": pwiItemID}, "", func(h *ProductWorkItemHandler) http.HandlerFunc { return h.GetProductWorkItem }, "get " + pwiItemID, 200, true},
-		{"search", "POST", "/product-work-items/search", nil, `{"query":"PI1"}`, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.SearchProductWorkItems }, `search {"query":"PI1"}`, 200, true},
+		{"search", "POST", "/product-work-items/search", nil, `{"query":"PD1"}`, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.SearchProductWorkItems }, `search {"query":"PD1"}`, 200, true},
 		{"link", "POST", "/cases/" + pwiCaseID + "/product-work-items/links", map[string]string{"id": pwiCaseID}, `{"workItemId":"` + pwiItemID + `"}`, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.LinkCaseProductWorkItem }, "link " + pwiCaseID + ` {"workItemId":"` + pwiItemID + `"}`, 200, false},
 		{"unlink", "DELETE", "/cases/" + pwiCaseID + "/product-work-items/" + pwiItemID + "/link", map[string]string{"id": pwiCaseID, "workItemId": pwiItemID}, "", func(h *ProductWorkItemHandler) http.HandlerFunc { return h.UnlinkCaseProductWorkItem }, "unlink " + pwiCaseID + " " + pwiItemID, 204, false},
 	}
@@ -615,14 +615,14 @@ func TestProductWorkItemWriteBack(t *testing.T) {
 	}
 }
 
-func TestGetProductIssueDashboard(t *testing.T) {
+func TestGetProductDiscussionDashboard(t *testing.T) {
 	serve := func(m *mockProductWorkItemClient, rawQuery string, user bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", "/product-work-items/dashboard?"+rawQuery, nil)
 		if user {
 			r = withUser(r)
 		}
 		w := httptest.NewRecorder()
-		NewProductWorkItemHandler(m).GetProductIssueDashboard(w, r)
+		NewProductWorkItemHandler(m).GetProductDiscussionDashboard(w, r)
 		return w
 	}
 	t.Run("forwards exactly from, to, bucket and products", func(t *testing.T) {
@@ -673,9 +673,9 @@ func TestGetProductIssueDashboard(t *testing.T) {
 	})
 }
 
-// TestGetProductIssueDashboard_AccessGuard: through the guard, only cs_lead and
+// TestGetProductDiscussionDashboard_AccessGuard: through the guard, only cs_lead and
 // admin reach the handler; a viewer or cs_engineer gets 403 and no upstream call.
-func TestGetProductIssueDashboard_AccessGuard(t *testing.T) {
+func TestGetProductDiscussionDashboard_AccessGuard(t *testing.T) {
 	g := NewAccessGuard(testAccessConfig())
 	for roles, want := range map[string]int{
 		"test-cs-lead":     http.StatusOK,
@@ -685,7 +685,7 @@ func TestGetProductIssueDashboard_AccessGuard(t *testing.T) {
 		"unrelated-role":   http.StatusForbidden,
 	} {
 		m := &mockProductWorkItemClient{resp: []byte(`{}`)}
-		h := g.Require(PermViewProductIssueDashboard, NewProductWorkItemHandler(m).GetProductIssueDashboard)
+		h := g.Require(PermViewProductDiscussionDashboard, NewProductWorkItemHandler(m).GetProductDiscussionDashboard)
 		r := httptest.NewRequest("GET", "/product-work-items/dashboard", nil)
 		r = r.WithContext(middleware.WithUserInfo(r.Context(), &middleware.UserInfo{Email: "a@example.com", UserID: "u1", Roles: []string{roles}}))
 		w := httptest.NewRecorder()

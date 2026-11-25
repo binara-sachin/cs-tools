@@ -100,13 +100,13 @@ func TestLoadDir_HappyPath(t *testing.T) {
 	}
 }
 
-func TestLoadDir_AcceptsProductIssueWidgets(t *testing.T) {
+func TestLoadDir_AcceptsProductDiscussionWidgets(t *testing.T) {
 	dir := t.TempDir()
 	writeDefinition(t, dir, "pi.json", `{
-  "id": "product-issues", "displayName": "Product Issues", "type": "cs",
+  "id": "product-discussions", "displayName": "Product Discussions", "type": "cs",
   "widgets": [
-    {"id": "open", "displayName": "Open", "resourceType": "product_issue", "shape": "count", "gridWidth": 3, "query": {}},
-    {"id": "recent", "displayName": "Recent", "resourceType": "product_issue", "shape": "list", "gridWidth": 9, "listLimit": 5, "query": {}}
+    {"id": "open", "displayName": "Open", "resourceType": "product_discussion", "shape": "count", "gridWidth": 3, "query": {}},
+    {"id": "recent", "displayName": "Recent", "resourceType": "product_discussion", "shape": "list", "gridWidth": 9, "listLimit": 5, "query": {}}
   ]
 }`)
 	got, err := LoadDir(dir)
@@ -117,12 +117,12 @@ func TestLoadDir_AcceptsProductIssueWidgets(t *testing.T) {
 		t.Fatalf("got %+v, want one dashboard with 2 widgets", got)
 	}
 	for _, w := range got[0].Widgets {
-		if w.ResourceType != ResourceProductIssue {
-			t.Errorf("widget %q resourceType = %q, want %q", w.ID, w.ResourceType, ResourceProductIssue)
+		if w.ResourceType != ResourceProductDiscussion {
+			t.Errorf("widget %q resourceType = %q, want %q", w.ID, w.ResourceType, ResourceProductDiscussion)
 		}
 	}
-	if _, ok := generatedResourceRules[ResourceProductIssue]; ok {
-		t.Error("product_issue must not be in generatedResourceRules")
+	if _, ok := generatedResourceRules[ResourceProductDiscussion]; ok {
+		t.Error("product_discussion must not be in generatedResourceRules")
 	}
 }
 
@@ -886,16 +886,16 @@ func TestLoadDir_RejectsInvalidWidgets(t *testing.T) {
 			want: `widget "w": shape "line" only supports resourceType "case" or "plg_registration", got "incident"`,
 		},
 		{
-			name: "line widget on product issues",
-			widgets: `{"id": "w", "displayName": "W", "resourceType": "product_issue", "shape": "line", "gridWidth": 6,
+			name: "line widget on product discussions",
+			widgets: `{"id": "w", "displayName": "W", "resourceType": "product_discussion", "shape": "line", "gridWidth": 6,
 			 "query": {}}`,
-			want: `widget "w": shape "line" only supports resourceType "case" or "plg_registration", got "product_issue"`,
+			want: `widget "w": shape "line" only supports resourceType "case" or "plg_registration", got "product_discussion"`,
 		},
 		{
-			name: "groupBy pie on product issues",
-			widgets: `{"id": "w", "displayName": "W", "resourceType": "product_issue", "shape": "pie", "gridWidth": 6,
+			name: "groupBy pie on product discussions",
+			widgets: `{"id": "w", "displayName": "W", "resourceType": "product_discussion", "shape": "pie", "gridWidth": 6,
 			 "query": {}, "groupBy": {"field": "boardStatus"}}`,
-			want: `widget "w": resourceType "product_issue" does not support "groupBy"; use "slices"`,
+			want: `widget "w": resourceType "product_discussion" does not support "groupBy"; use "slices"`,
 		},
 		{
 			name: "line widget on PLG organisations",

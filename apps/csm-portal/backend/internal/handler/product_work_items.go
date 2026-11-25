@@ -200,7 +200,7 @@ type productWorkItemClient interface {
 	ListCaseProductWorkItems(ctx context.Context, caseID string) ([]byte, error)
 	GetProductWorkItem(ctx context.Context, id string) ([]byte, error)
 	SearchProductWorkItems(ctx context.Context, body []byte) ([]byte, error)
-	GetProductIssueDashboard(ctx context.Context, query url.Values) ([]byte, error)
+	GetProductDiscussionDashboard(ctx context.Context, query url.Values) ([]byte, error)
 	LinkCaseProductWorkItem(ctx context.Context, caseID string, body []byte) (int, []byte, error)
 	UnlinkCaseProductWorkItem(ctx context.Context, caseID, workItemID string) ([]byte, error)
 	CommentProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
@@ -266,7 +266,7 @@ func (h *ProductWorkItemHandler) ListCaseProductWorkItems(w http.ResponseWriter,
 	result, err := h.entity.ListCaseProductWorkItems(r.Context(), caseID)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "entity ListCaseProductWorkItems failed", "userID", user.UserID, "caseID", caseID, "err", err)
-		mapUpstreamErrorGeneric(w, err, "Failed to retrieve product issues.")
+		mapUpstreamErrorGeneric(w, err, "Failed to retrieve product discussions.")
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -290,7 +290,7 @@ func (h *ProductWorkItemHandler) GetProductWorkItem(w http.ResponseWriter, r *ht
 	result, err := h.entity.GetProductWorkItem(r.Context(), id)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "entity GetProductWorkItem failed", "userID", user.UserID, "id", id, "err", err)
-		mapUpstreamErrorGeneric(w, err, "Failed to retrieve product issue.")
+		mapUpstreamErrorGeneric(w, err, "Failed to retrieve product discussion.")
 		return
 	}
 	if shouldRedactInlineImages(h.access, user.Roles) {
@@ -314,23 +314,23 @@ func (h *ProductWorkItemHandler) SearchProductWorkItems(w http.ResponseWriter, r
 	result, err := h.entity.SearchProductWorkItems(r.Context(), body)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "entity SearchProductWorkItems failed", "userID", user.UserID, "err", err)
-		mapUpstreamErrorGeneric(w, err, "Failed to search product issues.")
+		mapUpstreamErrorGeneric(w, err, "Failed to search product discussions.")
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
 }
 
-// productIssueDashboardParams are the only query parameters forwarded to the
+// productDiscussionDashboardParams are the only query parameters forwarded to the
 // entity service's dashboard route; anything else is dropped.
-var productIssueDashboardParams = []string{"from", "to", "bucket", "products"}
+var productDiscussionDashboardParams = []string{"from", "to", "bucket", "products"}
 
-// GetProductIssueDashboard handles GET /product-work-items/dashboard (route
-// permission PermViewProductIssueDashboard). It forwards only from, to, bucket
+// GetProductDiscussionDashboard handles GET /product-work-items/dashboard (route
+// permission PermViewProductDiscussionDashboard). It forwards only from, to, bucket
 // and products, re-encoded, and passes the entity service's 200 body through.
 // The entity service validates the values; its 400 reason reaches the caller
 // (the reason names only the rejected parameter, never data); every other
 // failure is the generic mapping.
-func (h *ProductWorkItemHandler) GetProductIssueDashboard(w http.ResponseWriter, r *http.Request) {
+func (h *ProductWorkItemHandler) GetProductDiscussionDashboard(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserInfoFromContext(r.Context())
 	if user == nil {
 		writeError(w, http.StatusUnauthorized, ErrMsgUnauthorized)
@@ -338,20 +338,20 @@ func (h *ProductWorkItemHandler) GetProductIssueDashboard(w http.ResponseWriter,
 	}
 	in := r.URL.Query()
 	q := url.Values{}
-	for _, name := range productIssueDashboardParams {
+	for _, name := range productDiscussionDashboardParams {
 		if vals, ok := in[name]; ok && len(vals) > 0 {
 			q.Set(name, vals[0])
 		}
 	}
-	result, err := h.entity.GetProductIssueDashboard(r.Context(), q)
+	result, err := h.entity.GetProductDiscussionDashboard(r.Context(), q)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "entity GetProductIssueDashboard failed", "userID", user.UserID, "err", err)
+		slog.ErrorContext(r.Context(), "entity GetProductDiscussionDashboard failed", "userID", user.UserID, "err", err)
 		var apiErr *apierror.Error
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusBadRequest {
-			mapUpstreamError(w, err, "Failed to load the product issue dashboard.")
+			mapUpstreamError(w, err, "Failed to load the product discussion dashboard.")
 			return
 		}
-		mapUpstreamErrorGeneric(w, err, "Failed to load the product issue dashboard.")
+		mapUpstreamErrorGeneric(w, err, "Failed to load the product discussion dashboard.")
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -381,7 +381,7 @@ func (h *ProductWorkItemHandler) LinkCaseProductWorkItem(w http.ResponseWriter, 
 	status, result, err := h.entity.LinkCaseProductWorkItem(r.Context(), caseID, body)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "entity LinkCaseProductWorkItem failed", "userID", user.UserID, "caseID", caseID, "err", err)
-		mapUpstreamErrorEnvelope(w, err, "Failed to link product issue.")
+		mapUpstreamErrorEnvelope(w, err, "Failed to link product discussion.")
 		return
 	}
 	code := http.StatusOK
@@ -405,7 +405,7 @@ func (h *ProductWorkItemHandler) UnlinkCaseProductWorkItem(w http.ResponseWriter
 	}
 	if _, err := h.entity.UnlinkCaseProductWorkItem(r.Context(), caseID, workItemID); err != nil {
 		slog.ErrorContext(r.Context(), "entity UnlinkCaseProductWorkItem failed", "userID", user.UserID, "caseID", caseID, "workItemID", workItemID, "err", err)
-		mapUpstreamErrorEnvelope(w, err, "Failed to unlink product issue.")
+		mapUpstreamErrorEnvelope(w, err, "Failed to unlink product discussion.")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -481,7 +481,7 @@ func (h *ProductWorkItemHandler) SetProductWorkItemBoardStatus(w http.ResponseWr
 	id := r.PathValue("id")
 	h.writeBackAction(w, r, "SetProductWorkItemBoardStatus", false, []string{id}, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.SetProductWorkItemBoardStatus(ctx, id, b, k)
-	}, "Failed to move product issue.")
+	}, "Failed to move product discussion.")
 }
 
 // CloseProductWorkItem handles POST /product-work-items/{id}/close.
@@ -489,7 +489,7 @@ func (h *ProductWorkItemHandler) CloseProductWorkItem(w http.ResponseWriter, r *
 	id := r.PathValue("id")
 	h.writeBackAction(w, r, "CloseProductWorkItem", true, []string{id}, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.CloseProductWorkItem(ctx, id, b, k)
-	}, "Failed to close product issue.")
+	}, "Failed to close product discussion.")
 }
 
 // RetryProductWorkItemCommand handles POST /product-work-items/{id}/commands/{commandId}/retry.
