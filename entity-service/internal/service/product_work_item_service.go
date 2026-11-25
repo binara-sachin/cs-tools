@@ -147,6 +147,15 @@ type productRequestFingerprint struct {
 	IssueTypeLabel       string `json:"issueTypeLabel"`
 	PriorityLevel        string `json:"priorityLevel"`
 	OnboardingInProgress bool   `json:"onboardingInProgress"`
+
+	// Omitted when empty, so a request without them hashes as it did before they
+	// existed and an identical retry across the deploy is not refused.
+	PriorityJustification string `json:"priorityJustification,omitempty"`
+	ReproducingSteps      string `json:"reproducingSteps,omitempty"`
+	HotFixReason          string `json:"hotFixReason,omitempty"`
+	RelatedInternalIssues string `json:"relatedInternalIssues,omitempty"`
+	BusinessUseCase       string `json:"businessUseCase,omitempty"`
+	RelatedGitIssues      string `json:"relatedGitIssues,omitempty"`
 }
 
 func hashProductRequest(req domain.CreateProductWorkItemRequest) string {
@@ -155,7 +164,13 @@ func hashProductRequest(req domain.CreateProductWorkItemRequest) string {
 		UpdateLevel: req.UpdateLevel, PublicIssueURL: req.PublicIssueURL,
 		Regression: req.Regression, HotFixRequired: req.HotFixRequired,
 		IssueTypeLabel: strings.TrimSpace(req.IssueTypeLabel), PriorityLevel: strings.TrimSpace(req.PriorityLevel),
-		OnboardingInProgress: req.OnboardingInProgress,
+		OnboardingInProgress:  req.OnboardingInProgress,
+		PriorityJustification: strings.TrimSpace(req.PriorityJustification),
+		ReproducingSteps:      strings.TrimSpace(req.ReproducingSteps),
+		HotFixReason:          strings.TrimSpace(req.HotFixReason),
+		RelatedInternalIssues: strings.TrimSpace(req.RelatedInternalIssues),
+		BusinessUseCase:       strings.TrimSpace(req.BusinessUseCase),
+		RelatedGitIssues:      strings.TrimSpace(req.RelatedGitIssues),
 	})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])

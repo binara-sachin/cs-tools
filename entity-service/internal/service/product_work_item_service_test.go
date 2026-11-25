@@ -18,6 +18,8 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -237,7 +239,7 @@ func TestProductWorkItem_ProductDiscussionHappyPath(t *testing.T) {
 	if c.org != "example-org" || c.owner != "example-org" || c.repo != "is" || c.title != "It fails" {
 		t.Errorf("create = %+v", c)
 	}
-	wantLabels := []string{"Origin/CS", "product/is", "Type/Incident", "Priority/High(P2)"}
+	wantLabels := []string{"Origin/CS", "product/is", "Type/Incident", "Priority/High(P1)"}
 	if !slices.Equal(c.labels, wantLabels) {
 		t.Errorf("labels = %v, want %v", c.labels, wantLabels)
 	}
@@ -253,7 +255,7 @@ func TestProductWorkItem_ProductDiscussionHappyPath(t *testing.T) {
 		t.Errorf("note=%v tags=%v actors=%v completed=%d", e.cases.notes, e.cases.tags, e.cases.actors, len(e.repo.completed))
 	}
 	p := e.repo.registered[0]
-	if e.repo.registerKind != "PRODUCT_DISCUSSION" || p.Priority != "P2" || p.Category != "Type/Discussion" || p.ABTTeam != "Sirius" ||
+	if e.repo.registerKind != "PRODUCT_DISCUSSION" || p.Priority != "P1" || p.Category != "Type/Discussion" || p.ABTTeam != "Sirius" ||
 		p.Title != "It fails" ||
 		p.Issue.NodeID != "I_kw1" || p.GitHubCreatedOn == nil || !slices.Equal(p.Labels, wantLabels) {
 		t.Errorf("registered = %+v", p)
@@ -279,8 +281,13 @@ func TestProductWorkItem_KindSelectionAndLabels(t *testing.T) {
 			r.PriorityLevel = "Priority/High"
 		},
 			"UNTRACKED_PATCH", []string{"Origin/CS", "product/is", "Type/Patch"}, ""},
-		{"discussion is a product discussion with its priority", func(r *domain.CreateProductWorkItemRequest) { r.PriorityLevel = "Priority/Critical" },
-			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "Type/Incident", "Priority/Critical(P1)"}, "P1"},
+		{"discussion is a product discussion with its priority", func(r *domain.CreateProductWorkItemRequest) { r.PriorityLevel = "Priority/Immediate" },
+			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "Type/Incident", "Priority/Immediate(P0)"}, "P0"},
+		{"a feature request is a product discussion with no priority", func(r *domain.CreateProductWorkItemRequest) {
+			r.IssueTypeLabel = "Type/Feature"
+			r.PriorityLevel = "Priority/High"
+		},
+			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "Type/Feature"}, ""},
 		{"onboarding adds Affected/Onboarding", func(r *domain.CreateProductWorkItemRequest) { r.IssueTypeLabel = ""; r.OnboardingInProgress = true },
 			"PRODUCT_DISCUSSION", []string{"Origin/CS", "product/is", "Affected/Onboarding"}, ""},
 		{"a query type without a label is a product discussion", func(r *domain.CreateProductWorkItemRequest) { r.IssueTypeLabel = "Type/Query"; r.Regression = true },
@@ -462,6 +469,29 @@ func TestProductWorkItem_IdempotencyBranches(t *testing.T) {
 		b.Title = "different"
 		if hashProductRequest(a) == hashProductRequest(b) {
 			t.Error("a different title must change the hash")
+		}
+	})
+	t.Run("a request without the free-text fields hashes as before they existed", func(t *testing.T) {
+		req := pwReq()
+		old := `{"title":"It fails","description":"Details.","reason":"","updateLevel":"U12","publicIssueUrl":"",` +
+			`"regression":false,"hotFixRequired":false,"issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High","onboardingInProgress":false}`
+		sum := sha256.Sum256([]byte(old))
+		if got, want := hashProductRequest(req), hex.EncodeToString(sum[:]); got != want {
+			t.Errorf("hash = %s, want the old canonical form's %s", got, want)
+		}
+		for name, mutate := range map[string]func(*domain.CreateProductWorkItemRequest){
+			"priorityJustification": func(r *domain.CreateProductWorkItemRequest) { r.PriorityJustification = "x" },
+			"reproducingSteps":      func(r *domain.CreateProductWorkItemRequest) { r.ReproducingSteps = "x" },
+			"hotFixReason":          func(r *domain.CreateProductWorkItemRequest) { r.HotFixReason = "x" },
+			"relatedInternalIssues": func(r *domain.CreateProductWorkItemRequest) { r.RelatedInternalIssues = "x" },
+			"businessUseCase":       func(r *domain.CreateProductWorkItemRequest) { r.BusinessUseCase = "x" },
+			"relatedGitIssues":      func(r *domain.CreateProductWorkItemRequest) { r.RelatedGitIssues = "x" },
+		} {
+			c := pwReq()
+			mutate(&c)
+			if hashProductRequest(c) == hashProductRequest(req) {
+				t.Errorf("%s must change the hash", name)
+			}
 		}
 	})
 	t.Run("a completed request returns the stored response with created=false", func(t *testing.T) {

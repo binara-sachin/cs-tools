@@ -17,6 +17,8 @@
 package service
 
 import (
+	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -143,14 +145,18 @@ func TestBuildProductDiscussionLabels(t *testing.T) {
 		want []string
 	}{
 		{"every switch with a discussion", bodyReq{HotFixRequired: true, Regression: true, Reason: "migration", OnboardingInProgress: true, IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/High"},
-			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/High(P2)", "Require/Hotfix", "regression", "Affected/Migration", "Affected/Onboarding"}},
+			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/High(P1)", "Require/Hotfix", "regression", "Affected/Migration", "Affected/Onboarding"}},
 		// Patch adds Type/Patch only; the extra patch label is gone. Priority is not applied to a patch.
 		{"patch adds Type/Patch only", bodyReq{IssueTypeLabel: "Type/Patch", PriorityLevel: "Priority/High", Regression: true},
 			[]string{"Origin/CS", "Alpha", "Type/Patch", "regression"}},
-		{"discussion critical", bodyReq{IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/Critical"},
-			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/Critical(P1)"}},
-		{"discussion medium already numbered", bodyReq{IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/Medium(P3)"},
-			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/Medium(P3)"}},
+		{"discussion immediate", bodyReq{IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/Immediate"},
+			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/Immediate(P0)"}},
+		{"discussion low", bodyReq{IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/Low"},
+			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/Low(P3)"}},
+		{"discussion medium already numbered", bodyReq{IssueTypeLabel: "Type/Discussion", PriorityLevel: "Priority/Medium(P2)"},
+			[]string{"Origin/CS", "Alpha", "Type/Incident", "Priority/Medium(P2)"}},
+		{"feature adds Type/Feature only", bodyReq{IssueTypeLabel: "Type/Feature", PriorityLevel: "Priority/High", HotFixRequired: true, Regression: true},
+			[]string{"Origin/CS", "Alpha", "Type/Feature"}},
 		// Onboarding is Affected/Onboarding, never Onboarding/affected.
 		{"onboarding", bodyReq{OnboardingInProgress: true}, []string{"Origin/CS", "Alpha", "Affected/Onboarding"}},
 		{"a priority string in the update level is not applied as a label", bodyReq{IssueTypeLabel: "Type/Patch", UpdateLevel: "Priority/Critical"},
@@ -177,13 +183,86 @@ func TestBuildProductDiscussionLabels(t *testing.T) {
 
 func TestProductDiscussionPriority(t *testing.T) {
 	for in, want := range map[string]string{
-		"Priority/Critical(P1)": "P1", "Priority/Critical": "P1", "Priority/Highest (P1)": "P1",
-		"Priority/High(P2)": "P2", "Priority/High": "P2", "Priority/High (P2)": "P2",
-		"Priority/Medium(P3)": "P3", "Priority/Medium": "P3", "Priority/Normal (P3)": "P3",
-		"Priority/Weird": "Priority/Weird", "": "",
+		"Priority/Immediate(P0)": "P0", "Priority/Critical(P0)": "P0",
+		"Priority/High(P1)": "P1", "Priority/Critical(P1)": "P1", "Priority/Highest (P1)": "P1",
+		"Priority/High(P2)": "P2", "Priority/Medium(P2)": "P2", "Priority/High (P2)": "P2",
+		"Priority/Medium(P3)": "P3", "Priority/Low(P3)": "P3", "Priority/Normal (P3)": "P3",
+		"Priority/High": "P2", "Priority/Low": "P3", "Priority/Immediate": "P0",
+		"Priority/Critical": "P1", "Priority/Medium": "P3",
+		"Priority/Whatever": "Priority/Whatever", "": "",
+		"priority/low(p3)": "P3", "PRIORITY/IMMEDIATE(P0)": "P0",
+		"Priority/Low(P1)": "P1", "Priority/Immediate(P2)": "P2", "Priority/Normal(P1)": "P1",
 	} {
 		if got := productDiscussionPriority(in); got != want {
 			t.Errorf("productDiscussionPriority(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestProductDiscussionBuilders_MatchSharedParityFixture(t *testing.T) {
+	raw, err := os.ReadFile("testdata/github_issue_parity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Cases []struct {
+			Name         string                              `json:"name"`
+			Request      domain.CreateProductWorkItemRequest `json:"request"`
+			ProductLabel string                              `json:"productLabel"`
+			Footer       struct {
+				Product    string `json:"product"`
+				Number     string `json:"number"`
+				InternalID string `json:"internalId"`
+				Team       string `json:"team"`
+				OpenedBy   string `json:"openedBy"`
+			} `json:"footer"`
+			WantLabels []string `json:"wantLabels"`
+			WantBody   string   `json:"wantBody"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixture.Cases) == 0 {
+		t.Fatal("fixture has no cases")
+	}
+	for _, c := range fixture.Cases {
+		t.Run(c.Name, func(t *testing.T) {
+			footer := productDiscussionFooterContext{Product: c.Footer.Product, Number: c.Footer.Number, InternalID: c.Footer.InternalID, Team: c.Footer.Team, OpenedBy: c.Footer.OpenedBy}
+			if got := buildProductDiscussionLabels(c.ProductLabel, c.Request); !slices.Equal(got, c.WantLabels) {
+				t.Errorf("labels = %v, want %v", got, c.WantLabels)
+			}
+			if got := buildProductDiscussionBody(c.Request, c.ProductLabel, footer); got != c.WantBody {
+				t.Errorf("body = %q, want %q", got, c.WantBody)
+			}
+		})
+	}
+}
+
+// A footer that says "Update level : -" (the dialog's placeholder) parses without failing.
+func TestProductDiscussionFooter_AcceptsADashUpdateLevel(t *testing.T) {
+	body := buildProductDiscussionBody(bodyReq{Description: "d", UpdateLevel: "-"}, "product/is",
+		productDiscussionFooterContext{Number: "CS1", InternalID: "ACME-1", Team: "Sirius", OpenedBy: "a@b.c"})
+	if f := ParseProductDiscussionFooter(body); f.CaseNumber != "CS1" || f.CaseID != "ACME-1" || f.OpenedBy != "a@b.c" {
+		t.Errorf("footer = %+v", f)
+	}
+	info := ParseProductDiscussionInfo(body)
+	if info == nil || info.UpdateLevel == nil || *info.UpdateLevel != "-" {
+		t.Fatalf("info = %+v", info)
+	}
+}
+
+// A Type/Feature issue is a tracked discussion everywhere an issue is read: only a
+// patch is excluded, it has no priority, and its category is Type/Feature.
+func TestFeatureIssueIsATrackedDiscussion(t *testing.T) {
+	labels := []string{"Origin/CS", "Type/Feature"}
+	if isPatchIssue(labels) {
+		t.Error("a feature issue is not a patch issue")
+	}
+	if got := issuePriorityFromLabels(labels); got != "" {
+		t.Errorf("priority = %q, want none", got)
+	}
+	if got := issueCategoryFromLabels(labels); got != "Type/Feature" {
+		t.Errorf("category = %q", got)
 	}
 }

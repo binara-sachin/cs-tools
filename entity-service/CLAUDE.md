@@ -13290,6 +13290,13 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   inherited PENDING row keeps it PENDING. Footer and labels are in
   `service/product_discussion_github_body.go` (the footer is parsed by workflows in the product
   repositories: keep its seven lines; O19 labels `Type/Patch` only, `Affected/Onboarding`).
+  Labels and body match the CSM backend's engineering path byte for byte (priority labels
+  `Priority/Immediate(P0)`..`Priority/Low(P3)`; `Type/Feature` gets no priority label; body
+  sections Reproducing Steps, Business Use Case, Priority Justification (P0-P2), Hotfix,
+  Related Internal / Git Issue(s); fields of the other type ignored): both modules' tests read
+  `internal/service/testdata/github_issue_parity.json`, so change both together. A Feature
+  Request is a tracked discussion with no priority (no clock). `productDiscussionPriority`
+  takes a `(Pn)` in the label before any name (`Priority/Medium(P2)` is P2).
 - **Internal-only types on the case routes.** `repository.InternalOnlyWorkItemTypes` (a denylist,
   kept in step with `work_item_type_is_internal_only()`; an integration test compares them) is
   refused with the route's normal 404 on `PATCH /cases/{id}`, `POST /cases/{id}/comments`,

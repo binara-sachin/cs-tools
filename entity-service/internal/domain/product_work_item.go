@@ -39,6 +39,16 @@ type CreateProductWorkItemRequest struct {
 	IssueTypeLabel       string `json:"issueTypeLabel"`
 	PriorityLevel        string `json:"priorityLevel"`
 	OnboardingInProgress bool   `json:"onboardingInProgress"`
+
+	// Free-text fields of the dialog. Priority justification is written only for
+	// P0-P2, hotfix reason only with a hotfix; Business Use Case and Related Git
+	// Issue(s) belong to a Feature Request, the rest to a Discussion.
+	PriorityJustification string `json:"priorityJustification"`
+	ReproducingSteps      string `json:"reproducingSteps"`
+	HotFixReason          string `json:"hotFixReason"`
+	RelatedInternalIssues string `json:"relatedInternalIssues"`
+	BusinessUseCase       string `json:"businessUseCase"`
+	RelatedGitIssues      string `json:"relatedGitIssues"`
 }
 
 // Product work item kinds (work_item_creation_request.kind).

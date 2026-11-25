@@ -34122,13 +34122,31 @@ components:
           type: boolean
         issueTypeLabel:
           type: string
-          description: Type/Patch files an untracked patch; any other value files a product discussion.
+          description: Type/Discussion, Type/Feature or Type/Patch. Type/Patch files an untracked patch; any other value files a product discussion. A Type/Feature request carries no priority, hotfix, regression, Priority Justification, Reproducing Steps or Related Internal Issue(s).
         priorityLevel:
           type: string
-          description: Priority for a Type/Discussion issue.
+          description: Priority for a Type/Discussion issue, Priority/Immediate, Priority/High, Priority/Medium or Priority/Low (or the (P0) to (P3) form, e.g. Priority/Immediate(P0)).
         onboardingInProgress:
           type: boolean
           description: Adds Affected/Onboarding.
+        priorityJustification:
+          type: string
+          description: Why the priority was chosen; written to the body only for P0 to P2 (collapsed to one line). Discussion only.
+        reproducingSteps:
+          type: string
+          description: Written as a Reproducing Steps section. Discussion only; ignored for a Feature Request.
+        hotFixReason:
+          type: string
+          description: Written next to the Hotfix Required line, only when hotFixRequired is true. Discussion only.
+        relatedInternalIssues:
+          type: string
+          description: Written as a Related Internal Issue(s) section. Discussion only; ignored for a Feature Request.
+        businessUseCase:
+          type: string
+          description: Written as a Business Use Case section. Feature Request only; ignored for a Discussion.
+        relatedGitIssues:
+          type: string
+          description: Written as a Related Git Issue(s) section. Feature Request only; ignored for a Discussion.
 
     CreateProductWorkItemResponse:
       type: object

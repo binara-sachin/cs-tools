@@ -201,7 +201,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 		Scan(&priority, &category, &openedBy, &abt); err != nil {
 		t.Fatal(err)
 	}
-	if *priority != "P2" || *category != "Type/Discussion" || *openedBy != pwEmail || *abt != "PWI CRE Team" {
+	if *priority != "P1" || *category != "Type/Discussion" || *openedBy != pwEmail || *abt != "PWI CRE Team" {
 		t.Errorf("product_discussion = %v %v %v %v", *priority, *category, *openedBy, *abt)
 	}
 	var owner, repo, nodeID, htmlURL, state, labels string
@@ -211,7 +211,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if owner != "pwi-org" || repo != "pwi-repo" || number != 101 || nodeID != "I_pwi1" || htmlURL != resp.Issue.URL || state != "OPEN" ||
-		!strings.Contains(labels, "Origin/CS") || !strings.Contains(labels, "Priority/High(P2)") {
+		!strings.Contains(labels, "Origin/CS") || !strings.Contains(labels, "Priority/High(P1)") {
 		t.Errorf("github_issue_link = %s %s %d %s %s %s %s", owner, repo, number, nodeID, htmlURL, state, labels)
 	}
 	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND source = 'CREATION' AND is_active`, wi, pwiCaseID); n != 1 {

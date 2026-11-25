@@ -17,6 +17,7 @@
 package service
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
@@ -37,9 +38,12 @@ const (
 	migrationLabel           = "Affected/Migration"
 	onboardingLabel          = "Affected/Onboarding"
 
-	priorityCriticalLabel = "Priority/Critical(P1)"
-	priorityHighLabel     = "Priority/High(P2)"
-	priorityMediumLabel   = "Priority/Medium(P3)"
+	featureIssueTypeLabel = "Type/Feature"
+
+	priorityImmediateLabel = "Priority/Immediate(P0)"
+	priorityHighLabel      = "Priority/High(P1)"
+	priorityMediumLabel    = "Priority/Medium(P2)"
+	priorityLowLabel       = "Priority/Low(P3)"
 )
 
 // issueInfoBlankValue stands in for a footer value that is not known: the word the
@@ -62,7 +66,10 @@ type productDiscussionFooterContext struct {
 }
 
 // buildProductDiscussionBody is the caller's own description, then the optional
-// Hotfix Required line, then the info block as the footer: always the same
+// sections the engineer filled in, in productDiscussionSections' order
+// (Reproducing Steps, Business Use Case, Priority Justification, the Hotfix
+// Required line with its Hotfix Reason, Related Internal Issue(s), Related Git
+// Issue(s)), then the info block as the footer: always the same
 // seven lines (Product, Update level, WSO2 case id, Case number, Public Git
 // Issue, ABT Team, Opened by), in this order and spelling, as the issues filed
 // before the portal moved to the engineering service carry it. A value that is
@@ -72,8 +79,10 @@ type productDiscussionFooterContext struct {
 // Internals dashboard, which reads the last "ABT Team"/"Opened by" line of a
 // body as the automated footer, is not overridden by a line quoted inside the
 // description. Workflows in the product repositories parse these lines, so
-// their spelling and order must not change.
+// their spelling and order must not change. The request is scoped to its issue
+// type first (see scopedProductRequest).
 func buildProductDiscussionBody(req domain.CreateProductWorkItemRequest, productLabel string, caseCtx productDiscussionFooterContext) string {
+	req = scopedProductRequest(req)
 	var info strings.Builder
 	line := func(label, value string) {
 		// Fields rather than TrimSpace: the block is parsed line by line downstream, so a
@@ -101,22 +110,79 @@ func buildProductDiscussionBody(req domain.CreateProductWorkItemRequest, product
 	line("ABT Team", caseCtx.Team)
 	line("Opened by", caseCtx.OpenedBy)
 
-	var b strings.Builder
-	section := func(value string) {
-		if value == "" {
-			return
-		}
-		if b.Len() > 0 {
-			b.WriteString("\n\n")
-		}
-		b.WriteString(value)
+	sections := append([]string{strings.TrimSpace(req.Description)}, productDiscussionSections(req)...)
+	sections = append(sections, info.String())
+	return joinProductDiscussionSections(sections)
+}
+
+// scopedProductRequest is the request with the fields of the other issue type
+// cleared, so they reach neither the body nor the labels: a Feature Request
+// carries no priority, justification, reproducing steps, hotfix, regression or
+// related internal issues, and a Discussion no business use case or related
+// Git issues. Any other type (Type/Patch, or none) is left as sent.
+func scopedProductRequest(req domain.CreateProductWorkItemRequest) domain.CreateProductWorkItemRequest {
+	switch strings.TrimSpace(req.IssueTypeLabel) {
+	case featureIssueTypeLabel:
+		req.PriorityLevel = ""
+		req.PriorityJustification = ""
+		req.ReproducingSteps = ""
+		req.HotFixRequired = false
+		req.HotFixReason = ""
+		req.Regression = false
+		req.RelatedInternalIssues = ""
+	case discussionIssueTypeLabel:
+		req.BusinessUseCase = ""
+		req.RelatedGitIssues = ""
 	}
-	section(strings.TrimSpace(req.Description))
+	return req
+}
+
+// productPriorityJustification is the request's justification when its priority
+// is P0, P1 or P2, "" otherwise, collapsed to one line.
+func productPriorityJustification(req domain.CreateProductWorkItemRequest) string {
+	switch githubPriorityLabel(req.PriorityLevel) {
+	case priorityImmediateLabel, priorityHighLabel, priorityMediumLabel:
+		return strings.Join(strings.Fields(req.PriorityJustification), " ")
+	}
+	return ""
+}
+
+// productHotFixReason is the hotfix reason when a hotfix is required, "" otherwise.
+func productHotFixReason(req domain.CreateProductWorkItemRequest) string {
+	if !req.HotFixRequired {
+		return ""
+	}
+	return strings.TrimSpace(req.HotFixReason)
+}
+
+// productDiscussionSections are the optional sections the engineer filled in, in
+// body order. A section left empty is not in the list.
+func productDiscussionSections(req domain.CreateProductWorkItemRequest) []string {
+	var sections []string
+	labelled := func(label, value string) {
+		if value = strings.TrimSpace(value); value != "" {
+			sections = append(sections, label+" :\n"+value)
+		}
+	}
+	labelled("Reproducing Steps", req.ReproducingSteps)
+	labelled("Business Use Case", req.BusinessUseCase)
+	if j := productPriorityJustification(req); j != "" {
+		sections = append(sections, "Priority Justification : "+j)
+	}
 	if req.HotFixRequired {
-		section("Hotfix Required : Yes")
+		hotfix := "Hotfix Required : Yes"
+		if r := productHotFixReason(req); r != "" {
+			hotfix += "\nHotfix Reason : " + r
+		}
+		sections = append(sections, hotfix)
 	}
-	section(info.String())
-	return strings.TrimSpace(b.String())
+	labelled("Related Internal Issue(s)", req.RelatedInternalIssues)
+	labelled("Related Git Issue(s)", req.RelatedGitIssues)
+	return sections
+}
+
+func joinProductDiscussionSections(sections []string) string {
+	return strings.TrimSpace(strings.Join(slices.DeleteFunc(sections, func(s string) bool { return s == "" }), "\n\n"))
 }
 
 // footerLine renders one info block line the way buildProductDiscussionBody does, so
@@ -128,17 +194,20 @@ func footerLine(label, value string) string {
 	return label + " : " + value
 }
 
-// githubPriorityLabel maps the dialog's severity onto the GitHub label names
-// the internals dashboards filter on. Bare Priority/Critical (etc.) is
-// rewritten to the (Pn) form; the (Pn) form is left as-is.
+// githubPriorityLabel maps the dialog's priority onto the GitHub label names
+// of the Internal Issue Handling Policy (P0 to P3). Bare Priority/Immediate
+// (etc.) is rewritten to the (Pn) form; anything else is left as written
+// (trimmed).
 func githubPriorityLabel(level string) string {
 	switch strings.TrimSpace(level) {
-	case "Priority/Critical", priorityCriticalLabel:
-		return priorityCriticalLabel
+	case "Priority/Immediate", priorityImmediateLabel:
+		return priorityImmediateLabel
 	case "Priority/High", priorityHighLabel:
 		return priorityHighLabel
 	case "Priority/Medium", priorityMediumLabel:
 		return priorityMediumLabel
+	case "Priority/Low", priorityLowLabel:
+		return priorityLowLabel
 	default:
 		return strings.TrimSpace(level)
 	}
@@ -146,10 +215,12 @@ func githubPriorityLabel(level string) string {
 
 // buildProductDiscussionLabels applies the sheet's rules. Origin/CS and the product
 // label always go on. Patch adds Type/Patch only. Discussion adds
-// Type/Incident and the (Pn) priority label. The switches add Require/Hotfix,
+// Type/Incident and the (P0)-(P3) priority label. Feature adds Type/Feature
+// only, no priority label. The switches add Require/Hotfix,
 // regression, and Affected/Migration. An in-progress project adds
 // Affected/Onboarding.
 func buildProductDiscussionLabels(productLabel string, req domain.CreateProductWorkItemRequest) []string {
+	req = scopedProductRequest(req)
 	var labels []string
 	seen := make(map[string]bool)
 	add := func(l string) {
@@ -165,6 +236,8 @@ func buildProductDiscussionLabels(productLabel string, req domain.CreateProductW
 	switch strings.TrimSpace(req.IssueTypeLabel) {
 	case patchIssueTypeLabel:
 		add(patchIssueTypeLabel)
+	case featureIssueTypeLabel:
+		add(featureIssueTypeLabel)
 	case discussionIssueTypeLabel:
 		add(incidentIssueTypeLabel)
 		add(githubPriorityLabel(req.PriorityLevel))
@@ -184,20 +257,31 @@ func buildProductDiscussionLabels(productLabel string, req domain.CreateProductW
 	return labels
 }
 
-// productDiscussionPriority maps a priority label to the stored priority:
+// productDiscussionPriority maps a priority label to the stored priority. The
+// number in a "(Pn)" form wins over the name (Critical(P0), High(P1) and
+// High(P2) are P0, P1 and P2). Without a number: Priority/Immediate* -> P0,
 // Priority/Critical* and Priority/Highest* -> P1, Priority/High* -> P2,
-// Priority/Medium* and Priority/Normal* -> P3, and a "(Pn)" suffix is taken at its
-// word. An unknown label is recorded as sent (trimmed), and starts no clock; an
-// empty one is "".
+// Priority/Medium* and Priority/Normal* -> P3, Priority/Low* -> P3. An unknown
+// label is recorded as sent (trimmed), and starts no clock; an empty one is "".
 func productDiscussionPriority(level string) string {
 	trimmed := strings.TrimSpace(level)
 	l := strings.ToLower(strings.ReplaceAll(trimmed, " ", ""))
 	switch {
-	case strings.HasPrefix(l, "priority/critical"), strings.HasPrefix(l, "priority/highest"), strings.HasSuffix(l, "(p1)"):
+	case strings.Contains(l, "(p0)"):
+		return "P0"
+	case strings.Contains(l, "(p1)"):
 		return "P1"
-	case strings.HasPrefix(l, "priority/high"), strings.HasSuffix(l, "(p2)"):
+	case strings.Contains(l, "(p2)"):
 		return "P2"
-	case strings.HasPrefix(l, "priority/medium"), strings.HasPrefix(l, "priority/normal"), strings.HasSuffix(l, "(p3)"):
+	case strings.Contains(l, "(p3)"):
+		return "P3"
+	case strings.HasPrefix(l, "priority/immediate"):
+		return "P0"
+	case strings.HasPrefix(l, "priority/critical"), strings.HasPrefix(l, "priority/highest"):
+		return "P1"
+	case strings.HasPrefix(l, "priority/high"):
+		return "P2"
+	case strings.HasPrefix(l, "priority/medium"), strings.HasPrefix(l, "priority/normal"), strings.HasPrefix(l, "priority/low"):
 		return "P3"
 	}
 	return trimmed
@@ -302,7 +386,7 @@ func ParseProductDiscussionInfo(body string) *domain.ProductDiscussionInfo {
 	return &info
 }
 
-// issuePriorityFromLabels is the product discussion priority (P1/P2/P3) named by an
+// issuePriorityFromLabels is the product discussion priority (P0/P1/P2/P3) named by an
 // issue's Priority/... label, "" when there is none. An unrecognised
 // priority label is kept as written, as productDiscussionPriority does.
 func issuePriorityFromLabels(labels []string) string {
