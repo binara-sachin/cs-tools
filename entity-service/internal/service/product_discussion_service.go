@@ -42,7 +42,7 @@ const (
 	msgLinkPatchRefused          = "Patch issues are not tracked as product discussions."
 	msgLinkPullRequest           = "A pull request cannot be linked to a case."
 	msgLinkCaseClosed            = "A closed case cannot be linked to a product discussion."
-	msgLinkIssueResolved         = "This product discussion is resolved or closed. Only an open issue can be linked to another case."
+	msgLinkIssueResolved         = "This product discussion is resolved or closed. Only an open discussion can be linked to another case."
 	msgUnlinkOriginating         = "This case is the one the product discussion was raised from; that link cannot be removed."
 	msgLinkInactiveIssue         = "The GitHub issue is no longer linked to this product discussion."
 	msgLinkBeingCreated          = "This GitHub issue is being registered from a case right now. Please retry shortly."

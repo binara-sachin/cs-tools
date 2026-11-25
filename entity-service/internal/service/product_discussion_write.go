@@ -40,7 +40,7 @@ const (
 	msgPDKeyInvalid              = "The Idempotency-Key must be 1 to 200 characters."
 	msgPDKeyReused               = "This idempotency key was already used for a different request."
 	msgPDLinkInactive            = "The GitHub issue is no longer linked to this product discussion."
-	msgPDNotWaitingOnCS          = "The issue is not waiting on customer support."
+	msgPDNotWaitingOnCS          = "The discussion is not waiting on customer support."
 	msgPDCommandPending          = "A request of this kind is already waiting to be delivered to GitHub."
 	msgPDNoTrackingBoard         = "No project board is configured for this issue's repository."
 	msgPDAlreadyClosed           = "The GitHub issue is already closed."

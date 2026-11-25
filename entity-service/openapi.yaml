@@ -34175,7 +34175,7 @@ components:
 
     ProductDiscussionDashboardSLACounts:
       type: object
-      description: Open issues by SLA state. `none` also holds an open issue whose newest clock is already finished.
+      description: Open discussions by SLA state. `none` also holds an open discussion whose newest clock is already finished.
       required: [ok, atRisk, breached, paused, none]
       properties:
         ok: {type: integer}
@@ -34193,8 +34193,8 @@ components:
         resolvedInPeriod: {type: integer}
         waitingOnCs: {type: integer}
         waitingOnProductTeam: {type: integer}
-        unmatchedOpen: {type: integer, description: Open issues with no active link to a case.}
-        nonStandardColumnOpen: {type: integer, description: Open issues in a board column the portal does not map.}
+        unmatchedOpen: {type: integer, description: Open discussions with no active link to a case.}
+        nonStandardColumnOpen: {type: integer, description: Open discussions in a board column the portal does not map.}
         openBySla:
           $ref: '#/components/schemas/ProductDiscussionDashboardSLACounts'
         slaMet: {type: integer, description: Clocks that finished in the period within budget.}
@@ -34268,7 +34268,7 @@ components:
 
     ProductDiscussionDashboardAgeing:
       type: object
-      description: Open issues waiting on CS, by calendar time since they began waiting, as of `generatedOn`.
+      description: Open discussions waiting on CS, by calendar time since they began waiting, as of `generatedOn`.
       required: [buckets, oldest]
       properties:
         buckets:
