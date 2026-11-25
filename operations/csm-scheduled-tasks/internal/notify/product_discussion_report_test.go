@@ -71,7 +71,7 @@ func TestProductDiscussionReportSubject(t *testing.T) {
 
 func TestRenderProductDiscussionReportEmptyData(t *testing.T) {
 	body := RenderProductDiscussionReport(pdDash(t, time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC)), "week", nil, "")
-	for _, want := range []string{"No product discussions.", "No issues are waiting on CS.", "No cases are blocked by product discussions.", "No open issue has a breached SLA.", "SLA compliance"} {
+	for _, want := range []string{"No product discussions.", "No discussions are waiting on CS.", "No cases are blocked by product discussions.", "No open discussion has a breached SLA.", "SLA compliance"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("empty report lacks %q", want)
 		}

@@ -136,10 +136,10 @@ func RenderProductDiscussionReport(d productdiscussionreport.Dashboard, period s
 		"<!-- [PRODUCT_HEAD] -->", productDiscussionHead("Product", "Open", "Opened", "Resolved", "Waiting on CS", "Waiting on product team", "Breached open", "SLA compliance"),
 		"<!-- [PRODUCT_ROWS] -->", renderProductDiscussionProducts(d.ByProduct),
 		"<!-- [AGEING] -->", renderProductDiscussionAgeing(d.WocAgeing.Buckets),
-		"<!-- [OLDEST] -->", renderProductDiscussionItems(firstItems(d.WocAgeing.Oldest, productDiscussionOldestShown), linkBase, loc, true, "No issues are waiting on CS."),
+		"<!-- [OLDEST] -->", renderProductDiscussionItems(firstItems(d.WocAgeing.Oldest, productDiscussionOldestShown), linkBase, loc, true, "No discussions are waiting on CS."),
 		"<!-- [BLOCKED_TOTAL] -->", escapeHTML(strconv.Itoa(d.BlockedCases.Total)),
 		"<!-- [BLOCKED] -->", renderProductDiscussionBlocked(d.BlockedCases, linkBase, loc),
-		"<!-- [BREACHED] -->", renderProductDiscussionItems(d.BreachedOpen, linkBase, loc, false, "No open issue has a breached SLA."),
+		"<!-- [BREACHED] -->", renderProductDiscussionItems(d.BreachedOpen, linkBase, loc, false, "No open discussion has a breached SLA."),
 		"<!-- [YEAR] -->", strconv.Itoa(time.Now().Year()),
 	)
 	return replacer.Replace(productDiscussionReportTemplate)
@@ -296,7 +296,7 @@ func renderProductDiscussionItems(items []productdiscussionreport.Item, linkBase
 	if woc {
 		lastHead = "Waiting since"
 	}
-	head := productDiscussionHead("Issue", "Product", "Priority", "Status", "SLA", "Case", lastHead)
+	head := productDiscussionHead("Discussion", "Product", "Priority", "Status", "SLA", "Case", lastHead)
 	if len(items) == 0 {
 		return pdTable + "<tbody>" + pdEmptyRow(7, empty) + "</tbody></table>"
 	}
@@ -334,7 +334,7 @@ func renderProductDiscussionItems(items []productdiscussionreport.Item, linkBase
 }
 
 func renderProductDiscussionBlocked(bc productdiscussionreport.BlockedCases, linkBase string, loc *time.Location) string {
-	head := productDiscussionHead("Case", "Subject", "Blocking issues", "Oldest issue opened")
+	head := productDiscussionHead("Case", "Subject", "Blocking discussions", "Oldest discussion opened")
 	if len(bc.Cases) == 0 {
 		return pdTable + "<tbody>" + pdEmptyRow(4, "No cases are blocked by product discussions.") + "</tbody></table>"
 	}
