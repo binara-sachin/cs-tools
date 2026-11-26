@@ -134,8 +134,6 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 			case isNotFound(err):
 				slog.Info("product discussion reports are not available in entity-service (git internals off?); nothing sent", "task", TaskName(opt.Cadence))
 				return nil
-			case err != nil && isPermanent(err):
-				slog.Error("product discussion report failed for the configured recipients (permanent; not retried)", "task", TaskName(opt.Cadence), "err", err)
 			case err != nil:
 				slog.Error("product discussion report failed for the configured recipients", "task", TaskName(opt.Cadence), "err", err)
 				errs = append(errs, fmt.Errorf("all-products report: %w", err))
@@ -146,9 +144,6 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 		switch {
 		case isNotFound(err):
 			slog.Info("product discussion reports are not available in entity-service (git internals off?); product leads not mailed", "task", TaskName(opt.Cadence))
-			return errors.Join(errs...)
-		case err != nil && isPermanent(err):
-			slog.Error("product leads cannot be fetched (permanent error; not retried)", "task", TaskName(opt.Cadence), "err", err)
 			return errors.Join(errs...)
 		case err != nil:
 			errs = append(errs, fmt.Errorf("fetch product leads: %w", err))
@@ -166,14 +161,15 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 				}
 			}
 			if len(names) == 0 {
-				slog.Error("product lead has no usable product names; skipped (permanent)", "task", TaskName(opt.Cadence))
+				slog.Error("product lead has no usable product names; skipped", "task", TaskName(opt.Cadence))
 				continue
 			}
 			if productdiscussionreport.ContainsComma(names) {
 				// The products parameter is comma-separated: a name with a comma
 				// would select a different set. Refuse rather than mail the
-				// lead the wrong report. Permanent: a retry cannot fix it.
-				slog.Error("product lead skipped: a product name contains a comma, which the products filter cannot express (permanent)", "task", TaskName(opt.Cadence))
+				// lead the wrong report. A lasting data problem: logged and skipped, not
+				// returned, because a failed run is retried and re-mails every other audience.
+				slog.Error("product lead skipped: a product name contains a comma, which the products filter cannot express", "task", TaskName(opt.Cadence))
 				continue
 			}
 			err := sendOne(ctx, src, email, opt, period, date, names, []string{addr}, nil)
@@ -181,14 +177,15 @@ func Send(src Fetcher, email EmailSender, opt Options) func(ctx context.Context)
 			case isNotFound(err):
 				slog.Info("product discussion reports are not available in entity-service; stopping", "task", TaskName(opt.Cadence))
 				return errors.Join(errs...)
-			case err != nil && isPermanent(err):
-				// The address is not logged, as everywhere else here.
-				slog.Error("product discussion report failed for a product lead (permanent; not retried)", "task", TaskName(opt.Cadence), "products", len(names), "err", err)
 			case err != nil:
+				// The address is not logged, as everywhere else here.
 				slog.Error("product discussion report failed for a product lead", "task", TaskName(opt.Cadence), "products", len(names), "err", err)
 				errs = append(errs, fmt.Errorf("product lead report (%d products): %w", len(names), err))
 			}
 		}
+		// Every failure, permanent or transient, is returned so the engine
+		// retries and alerts ALERT_RECIPIENTS. Known cost: a retry re-sends the
+		// audiences already mailed in this run (the handler keeps no record).
 		return errors.Join(errs...)
 	}
 }
@@ -199,22 +196,11 @@ type permanentError struct{ err error }
 func (p *permanentError) Error() string { return p.err.Error() }
 func (p *permanentError) Unwrap() error { return p.err }
 
-// isPermanent: an explicitly permanent error, or an upstream 4xx other than
-// 404, 408 and 429. Network errors, timeouts, 5xx and send failures are
-// transient. A retry (MaxAttempts 2) re-sends every audience already mailed, so
-// only failures a retry might fix are returned.
-func isPermanent(err error) bool {
-	var pe *permanentError
-	if errors.As(err, &pe) {
-		return true
-	}
-	var ae *apierror.Error
-	if errors.As(err, &ae) {
-		c := ae.StatusCode
-		return c >= 400 && c < 500 && c != http.StatusNotFound && c != http.StatusRequestTimeout && c != http.StatusTooManyRequests
-	}
-	return false
-}
+// sendError marks a failure of the email service. It deliberately does not
+// unwrap, so isNotFound never reads an email-service 404 as "feature off".
+type sendError struct{ err error }
+
+func (s *sendError) Error() string { return s.err.Error() }
 
 // sameProducts compares two product lists ignoring case and order.
 func sameProducts(a, b []string) bool {
@@ -257,7 +243,7 @@ func sendOne(ctx context.Context, src Fetcher, email EmailSender, opt Options, p
 	subject := notify.ProductDiscussionReportSubject(period, d, products)
 	body := notify.RenderProductDiscussionReport(d, period, products, opt.LinkBase)
 	if err := email.SendEmail(ctx, to, cc, subject, body); err != nil {
-		return fmt.Errorf("send report: %w", err)
+		return fmt.Errorf("send report: %w", &sendError{err})
 	}
 	return nil
 }

@@ -864,11 +864,15 @@ computed there, this component only renders (`notify.RenderProductDiscussionRepo
 - Audiences: the task's `SUB_CRON_RECIPIENTS` `to`/`cc` get the all-products report (skipped when `to` is
   empty, the leads are still mailed); each lead gets a report filtered to their products, `to` = the lead
   only (a lead who is also in `to` gets both). Everything goes through `notify.ForReport(..., debugFor(task))`
-  and `ALERTS_ENABLED`. One audience failing does not stop the others. Only transient failures (network,
-  timeout, 408, 429, 5xx, a failed send) are joined and returned, so the engine retries; permanent ones (any
-  other 4xx, a product name with a comma, a lead with no product names, a response whose `products` echo is
-  not the requested filter) are logged without addresses and not returned, so a retry never re-sends for them.
-  A 404 from entity-service (git internals off) is logged and the run returns nil.
+  and `ALERTS_ENABLED`. One audience failing does not stop the others. Every failure (network, timeout, any 4xx or 5xx from
+  entity-service or the email service, a failed send, a
+  response whose `products` echo is not the requested filter) is joined and returned after all audiences were
+  attempted, so the engine retries and alerts `ALERT_RECIPIENTS`; failures are logged without addresses. Known cost:
+  a retry re-mails the audiences already sent in the failed run. A lead with no product names, or with a product name
+  containing a comma, is a lasting data problem: logged and skipped, not returned, so it does not re-mail everyone on
+  every run. Only a 404 from entity-service on the report or
+  recipients route (git internals off) is logged and returns nil; an email-service error, a 404 included
+  (`sendError`), is never read as "feature off".
 - `MaxAttempts` is 2, and a retry re-sends the audiences that had already succeeded (no memory).
 - The `products` filter is comma-separated, so a product name containing a comma is refused for that lead
   (logged and skipped, never a different filter). The recipients are in `regressionTasksWithRecipients` for the
