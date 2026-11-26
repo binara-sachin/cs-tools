@@ -407,6 +407,9 @@ func (t pdFakeTx) HasAnyProductDiscussionClock(context.Context) (bool, error) { 
 func (t pdFakeTx) RewriteClock(context.Context, string, repository.ProductDiscussionClockState) error {
 	return nil
 }
+func (t pdFakeTx) RetireFinishedClocksExcept(context.Context, []string) (int64, error) {
+	return 0, nil
+}
 
 // TestApplyWorkItemStatusEffects_WritesAtTheEventTime: the inline update uses the
 // event's own time, never the processing time (the final locked rebuild would

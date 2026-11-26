@@ -444,3 +444,100 @@ func TestProductDiscussionTwoClockIntegration_PriorityChangeOnAnAcknowledgedDisc
 		t.Errorf("newest RESPONSE row = %q (%v)", newest, err)
 	}
 }
+
+// pdReadPick is the row the product-discussion clock read serves for target: the open one, else
+// the newest by created_on, id, among the non-cancelled rows with a start.
+func (e *pdSLAEnv) pdReadPick(target string) (name, stage string, end *time.Time) {
+	e.t.Helper()
+	err := e.pool.QueryRow(e.ctx, `SELECT sp.name, s.stage::TEXT, s.end_on FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
+		WHERE s.work_item_id = $1::uuid AND sp.applies_to = 'PRODUCT_DISCUSSION' AND sp.target = $2
+		  AND s.start_on IS NOT NULL AND s.stage <> 'CANCELLED'
+		ORDER BY (s.end_on IS NULL) DESC, s.created_on DESC, s.id DESC LIMIT 1`, pdSLAWorkItemID, target).Scan(&name, &stage, &end)
+	if err != nil && err.Error() != "no rows in result set" {
+		e.t.Fatal(err)
+	}
+	return name, stage, end
+}
+
+func (e *pdSLAEnv) stagesOf(name string) []string {
+	e.t.Helper()
+	rs, err := e.pool.Query(e.ctx, `SELECT s.stage::TEXT FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
+		WHERE s.work_item_id = $1::uuid AND sp.name = $2 ORDER BY s.created_on, s.id`, pdSLAWorkItemID, name)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rs.Close()
+	var out []string
+	for rs.Next() {
+		var st string
+		if err := rs.Scan(&st); err != nil {
+			e.t.Fatal(err)
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+// F-010: an acknowledged discussion that loses its priority has no SLA: the finished response
+// clock of the old priority is retired, not served.
+func TestProductDiscussionTwoClockIntegration_PriorityRemovedDropsFinishedResponse(t *testing.T) {
+	e := newPDSLAEnv(t)
+	created := pdAt(6, 10, 0)
+	e.seed(pdP("P2"), created)
+	e.now = created
+	e.register()
+	e.comment(pdAt(6, 12, 0), "alice", "GITHUB", false)
+	e.recalc(pdAt(6, 13, 0))
+	e.rowNamed(pdAckP2).check(t, "acknowledged P2", pdWant{policy: pdAckP2, stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 12, 0)), elapsed: 2 * pdH, remaining: 10 * pdH, pct: 100.0 / 6})
+
+	e.exec(`UPDATE product_discussion SET priority = NULL WHERE id = $1::uuid`, pdSLAWorkItemID)
+	e.now = pdAt(6, 14, 0)
+	if err := e.svc.ReviseWorkItemClocks(e.ctx, pdSLAWorkItemID, e.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range e.allRows() {
+		if r.stage != "CANCELLED" {
+			t.Errorf("row %q is %s after the priority was removed, want CANCELLED", r.policy, r.stage)
+		}
+	}
+	if name, stage, _ := e.pdReadPick("RESPONSE"); name != "" {
+		t.Errorf("the read still serves %q (%s)", name, stage)
+	}
+}
+
+// F-010 scenario (c): P2 -> P1 -> P2 on an acknowledged discussion ends with the P2
+// acknowledgement as the served row, and a repeated revise adds no rows.
+func TestProductDiscussionTwoClockIntegration_PriorityRoundTripOnAnAcknowledgedDiscussion(t *testing.T) {
+	e := newPDSLAEnv(t)
+	created := pdAt(6, 10, 0)
+	e.seed(pdP("P2"), created)
+	e.now = created
+	e.register()
+	commentAt := pdAt(6, 12, 0)
+	e.comment(commentAt, "alice", "GITHUB", false)
+	e.recalc(pdAt(6, 13, 0))
+
+	revise := func(priority string, at time.Time) {
+		t.Helper()
+		e.exec(`UPDATE product_discussion SET priority = $2 WHERE id = $1::uuid`, pdSLAWorkItemID, priority)
+		e.now = at
+		if err := e.svc.ReviseWorkItemClocks(e.ctx, pdSLAWorkItemID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	revise("P1", pdAt(6, 14, 0))
+	revise("P2", pdAt(6, 15, 0))
+
+	name, stage, end := e.pdReadPick("RESPONSE")
+	if name != pdAckP2 || stage != "ACHIEVED" || end == nil || !end.Equal(commentAt) {
+		t.Errorf("served response row = %q %s %v, want the P2 acknowledgement ACHIEVED at the comment", name, stage, end)
+	}
+	if got := e.stagesOf(pdAckP1); !reflect.DeepEqual(got, []string{"CANCELLED"}) {
+		t.Errorf("P1 acknowledgement stages = %v, want [CANCELLED]", got)
+	}
+	n := len(e.allRows())
+	revise("P2", pdAt(6, 16, 0))
+	if got := len(e.allRows()); got != n {
+		t.Errorf("a repeated revise changed the row count %d -> %d", n, got)
+	}
+}

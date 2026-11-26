@@ -326,21 +326,33 @@ func (s *slaEngineService) syncClocksLocked(ctx context.Context, workItemID stri
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	errs = append(errs, s.runLocked(ctx, workItemID, applicable, relevant, true, createMissing))
+	errs = append(errs, s.runLocked(ctx, workItemID, applicable, relevant, true, createMissing, nil))
 	return errors.Join(errs...)
 }
 
 // runLocked is the transactional half: under the per-issue lock it reads the
 // facts, registers the applicable policies (when register) and rebuilds the
 // newest clock of every relevant one. The policy lists are resolved by the
-// caller: the callback uses only tx, never the pool.
-func (s *slaEngineService) runLocked(ctx context.Context, workItemID string, applicable, relevant []repository.SLAPolicyRef, register, createMissing bool) error {
+// caller: the callback uses only tx, never the pool. A non-nil retireKeep (only
+// ReviseWorkItemClocks passes one) first marks CANCELLED the finished clocks of every
+// other product-discussion policy, unless the discussion is resolved or closed (which keeps
+// its results); the state is the one read inside the transaction.
+func (s *slaEngineService) runLocked(ctx context.Context, workItemID string, applicable, relevant []repository.SLAPolicyRef, register, createMissing bool, retireKeep map[string]bool) error {
 	err := s.pd.WithProductDiscussionLock(ctx, workItemID, func(ctx context.Context, tx repository.ProductDiscussionSLATx) error {
 		subj, err := s.loadProductDiscussionSubjectTx(ctx, workItemID, tx)
 		if err != nil {
 			return err
 		}
 		var errs []error
+		if retireKeep != nil && subj.facts.state != pdStateResolved && subj.facts.state != pdStateClosed {
+			keepIDs := make([]string, 0, len(retireKeep))
+			for id := range retireKeep {
+				keepIDs = append(keepIDs, id)
+			}
+			if _, err := tx.RetireFinishedClocksExcept(ctx, keepIDs); err != nil {
+				return err
+			}
+		}
 		if register {
 			for _, p := range applicable {
 				if _, err := s.registerClock(ctx, tx.RegisterClock, subj, p); err != nil {
@@ -416,10 +428,10 @@ func (s *slaEngineService) rebuildRelevantClocks(ctx context.Context, tx reposit
 	}
 	for _, p := range policies {
 		if createMissing {
-			if _, ok, err := tx.LatestClockRow(ctx, p.ID); err != nil {
+			if row, ok, err := tx.LatestClockRow(ctx, p.ID); err != nil {
 				errs = append(errs, err)
 				continue
-			} else if !ok {
+			} else if !ok || row.Stage == pdStageCancelled {
 				if _, err := s.registerClock(ctx, tx.RegisterClock, subj, p); err != nil {
 					errs = append(errs, err)
 					continue
@@ -495,7 +507,7 @@ func (s *slaEngineService) ApplyWorkItemStatusEffects(ctx context.Context, workI
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
-	errs = append(errs, s.runLocked(ctx, workItemID, nil, relevant, false, false))
+	errs = append(errs, s.runLocked(ctx, workItemID, nil, relevant, false, false, nil))
 	return errors.Join(errs...)
 }
 
@@ -563,7 +575,7 @@ func (s *slaEngineService) ReviseWorkItemClocks(ctx context.Context, workItemID 
 	// priority's clock is created through the relevant-by-identity path and rebuilt to
 	// ACHIEVED at the acknowledgement. The closed-discussion guard still protects
 	// resolved/closed issues.
-	errs = append(errs, s.runLocked(ctx, workItemID, applicable, relevant, true, true))
+	errs = append(errs, s.runLocked(ctx, workItemID, applicable, relevant, true, true, keep))
 	return errors.Join(errs...)
 }
 
