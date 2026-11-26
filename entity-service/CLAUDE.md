@@ -13392,7 +13392,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     then sets the link's board columns from the history's current status; if no recorded event ends in that column it
     writes one stamped now with key `reconcile:<work item>:<to status>:<UTC date>`. A link on another board of a shared
     repository keeps that board's status. ACTIVE links of the board's repositories that the listing did not show
-    (archived off the board, never on it) are refreshed with `GetIssueDetail` (404 -> `INACCESSIBLE`) and counted in
+    (archived off the board, never on it) are refreshed with `GetIssueDetail` (only GitHub's own 404 or 410, the `X-GitHub-Status` header the engineering entity forwards, -> `INACCESSIBLE`; a 404 without it leaves the link as it is and counts in `failed`) and counted in
     `notOnBoard`; "seen" is `last_synced_on >= run start` (the run start is read from the database clock and carried
     in the cursor), so **a pass with nothing to change still writes `last_synced_on`**, nothing else. A CLOSED
     unlisted link is only rechecked when last synced over 7 days before the run, an OPEN one every run. No CLOSED /

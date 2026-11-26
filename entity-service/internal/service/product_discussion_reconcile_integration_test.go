@@ -189,7 +189,7 @@ func TestProductDiscussionReconcileIntegration(t *testing.T) {
 			return engineeringentity.IssueDetail{Number: 2, Title: "B closed", State: "closed", StateReason: strp("not_planned"),
 				Labels: []string{"Origin/CS", "Priority/Medium"}, UpdatedAt: "2026-11-09T10:00:00Z", ClosedAt: strp("2026-11-09T10:00:00Z")}, nil
 		case 3:
-			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: 404}
+			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: 404, GitHubStatus: 404}
 		}
 		return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: 500}
 	}

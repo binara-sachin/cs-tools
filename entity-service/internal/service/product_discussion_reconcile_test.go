@@ -529,7 +529,7 @@ func TestReconcile_NotOnBoardRefreshesInaccessibleAndRateLimited(t *testing.T) {
 	eng.detail = func(_, _ string, n int) (engineeringentity.IssueDetail, error) {
 		switch n {
 		case 2:
-			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: http.StatusNotFound}
+			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: http.StatusNotFound, GitHubStatus: http.StatusNotFound}
 		case 3:
 			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: 500}
 		case 4:
@@ -953,5 +953,46 @@ func TestReconcile_ShortDeadlineKeepsBackOnlyAQuarter(t *testing.T) {
 	defer cancel2()
 	if r := svc.newBudget(long).reserve; r != 15*time.Second {
 		t.Errorf("reserve with a long deadline = %v, want 15s", r)
+	}
+}
+
+// A 404 the engineering entity answered itself (no GitHub status: an organisation with no token,
+// an unknown organisation, an older build) leaves the link as it is and counts as a failure;
+// only GitHub's own 404 or 410 marks the link INACCESSIBLE.
+func TestReconcile_NotOnBoardBareNotFoundLeavesTheLink(t *testing.T) {
+	clock := &fakeSyncClock{t: time.Now()}
+	repo := newFakeSyncRepo()
+	repo.boards = []repository.ReconcileBoard{{Owner: "example-org", ProjectNumber: 1}}
+	repo.notSeen = []repository.LinkedIssue{linkFor("wi-a", 1)}
+	eng := &fakeSyncEng{clock: clock}
+	eng.detail = func(_, _ string, _ int) (engineeringentity.IssueDetail, error) {
+		return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: http.StatusNotFound}
+	}
+	resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Failed != 1 || resp.LinksUpdated != 0 || len(repo.setStates) != 0 {
+		t.Fatalf("resp = %+v states = %v", resp, repo.setStates)
+	}
+}
+
+func TestReconcile_NotOnBoardGitHubNotFoundOrGoneMarksInaccessible(t *testing.T) {
+	for _, gh := range []int{http.StatusNotFound, http.StatusGone} {
+		clock := &fakeSyncClock{t: time.Now()}
+		repo := newFakeSyncRepo()
+		repo.boards = []repository.ReconcileBoard{{Owner: "example-org", ProjectNumber: 1}}
+		repo.notSeen = []repository.LinkedIssue{linkFor("wi-a", 1)}
+		eng := &fakeSyncEng{clock: clock}
+		eng.detail = func(_, _ string, _ int) (engineeringentity.IssueDetail, error) {
+			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: http.StatusNotFound, GitHubStatus: gh}
+		}
+		resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.Failed != 0 || resp.LinksUpdated != 1 || repo.setStates["wi-a"] != repository.LinkStateInaccessible {
+			t.Fatalf("github status %d: resp = %+v states = %v", gh, resp, repo.setStates)
+		}
 	}
 }

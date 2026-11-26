@@ -175,9 +175,13 @@ func rateLimited(err error) (time.Duration, bool) {
 	return 0, false
 }
 
-func isNotFound(err error) bool {
+// isGoneOnGitHub reports whether GitHub itself answered 404 or 410 (the engineering
+// entity forwards GitHub's status in X-GitHub-Status). A bare 404 from the engineering
+// entity (an organisation with no token configured, an unknown organisation, an older
+// build) is not proof the issue is gone.
+func isGoneOnGitHub(err error) bool {
 	var ee *engineeringentity.Error
-	return errors.As(err, &ee) && ee.StatusCode == http.StatusNotFound
+	return errors.As(err, &ee) && (ee.GitHubStatus == http.StatusNotFound || ee.GitHubStatus == http.StatusGone)
 }
 
 func retrySeconds(d time.Duration) int { return int(math.Ceil(d.Seconds())) }
@@ -467,7 +471,7 @@ func (s *productDiscussionSync) refreshMissingLink(ctx context.Context, run *rec
 		if wait, ok := rateLimited(err); ok {
 			return wait, nil
 		}
-		if isNotFound(err) {
+		if isGoneOnGitHub(err) {
 			run.resp.NotOnBoard++
 			if err := s.repo.SetLinkState(ctx, l.WorkItemID, repository.LinkStateInaccessible); err != nil {
 				slog.ErrorContext(ctx, "product discussion reconcile: marking a link inaccessible failed", "workItemId", l.WorkItemID, "err", err)
