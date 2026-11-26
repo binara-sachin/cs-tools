@@ -34,6 +34,18 @@ import type {
 vi.mock("@features/csm-cases/api/useResolvedInlineImageHtml", () => ({
   useResolvedInlineImageHtml: vi.fn((html: string) => ({ resolvedHtml: html, isLoading: false })),
 }));
+vi.mock("@features/csm-cases/api/useGitHubAssetHtml", async () => {
+  const assets = await import("@features/csm-cases/utils/githubAssets");
+  return {
+    // Real rewrite with every image resolved to a data URL; no proxy fetch in these tests.
+    useGitHubAssetHtml: (html: string) => ({
+      html: assets.rewriteGitHubAssetHtml(
+        html,
+        new Map(assets.collectGitHubImageUrls(html).map((u) => [u, "data:image/png;base64,AAAA"])),
+      ),
+    }),
+  };
+});
 vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ post: vi.fn().mockResolvedValue({ users: [] }), get: vi.fn() }),
 }));
@@ -121,7 +133,9 @@ describe("markdown safety", () => {
     expect(screen.queryByRole("link", { name: "click" })).toBeNull();
     expect(container.querySelector('a[href^="javascript:" i]')).toBeNull();
     expect(container).toHaveTextContent("click");
-    expect(container).toHaveTextContent("<script>alert(1)</script>");
+    // Raw HTML is now parsed (GitHub-flavoured) and sanitized, so the script is
+    // dropped rather than shown as escaped text.
+    expect(container).not.toHaveTextContent("alert(1)</script>");
   });
 
   it("renders no img with a javascript: src for a Markdown image", () => {
@@ -277,5 +291,15 @@ describe("ProductDiscussionTimelineCard", () => {
     expect(screen.getByText("Older comments are not shown.")).toBeInTheDocument();
     expect(screen.getByText("No comments yet.")).toBeInTheDocument();
     expect(screen.getByText("0 entries")).toBeInTheDocument();
+  });
+});
+
+describe("image preview", () => {
+  it("opens the fullscreen modal when a resolved image is clicked", () => {
+    const body = '<img alt="shot" src="https://github.com/user-attachments/assets/0f15cbcc-c36b-4310-af2f-404599013196">';
+    const { container } = renderTimeline({ conversation: [gh("c1", "2026-01-01T10:00:00Z", body)] });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(container.querySelector("img") as HTMLElement);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 });

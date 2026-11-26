@@ -22,6 +22,7 @@ import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { useGetUserById } from "@features/csm-users/api/useGetUserById";
 import { useResolvedUserId } from "@features/csm-users/api/useResolvedUserId";
+import ImageFullscreenModal from "@features/csm-cases/components/ImageFullscreenModal";
 import CsmCaseCommentBubble from "@features/csm-cases/components/CsmCaseCommentBubble";
 import type {
   ProductDiscussionComment,
@@ -71,7 +72,13 @@ export function discussionTimelineCount(item: ProductDiscussionDetail): number {
 }
 
 /** The issue description as a timeline entry, rendered as sanitized Markdown in a comment bubble. */
-function DiscussionDescriptionEntry({ item }: { item: ProductDiscussionDetail }): JSX.Element | null {
+function DiscussionDescriptionEntry({
+  item,
+  onImageClick,
+}: {
+  item: ProductDiscussionDetail;
+  onImageClick: (src: string, alt?: string) => void;
+}): JSX.Element | null {
   const resolved = useResolvedPersonName(creatorOf(item));
   const comment = descriptionToCaseComment(item, resolved ?? "Discussion description");
   if (!comment) return null;
@@ -80,6 +87,8 @@ function DiscussionDescriptionEntry({ item }: { item: ProductDiscussionDetail })
       comment={comment}
       badge={<Chip size="small" variant="outlined" label="Discussion description" />}
       bodyStyle="github-markdown"
+      githubAssets={{ workItemId: item.id }}
+      onImageClick={onImageClick}
     />
   );
 }
@@ -88,10 +97,12 @@ function DiscussionCommentEntry({
   comment,
   workItemId,
   footer,
+  onImageClick,
 }: {
   comment: ProductDiscussionComment;
   workItemId: string;
   footer?: ReactNode;
+  onImageClick: (src: string, alt?: string) => void;
 }): JSX.Element {
   const authorName = useDiscussionAuthorName(comment);
   return (
@@ -102,6 +113,8 @@ function DiscussionCommentEntry({
       }
       footer={footer}
       bodyStyle="github-markdown"
+      githubAssets={{ workItemId }}
+      onImageClick={onImageClick}
     />
   );
 }
@@ -145,6 +158,12 @@ export function ProductDiscussionTimelineCard({
   commentFooter,
 }: ProductDiscussionTimelineCardProps): JSX.Element {
   const [newestFirst, setNewestFirst] = useState(true);
+  const [fullscreenImageSrc, setFullscreenImageSrc] = useState<string | null>(null);
+  const [fullscreenImageAlt, setFullscreenImageAlt] = useState<string | undefined>(undefined);
+  const openImage = (src: string, alt?: string): void => {
+    setFullscreenImageSrc(src);
+    setFullscreenImageAlt(alt);
+  };
   const count = discussionTimelineCount(item);
   const entries = buildDiscussionTimeline(
     item.conversation,
@@ -182,13 +201,14 @@ export function ProductDiscussionTimelineCard({
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           {entries.map((e) =>
             e.kind === "description" ? (
-              <DiscussionDescriptionEntry key="description" item={item} />
+              <DiscussionDescriptionEntry key="description" item={item} onImageClick={openImage} />
             ) : e.kind === "comment" ? (
               <DiscussionCommentEntry
                 key={`c-${e.comment.id}`}
                 comment={e.comment}
                 workItemId={item.id}
                 footer={commentFooter?.(e.comment)}
+                onImageClick={openImage}
               />
             ) : (
               <DiscussionStatusRow key={`s-${e.event.id}`} event={e.event} />
@@ -196,6 +216,15 @@ export function ProductDiscussionTimelineCard({
           )}
         </Box>
       )}
+      <ImageFullscreenModal
+        open={!!fullscreenImageSrc}
+        imageSrc={fullscreenImageSrc}
+        imageAlt={fullscreenImageAlt}
+        onClose={() => {
+          setFullscreenImageSrc(null);
+          setFullscreenImageAlt(undefined);
+        }}
+      />
     </Card>
   );
 }

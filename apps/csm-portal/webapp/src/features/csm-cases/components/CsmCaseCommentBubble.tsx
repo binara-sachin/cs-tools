@@ -50,6 +50,12 @@ import {
 } from "@utils/sanitizeHtml";
 import { useDarkMode } from "@utils/useDarkMode";
 import { initialsOf } from "@utils/userClaims";
+import { useBackendApi } from "@api/backend/client";
+import { markdownToHtmlGitHub } from "@utils/renderMarkdown";
+import { sanitizeGitHubHtml } from "@utils/sanitizeGitHubHtml";
+import { saveBlob } from "@utils/saveBlob";
+import { useGitHubAssetHtml } from "@features/csm-cases/api/useGitHubAssetHtml";
+import { githubAssetProxyPath } from "@features/csm-cases/utils/githubAssets";
 import { useResolvedInlineImageHtml } from "@features/csm-cases/api/useResolvedInlineImageHtml";
 import { replaceCallRequestLinks } from "@features/csm-cases/utils/callRequestLinks";
 import { replaceSnLinks, type SnLinkType } from "@features/csm-cases/utils/snLinkRegistry";
@@ -105,6 +111,27 @@ interface CsmCaseCommentBubbleProps {
    * Default "default".
    */
   bodyStyle?: "default" | "github-markdown";
+  /**
+   * Enables GitHub-flavoured rendering (raw HTML kept, then sanitized with the
+   * GitHub policy) and GitHub asset display (images fetched through the
+   * backend proxy, file links as chips) for a `github-markdown` body. Product
+   * discussion timeline only; case comments never pass it.
+   */
+  githubAssets?: { workItemId: string };
+}
+
+const IMAGE_EXTENSIONS: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+};
+
+/** `attachment-<first 8 chars of the uuid>` plus an extension when the type is a known image. */
+function githubDownloadName(url: string, blobType: string): string {
+  const uuid = url.match(/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/)?.[0];
+  const ext = IMAGE_EXTENSIONS[(blobType || "").split(";")[0].trim().toLowerCase()];
+  return `attachment-${uuid ? uuid.slice(0, 8) : "file"}${ext ? `.${ext}` : ""}`;
 }
 
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
@@ -184,6 +211,37 @@ function githubMarkdownBodySx(clickableImages: boolean, isDeleted: boolean): SxP
     },
     "& hr": { border: 0, height: "1px", bgcolor: "divider", my: 3 },
     "& a": { color: "primary.main" },
+    "& .gh-asset-placeholder": {
+      display: "inline-block",
+      minHeight: "48px",
+      p: 1.5,
+      border: "1px dashed",
+      borderColor: "divider",
+      borderRadius: "6px",
+      color: "text.secondary",
+      bgcolor: "action.hover",
+      fontSize: "0.85em",
+    },
+    "& .gh-asset-unavailable": { fontSize: "0.85em", color: "text.secondary" },
+    "& .gh-attachment-chip": {
+      display: "inline-flex",
+      alignItems: "center",
+      gap: "6px",
+      border: 1,
+      borderColor: "divider",
+      borderRadius: "6px",
+      px: "8px",
+      py: "2px",
+      font: "inherit",
+      bgcolor: "background.paper",
+      color: "text.primary",
+      cursor: "pointer",
+      textDecoration: "none",
+      "&:hover": { bgcolor: "action.hover" },
+    },
+    "& .gh-attachment-chip-icon svg": { width: 14, height: 14 },
+    "& details": { mb: "12px" },
+    "& summary": { cursor: "pointer", mb: "4px" },
   } };
 }
 
@@ -227,8 +285,10 @@ export default function CsmCaseCommentBubble({
   badge,
   footer,
   bodyStyle = "default",
+  githubAssets,
 }: CsmCaseCommentBubbleProps): JSX.Element | null {
   const theme = useTheme();
+  const api = useBackendApi();
   const isDarkMode = useDarkMode();
   const contentRef = useRef<HTMLDivElement>(null);
   const githubMarkdown = bodyStyle === "github-markdown" && comment.bodyFormat === "markdown";
@@ -255,9 +315,13 @@ export default function CsmCaseCommentBubble({
   const darkModeHtml = isDarkMode
     ? stripLightModeInlineStyles(preprocessed)
     : preprocessed;
+  const githubBody = githubMarkdown && !!githubAssets;
   const safeHtml = useMemo(
-    () => sanitizeRichTextHtml(darkModeHtml),
-    [darkModeHtml],
+    () =>
+      githubBody
+        ? sanitizeGitHubHtml(markdownToHtmlGitHub(comment.bodyHtml))
+        : sanitizeRichTextHtml(darkModeHtml),
+    [githubBody, comment.bodyHtml, darkModeHtml],
   );
   const { resolvedHtml, isLoading: isImagesLoading } =
     useResolvedInlineImageHtml(safeHtml);
@@ -270,9 +334,20 @@ export default function CsmCaseCommentBubble({
   // disjoint URL patterns. Their output is generated entirely by us from a
   // regex-validated hex sysid (never raw comment text passed through
   // unescaped), so running after sanitization is safe.
+  const { html: assetHtml } = useGitHubAssetHtml(
+    resolvedHtml,
+    githubMarkdown ? githubAssets?.workItemId : undefined,
+  );
+  // The GitHub path skips the three string-regex transforms: its HTML comes from raw
+  // GitHub HTML, and those regexes find tags with `<[^>]*>`, so a `>` kept inside an
+  // attribute value (`alt="a>https://x/onerror=…"`) would be rewritten into live markup
+  // after sanitizing. markdown-it's linkify already linked its bare URLs.
   const renderHtml = useMemo(
-    () => linkifyBareUrls(replaceSnLinks(replaceCallRequestLinks(resolvedHtml))),
-    [resolvedHtml],
+    () =>
+      githubBody
+        ? assetHtml
+        : linkifyBareUrls(replaceSnLinks(replaceCallRequestLinks(assetHtml))),
+    [assetHtml, githubBody],
   );
 
   const setImageA11yAttributes = useCallback(
@@ -307,6 +382,22 @@ export default function CsmCaseCommentBubble({
         }
         return;
       }
+      const downloadMarker = githubAssets
+        ? target.closest?.("[data-gh-asset-download]")
+        : null;
+      if (downloadMarker && githubAssets) {
+        const url = downloadMarker.getAttribute("data-gh-asset-download");
+        if (url) {
+          e.preventDefault();
+          void api
+            .getBlob(githubAssetProxyPath(githubAssets.workItemId, url))
+            .then((blob) => saveBlob(blob, githubDownloadName(url, blob.type)))
+            .catch(() => {
+              window.open(url, "_blank", "noopener,noreferrer");
+            });
+        }
+        return;
+      }
       const callRequestMarker = target.closest?.("[data-call-request-sysid]");
       if (callRequestMarker && onCallRequestClick) {
         const sysId = callRequestMarker.getAttribute("data-call-request-sysid");
@@ -326,7 +417,7 @@ export default function CsmCaseCommentBubble({
         }
       }
     },
-    [onImageClick, onCallRequestClick, onSnLinkClick],
+    [onImageClick, onCallRequestClick, onSnLinkClick, githubAssets, api],
   );
 
   const handleKeyDown = useCallback(
