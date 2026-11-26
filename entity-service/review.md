@@ -130,3 +130,7 @@ failure class turns up during review that isn't on this list, add it here in the
       call's own success alone — two in-flight calls for the same record is a real, recurring race
       in this codebase, and releasing too early lets a losing call's retry resend something a
       still-in-flight winner already sent.
+- [ ] An Idempotency-Key replay checks the stored command's *payload direction*, not just its kind
+      — a close and a re-open are both SET_STATE, so a key reused across them replayed the wrong
+      command until the repository and the service both compared the payload state (found reviewing
+      product discussion re-open).
