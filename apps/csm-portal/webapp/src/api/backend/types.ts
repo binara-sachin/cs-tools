@@ -2447,6 +2447,10 @@ export interface BeCreateCaseGithubIssueResponse {
     /** Repo the issue was created in. */
     repo: string;
   };
+  /** Present only with GIT_INTERNALS_ENABLED=true. */
+  kind?: "PRODUCT_DISCUSSION" | "UNTRACKED_PATCH";
+  /** The registered product discussion; null for an untracked patch. Present only with GIT_INTERNALS_ENABLED=true. */
+  workItem?: { id: string; number: string } | null;
 }
 
 /** `GET /products/github-repo` — the repository an issue for this product is filed in. */

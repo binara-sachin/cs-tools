@@ -108,7 +108,17 @@ function KpiTile({ label, value, help, tone = "default" }: KpiTileProps): JSX.El
     <Tooltip title={help} placement="top" arrow>
       <Card
         data-testid={`pd-kpi-${label}`}
-        sx={{ p: 2, display: "flex", flexDirection: "column", gap: 0.5, minWidth: 0 }}
+        tabIndex={0}
+        role="group"
+        aria-label={`${label}: ${help}`}
+        sx={{
+          p: 2,
+          display: "flex",
+          flexDirection: "column",
+          gap: 0.5,
+          minWidth: 0,
+          "&:focus-visible": { outline: "2px solid", outlineColor: "primary.main", outlineOffset: 2 },
+        }}
       >
         <Typography variant="caption" color="text.secondary" noWrap>
           {label}
@@ -321,8 +331,11 @@ function ByProductTable({ data }: { data: ProductDiscussionDashboard }): JSX.Ele
               <TableCell align="right">{row.open}</TableCell>
               <TableCell align="right">{row.openedInPeriod}</TableCell>
               <TableCell align="right">{row.resolvedInPeriod}</TableCell>
-              <TableCell align="right" title={`${row.slaMet} met, ${row.slaBreached} breached`}>
+              <TableCell align="right">
                 {percentText(row.compliancePercentage)}
+                <Typography variant="caption" color="text.secondary" component="div">
+                  {`${row.slaMet} met, ${row.slaBreached} breached`}
+                </Typography>
               </TableCell>
               <TableCell align="right" sx={{ color: row.openBySla.breached > 0 ? "error.main" : undefined }}>
                 {row.openBySla.breached}
@@ -599,11 +612,12 @@ export default function ProductDiscussionDashboardPage(): JSX.Element {
             </Select>
           </FormControl>
           <FormControl size="small" sx={{ minWidth: 220 }}>
-            <InputLabel id="pd-products-label">Products</InputLabel>
+            <InputLabel id="pd-products-label" shrink>Products</InputLabel>
             <Select
               multiple
               labelId="pd-products-label"
               label="Products"
+              notched
               value={products}
               onChange={(e) => {
                 const v = e.target.value;

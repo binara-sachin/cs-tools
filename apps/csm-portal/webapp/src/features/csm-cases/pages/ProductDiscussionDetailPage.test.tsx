@@ -164,6 +164,22 @@ describe("ProductDiscussionDetailPage", () => {
     expect(getMock.mock.calls.length).toBeGreaterThan(calls);
   });
 
+  it("keeps the loaded page and shows a refresh notice when a refetch fails", async () => {
+    getMock.mockResolvedValue(detail());
+    const { qc } = renderPage();
+    await screen.findByText("Login fails");
+    fireEvent.change(await openComposerSource(), { target: { value: "my draft" } });
+    getMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
+    await qc.invalidateQueries();
+    expect(await screen.findByText(/Could not refresh this product discussion/)).toBeInTheDocument();
+    expect(screen.getByText("Login fails")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("my draft");
+    expect(screen.queryByText("Could not load this product discussion.")).toBeNull();
+    getMock.mockResolvedValue(detail());
+    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+    await waitFor(() => expect(screen.queryByText(/Could not refresh this product discussion/)).toBeNull());
+  });
+
   it("shows a not-found state when the issue no longer exists", async () => {
     getMock.mockResolvedValue(null);
     renderPage();

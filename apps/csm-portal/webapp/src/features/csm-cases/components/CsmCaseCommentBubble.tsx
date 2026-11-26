@@ -323,8 +323,12 @@ export default function CsmCaseCommentBubble({
         : sanitizeRichTextHtml(darkModeHtml),
     [githubBody, comment.bodyHtml, darkModeHtml],
   );
-  const { resolvedHtml, isLoading: isImagesLoading } =
-    useResolvedInlineImageHtml(safeHtml);
+  // GitHub bodies never carry case attachment references (`.iix`), so they skip
+  // the case resolver: an empty input extracts no ids and issues no queries. The
+  // hook stays unconditional.
+  const { resolvedHtml: caseResolvedHtml, isLoading: isImagesLoading } =
+    useResolvedInlineImageHtml(githubBody ? "" : safeHtml);
+  const resolvedHtml = githubBody ? safeHtml : caseResolvedHtml;
   // All three run last, on the already-resolved/sanitized HTML — no
   // re-sanitize. `replaceCallRequestLinks`/`replaceSnLinks` must both run
   // before `linkifyBareUrls`: they swap their respective bare backing-store

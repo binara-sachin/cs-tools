@@ -264,6 +264,34 @@ describe("ProductDiscussionDashboardPage", () => {
     expect(screen.getByText("Breached one")).toBeInTheDocument();
   });
 
+  it("KPI tiles are keyboard focusable and expose their definition", async () => {
+    getMock.mockResolvedValue(DASHBOARD);
+    renderPage();
+    await screen.findByText("Opened and resolved");
+    const tile = screen.getByTestId("pd-kpi-SLA compliance");
+    expect(tile).toHaveAttribute("tabindex", "0");
+    const name = tile.getAttribute("aria-label") ?? "";
+    expect(name).toContain("met");
+    expect(name).toContain("breached");
+  });
+
+  it("by-product row shows met and breached as visible text", async () => {
+    getMock.mockResolvedValue(DASHBOARD);
+    renderPage();
+    await screen.findByText("Opened and resolved");
+    const text = screen.getByText("6 met, 1 breached");
+    expect(text).toBeInTheDocument();
+    expect(text.closest("td")).not.toHaveAttribute("title");
+  });
+
+  it("the Products label stays shrunk when no product is selected", async () => {
+    getMock.mockResolvedValue(DASHBOARD);
+    renderPage();
+    await screen.findByText("Opened and resolved");
+    expect(screen.getByText("All products")).toBeInTheDocument();
+    expect(document.getElementById("pd-products-label")).toHaveAttribute("data-shrink", "true");
+  });
+
   it("requests the default period (12 weeks, no product filter)", async () => {
     getMock.mockResolvedValue(DASHBOARD);
     renderPage();

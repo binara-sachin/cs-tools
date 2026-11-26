@@ -881,6 +881,22 @@ describe("CsmCaseCommentBubble GitHub assets", () => {
     expect(withHandler).toEqual([]);
   });
 
+  it("does not run the case inline-image resolver on a GitHub body", () => {
+    const iix = makeComment({
+      bodyFormat: "markdown",
+      bodyHtml: '<img src="https://x.example/0123456789abcdef0123456789abcdef.iix">',
+    });
+    vi.mocked(useResolvedInlineImageHtml).mockClear();
+    const { container } = renderWithProviders(
+      <CsmCaseCommentBubble comment={iix} bodyStyle="github-markdown" githubAssets={{ workItemId: "wi-1" }} />,
+    );
+    const calls = vi.mocked(useResolvedInlineImageHtml).mock.calls;
+    expect(calls.length).toBeGreaterThan(0);
+    for (const c of calls) expect(c[0]).toBe("");
+    expect(container.querySelector('img[src="https://x.example/0123456789abcdef0123456789abcdef.iix"]')).not.toBeNull();
+    expect(container.querySelector("[data-unresolved-reason]")).toBeNull();
+  });
+
   it("still escapes raw HTML in a case markdown comment without githubAssets", () => {
     const { container } = renderWithProviders(
       <CsmCaseCommentBubble

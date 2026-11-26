@@ -191,7 +191,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     );
   }
 
-  if (isError) {
+  if (isError && !item) {
     return (
       <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
         {BackButton}
@@ -344,6 +344,18 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
         {actionError && (
           <Alert severity="error" role="alert">
             {actionError}
+          </Alert>
+        )}
+        {isError && (
+          <Alert
+            severity="warning"
+            action={
+              <Button color="inherit" size="small" onClick={() => void refetch()} sx={{ textTransform: "none" }}>
+                Retry
+              </Button>
+            }
+          >
+            Could not refresh this product discussion. Showing the last loaded data.
           </Alert>
         )}
 
