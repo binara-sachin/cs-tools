@@ -581,6 +581,34 @@ func ResolveBoardStatus(ctx context.Context, tx pgx.Tx, raw string) (BoardStatus
 	return b, nil
 }
 
+// timelineBoardEventRecorded reports whether the move to raw at about at is
+// already recorded from the board's own timeline (a reconciliation or a
+// backfill), with no board event of another column between that event and at.
+// A delivery-sourced event never matches, so two real moves into the same
+// column within the tolerance are both recorded.
+func timelineBoardEventRecorded(ctx context.Context, tx pgx.Tx, workItemID, raw string, at time.Time) (bool, error) {
+	var ok bool
+	err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+		  SELECT 1 FROM work_item_status_event e
+		   WHERE e.work_item_id = $1::uuid AND e.raw_status IS NOT NULL
+		     AND e.source IN ($5, $6)
+		     AND lower(btrim(e.raw_status)) = lower(btrim($2))
+		     AND e.occurred_at BETWEEN $3::timestamptz - make_interval(secs => $4::float8)
+		                           AND $3::timestamptz + make_interval(secs => $4::float8)
+		     AND NOT EXISTS (
+		       SELECT 1 FROM work_item_status_event o
+		        WHERE o.work_item_id = e.work_item_id AND o.raw_status IS NOT NULL
+		          AND lower(btrim(o.raw_status)) <> lower(btrim($2))
+		          AND o.occurred_at > LEAST(e.occurred_at, $3::timestamptz)
+		          AND o.occurred_at < GREATEST(e.occurred_at, $3::timestamptz)))`,
+		workItemID, raw, at, statusEventTolerance.Seconds(), StatusSourceReconcile, StatusSourceBackfill).Scan(&ok)
+	if err != nil {
+		return false, fmt.Errorf("check timeline board event: %w", err)
+	}
+	return ok, nil
+}
+
 // RecordBoardStatus implements ProductDiscussionSyncRepository.
 func (r *productDiscussionSyncRepo) RecordBoardStatus(ctx context.Context, p BoardStatusParams) (BoardStatusOutcome, error) {
 	ctx = WithSystemIdentity(ctx)
@@ -637,9 +665,24 @@ func (r *productDiscussionSyncRepo) RecordBoardStatus(ctx context.Context, p Boa
 		// The same move may already be recorded from the board's timeline (a
 		// reconciliation or backfill, keyed by the timeline node id): match it by
 		// tolerance instead of recording the move twice.
-		if seen, err := boardEventRecorded(ctx, tx, p.WorkItemID, p.RawStatus, p.OccurredAt); err != nil {
+		// Only a timeline event with no other column in between counts: a real
+		// move back to a column the card left a moment ago is a new move.
+		if seen, err := timelineBoardEventRecorded(ctx, tx, p.WorkItemID, p.RawStatus, p.OccurredAt); err != nil {
 			return out, err
 		} else if seen {
+			if outOfOrder {
+				return out, nil
+			}
+			// The move is the newest one: keep the link in step with it.
+			if _, err := tx.Exec(ctx, `
+				UPDATE github_issue_link
+				   SET board_status_raw = $2, board_status = $3, board_item_id = COALESCE(NULLIF($4, ''), board_item_id),
+				       board_project_number = $5, last_synced_on = NOW(), updated_on = NOW()
+				 WHERE work_item_id = $1::uuid
+				   AND (board_status IS DISTINCT FROM $3 OR board_status_raw IS DISTINCT FROM $2)`,
+				p.WorkItemID, p.RawStatus, mapped.Status, p.ItemID, p.ProjectNumber); err != nil {
+				return out, fmt.Errorf("update github issue link board status: %w", err)
+			}
 			return out, nil
 		}
 		out.Inserted, err = InsertStatusEvent(ctx, tx, StatusEventInput{

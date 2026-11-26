@@ -43,3 +43,48 @@ func TestRecordBoardStatus_SkipsMoveAlreadyRecordedFromTimeline(t *testing.T) {
 		}
 	}
 }
+
+// Two real moves into the same column within the tolerance are two moves: a
+// card dragged away and straight back must not lose its return.
+func TestRecordBoardStatus_ReturnToAColumnWithinTheToleranceIsRecorded(t *testing.T) {
+	t0 := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	e := pdsSeed(t, "OPEN", pdsStr("OPEN"))
+	moves := []struct {
+		raw string
+		at  time.Time
+	}{{"In Progress", t0}, {"Open", t0.Add(20 * time.Second)}, {"In Progress", t0.Add(40 * time.Second)}}
+	for i, m := range moves {
+		out, err := e.sync.RecordBoardStatus(e.ctx, BoardStatusParams{
+			WorkItemID: e.wi, ProjectNumber: 1, ItemID: "item", RawStatus: m.raw,
+			DedupeKey: "pds-return-" + string(rune('a'+i)), Source: StatusSourceWebhook, Actor: "x", OccurredAt: m.at,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !out.Inserted || !out.Applied {
+			t.Errorf("move %d to %q: outcome = %+v, want inserted and applied", i, m.raw, out)
+		}
+	}
+	if n := len(e.events("")); n != 3 {
+		t.Errorf("%d status events, want 3", n)
+	}
+}
+
+// A timeline event does not hide a later move back to its column when another
+// column lies in between.
+func TestRecordBoardStatus_TimelineEventWithAnotherColumnBetweenDoesNotMatch(t *testing.T) {
+	t0 := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	e := pdsSeed(t, "OPEN", pdsStr("OPEN"))
+	e.event("IN_PROGRESS", "In Progress", StatusSourceReconcile, "timeline-a-"+e.wi, t0)
+	e.event("OPEN", "Open", StatusSourceReconcile, "timeline-b-"+e.wi, t0.Add(20*time.Second))
+	out, err := e.sync.RecordBoardStatus(e.ctx, BoardStatusParams{
+		WorkItemID: e.wi, ProjectNumber: 1, ItemID: "item", RawStatus: "In Progress",
+		DedupeKey: "pds-between", Source: StatusSourceWebhook, Actor: "x", OccurredAt: t0.Add(40 * time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Inserted || !out.Applied {
+		t.Errorf("outcome = %+v, want inserted and applied", out)
+	}
+}
