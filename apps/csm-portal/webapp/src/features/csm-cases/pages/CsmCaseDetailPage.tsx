@@ -859,7 +859,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
   const productWorkItems = useCaseProductWorkItems(isAnnouncement ? undefined : data?.id);
   const serverManagesIssueTags =
     productWorkItems.isSuccess && productWorkItems.data != null;
-  // "Link existing Git issue…" is offered only while the feature is on for this case.
+  // "Link existing discussion…" is offered only while the feature is on for this case.
   const productDiscussionsFeatureOn = serverManagesIssueTags && canWrite;
   // One Idempotency-Key per open of the dialog, reused by every submit.
   const githubIssueKey = useOpenIdempotencyKey(githubIssueOpen);

@@ -195,7 +195,7 @@ export default function LinkProductDiscussionDialog({
 
   return (
     <Dialog open onClose={link.isPending ? undefined : onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Link existing Git issue</DialogTitle>
+      <DialogTitle>Link existing discussion</DialogTitle>
       <DialogContent dividers>
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           {caseNumber && (

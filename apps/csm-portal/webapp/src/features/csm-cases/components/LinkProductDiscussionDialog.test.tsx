@@ -86,6 +86,11 @@ describe("LinkProductDiscussionDialog", () => {
     );
   });
 
+  it("is titled Link existing discussion", async () => {
+    setup();
+    expect(await screen.findByRole("heading", { name: "Link existing discussion" })).toBeInTheDocument();
+  });
+
   it("searches the product repository first and drops it with All repositories", async () => {
     setup();
     expect(await screen.findByText("Searching wso2/product-is")).toBeInTheDocument();

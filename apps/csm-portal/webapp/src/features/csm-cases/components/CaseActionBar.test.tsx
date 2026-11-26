@@ -931,13 +931,13 @@ describe("CaseActionBar — Provide / Recall workaround", () => {
   });
 });
 
-describe("CaseActionBar — Link existing Git issue", () => {
+describe("CaseActionBar — Link existing discussion", () => {
   it("is not offered without showLinkGitIssue", () => {
     render(
       <CaseActionBar caseDetail={caseInState("waiting_on_wso2", [])} onAction={vi.fn()} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /more/i }));
-    expect(screen.queryByRole("menuitem", { name: /link existing git issue/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /link existing discussion/i })).not.toBeInTheDocument();
   });
 
   it("is offered and fires its action with showLinkGitIssue", () => {
@@ -950,7 +950,7 @@ describe("CaseActionBar — Link existing Git issue", () => {
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /more/i }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /link existing git issue/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /link existing discussion/i }));
     expect(onAction).toHaveBeenCalledWith({ secondary: "link_git_issue" });
   });
 
@@ -960,7 +960,7 @@ describe("CaseActionBar — Link existing Git issue", () => {
       <CaseActionBar caseDetail={caseInState("closed", [])} onAction={onAction} showLinkGitIssue />,
     );
     fireEvent.click(screen.getByRole("button", { name: /more/i }));
-    const item = screen.getByRole("menuitem", { name: /link existing git issue/i });
+    const item = screen.getByRole("menuitem", { name: /link existing discussion/i });
     expect(item).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(item);
     expect(onAction).not.toHaveBeenCalled();
