@@ -65,6 +65,7 @@ func TestProductWorkItemRoutePermissions(t *testing.T) {
 	want := map[string]string{
 		"GET /cases/{id}/product-work-items":                       "handler.PermView",
 		"GET /product-work-items/{id}":                             "handler.PermView",
+		"GET /product-work-items/{id}/github-assets":               "handler.PermDownloadAttachment",
 		"POST /product-work-items/search":                          "handler.PermView",
 		"GET /product-work-items/dashboard":                        "handler.PermViewProductDiscussionDashboard",
 		"POST /product-work-items/{id}/comments":                   "handler.PermWrite",

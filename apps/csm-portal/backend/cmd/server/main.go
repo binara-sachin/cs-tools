@@ -539,6 +539,7 @@ func main() {
 		route("POST /cases/{id}/product-work-items/links", handler.PermWrite, productWorkItemHandler.LinkCaseProductWorkItem)
 		route("DELETE /cases/{id}/product-work-items/{workItemId}/link", handler.PermWrite, productWorkItemHandler.UnlinkCaseProductWorkItem)
 		route("GET /product-work-items/{id}", handler.PermView, productWorkItemHandler.GetProductWorkItem)
+		route("GET /product-work-items/{id}/github-assets", handler.PermDownloadAttachment, productWorkItemHandler.GetProductWorkItemGitHubAsset)
 		route("POST /product-work-items/search", handler.PermView, productWorkItemHandler.SearchProductWorkItems)
 		route("GET /product-work-items/dashboard", handler.PermViewProductDiscussionDashboard, productWorkItemHandler.GetProductDiscussionDashboard)
 		route("POST /product-work-items/{id}/comments", handler.PermWrite, productWorkItemHandler.CommentProductWorkItem)

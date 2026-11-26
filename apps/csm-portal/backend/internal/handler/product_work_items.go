@@ -24,12 +24,17 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/apierror"
+	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/entity"
 	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/middleware"
 )
 
@@ -228,6 +233,7 @@ type productWorkItemClient interface {
 	SetProductWorkItemBoardStatus(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	CloseProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	RetryProductWorkItemCommand(ctx context.Context, id, commandID string, body []byte, idempotencyKey string) (int, []byte, error)
+	GetProductWorkItemGitHubAsset(ctx context.Context, id, assetURL string) (entity.StreamedAsset, error)
 }
 
 // ProductWorkItemHandler proxies the entity service's product work item read
@@ -318,6 +324,96 @@ func (h *ProductWorkItemHandler) GetProductWorkItem(w http.ResponseWriter, r *ht
 		result = redactRawBase64Images(result)
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+const (
+	// maxGitHubAssetBytes is the largest asset streamed to the browser (25 MB).
+	maxGitHubAssetBytes = 26214400
+	// gitHubAssetTimeout bounds the upstream call and the copy. It stays inside the
+	// server's REST write timeout (60 s): the logger's response writer has no Unwrap,
+	// so a per-request write deadline cannot be raised here.
+	gitHubAssetTimeout = 55 * time.Second
+)
+
+// GetProductWorkItemGitHubAsset handles GET /product-work-items/{id}/github-assets.
+// It streams one GitHub-hosted asset of the discussion (image, video, ...) from
+// the entity service. The url parameter is validated against the allowlist
+// before any upstream call, and is never logged. Only the four image types are
+// sent inline; anything else is sent as an attachment of an opaque type.
+func (h *ProductWorkItemHandler) GetProductWorkItemGitHubAsset(w http.ResponseWriter, r *http.Request) {
+	user := middleware.UserInfoFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, ErrMsgUnauthorized)
+		return
+	}
+	id := r.PathValue("id")
+	if !uuidRe.MatchString(id) {
+		writeError(w, http.StatusBadRequest, ErrMsgInvalidUUID)
+		return
+	}
+	assetURL := r.URL.Query().Get("url")
+	if !validGitHubAssetURL(assetURL) {
+		writeError(w, http.StatusBadRequest, "Unsupported GitHub asset URL.")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), gitHubAssetTimeout)
+	defer cancel()
+	asset, err := h.entity.GetProductWorkItemGitHubAsset(ctx, id, assetURL)
+	if err != nil {
+		var apiErr *apierror.Error
+		status := 0
+		if errors.As(err, &apiErr) {
+			status = apiErr.StatusCode
+		}
+		// Log the status only: the error text could carry the asset URL.
+		slog.ErrorContext(r.Context(), "entity GetProductWorkItemGitHubAsset failed", "userID", user.UserID, "id", id, "status", status)
+		switch status {
+		case http.StatusRequestEntityTooLarge:
+			writeError(w, http.StatusRequestEntityTooLarge, "The asset is too large to display.")
+		case http.StatusTooManyRequests:
+			writeError(w, http.StatusTooManyRequests, "Too many requests. Please try again later.")
+		default:
+			mapUpstreamErrorGeneric(w, err, "Failed to load the GitHub asset.")
+		}
+		return
+	}
+	defer asset.Body.Close()
+
+	if asset.ContentLength > maxGitHubAssetBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "The asset is too large to display.")
+		return
+	}
+
+	mediaType, _, _ := mime.ParseMediaType(asset.ContentType)
+	mediaType = strings.ToLower(mediaType)
+	hdr := w.Header()
+	hdr.Set("X-Content-Type-Options", "nosniff")
+	hdr.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	hdr.Set("Cache-Control", "private, max-age=3600")
+	if asset.ContentLength >= 0 {
+		hdr.Set("Content-Length", strconv.FormatInt(asset.ContentLength, 10))
+	}
+	if storedInlineImageTypes[mediaType] {
+		hdr.Set("Content-Type", mediaType)
+		hdr.Set("Content-Disposition", "inline")
+	} else {
+		name := asset.Filename
+		if name == "" {
+			if u, perr := url.Parse(assetURL); perr == nil {
+				name = path.Base(u.Path)
+			}
+		}
+		hdr.Set("Content-Type", "application/octet-stream")
+		hdr.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": downloadName(name)}))
+	}
+
+	// Best effort: a ResponseWriter that cannot extend the deadline keeps the
+	// server default.
+	w.WriteHeader(http.StatusOK)
+	if _, cerr := io.Copy(w, io.LimitReader(asset.Body, maxGitHubAssetBytes+1)); cerr != nil { // #nosec G705 -- opaque type or one of four image types, with nosniff and a sandboxing CSP
+		slog.WarnContext(r.Context(), "GitHub asset copy failed", "userID", user.UserID, "id", id, "status", http.StatusOK)
+	}
 }
 
 // SearchProductWorkItems handles POST /product-work-items/search. The entity

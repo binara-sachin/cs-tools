@@ -15,7 +15,7 @@ info:
     | `time_cards_and_updates` | every `/time-cards` route and `GET /updates/product-update-levels`, `POST /updates/levels/search` | cs-engineer, time-card-approver, admin |
     | `approve_time_card` | `PATCH /time-cards/{id}` when the body sets `state` (approve/reject) | time-card-approver, admin |
     | `escalate` | `POST /cases/{id}/escalations` with `action=ESCALATE` (the route itself needs only `view`) | cs_engineer, escalator, admin. De-escalating does not use this permission: it requires being one of the case's ABT team leads, with no other role beyond `view`, and holding `escalate` does not substitute |
-    | `download_attachment` | `GET /attachments/download/{id}/content`, `GET /attachments/inline/{id}/content` | attachment-downloader, cs-engineer, admin |
+    | `download_attachment` | `GET /attachments/download/{id}/content`, `GET /attachments/inline/{id}/content`, `GET /product-work-items/{id}/github-assets` | attachment-downloader, cs-engineer, admin |
     | `create_work_note` | `POST /cases/{id}/comments` with `type=work_note` (internal note) — and nothing else | worknote-creator, cs-engineer, admin |
     | `manage_onboarding` | `PATCH /projects/{id}` when the body sets `onboardingStatus`, `onboardingOwner` or any of the five onboarding dates; any other field in that body still needs `write` | onboarding-lead, admin |
     | `write` | every other `POST`/`PATCH`/`DELETE`, including incident and change-request comments and case comments of any type other than `work_note` | cs-engineer, admin |
@@ -7521,6 +7521,116 @@ paths:
                 $ref: '#/components/schemas/ErrorPayload'
         "404":
           description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "503":
+          description: Upstream unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+
+  /product-work-items/{id}/github-assets:
+    get:
+      summary: Stream one GitHub-hosted asset (image, video, file) of a product discussion.
+      description: |
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404).
+        Needs the `download_attachment` permission. The entity service re-checks that the caller is internal and that the
+        `url` occurs in the discussion's description or comments (else 404); the owner and repository of a
+        `github.com/<owner>/<repo>/assets/...` URL must be the discussion's.
+        The `url` must be one of: `https://github.com/user-attachments/assets/<uuid>`,
+        `https://github.com/<owner>/<repo>/assets/<digits>/<uuid>`,
+        `https://private-user-images.githubusercontent.com/<digits>/<digits>-<uuid>.<ext>` (signed; a query string is allowed) or
+        `https://user-images.githubusercontent.com/<digits>/<digits>-<uuid>.<ext>`: https only, no userinfo or port, at most
+        2048 characters. `/files/` URLs and anything else are refused with 400, before any upstream call. The `url` is never logged.
+        Assets over 25 MB (26214400 bytes) are refused with 413 before any body is written.
+        Response headers: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox`,
+        `Cache-Control: private, max-age=3600`, and `Content-Length` when known. Only `image/png`, `image/jpeg`,
+        `image/gif` and `image/webp` (the upstream media type, lowercased, parameters dropped) are sent with their own
+        `Content-Type` and `Content-Disposition: inline`; anything else (SVG, video, HTML, unknown) is sent as
+        `application/octet-stream` with `Content-Disposition: attachment; filename=...` (sanitised).
+      operationId: getProductWorkItemGitHubAsset
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the product discussion work item.
+          schema:
+            type: string
+            format: uuid
+        - name: url
+          in: query
+          required: true
+          description: The GitHub asset URL, as it appears in the discussion (URL-encoded).
+          schema:
+            type: string
+            maxLength: 2048
+      responses:
+        "200":
+          description: The asset bytes.
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/gif:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Invalid id, or the url is not a supported GitHub asset URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "401":
+          description: Unauthorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "403":
+          description: Forbidden (no download permission, or not an internal caller).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "404":
+          description: Not found (discussion not visible, or the url is not in it).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "413":
+          description: The asset is larger than 25 MB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "429":
+          description: Too many requests.
           content:
             application/json:
               schema:

@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/apierror"
@@ -67,7 +68,10 @@ func TestProductWorkItemClientMethods(t *testing.T) {
 		{"list", func() ([]byte, error) { return c.ListCaseProductWorkItems(ctx, caseID) }, "GET", "/cases/" + caseID + "/product-work-items", ""},
 		{"get", func() ([]byte, error) { return c.GetProductWorkItem(ctx, itemID) }, "GET", "/product-work-items/" + itemID, ""},
 		{"search", func() ([]byte, error) { return c.SearchProductWorkItems(ctx, []byte(body)) }, "POST", "/product-work-items/search", body},
-		{"link", func() ([]byte, error) { _, b, err := c.LinkCaseProductWorkItem(ctx, caseID, []byte(body)); return b, err }, "POST", "/cases/" + caseID + "/product-work-items/links", body},
+		{"link", func() ([]byte, error) {
+			_, b, err := c.LinkCaseProductWorkItem(ctx, caseID, []byte(body))
+			return b, err
+		}, "POST", "/cases/" + caseID + "/product-work-items/links", body},
 		{"unlink", func() ([]byte, error) { return c.UnlinkCaseProductWorkItem(ctx, caseID, itemID) }, "DELETE", "/cases/" + caseID + "/product-work-items/" + itemID + "/link", ""},
 	}
 	for _, tc := range tests {
@@ -192,4 +196,66 @@ func TestProductWorkItemWriteBackClientMethods(t *testing.T) {
 			t.Errorf("%s: 409 err = %v", path, err)
 		}
 	}
+}
+
+func TestGetProductWorkItemGitHubAsset(t *testing.T) {
+	const itemID = "22222222-2222-2222-2222-222222222222"
+	const assetURL = "https://github.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	var gotPath, gotQuery, gotToken, gotCorr string
+	status := http.StatusOK
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"t","token_type":"Bearer","expires_in":3600}`))
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotQuery = r.URL.EscapedPath(), r.URL.RawQuery
+		gotToken, gotCorr = r.Header.Get("x-user-id-token"), r.Header.Get("X-CSM-Correlation-ID")
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"message":"nope"}`))
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Disposition", `attachment; filename="shot.png"`)
+		w.Header().Set("Content-Length", "5")
+		_, _ = w.Write([]byte("PNG!!"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := NewCustomerEntityClient(CustomerEntityConfig{BaseURL: srv.URL, TokenURL: srv.URL + "/token", ClientID: "a", ClientSecret: "b"})
+	if c.streamHTTP == nil || c.streamHTTP.Timeout != 0 {
+		t.Fatalf("streamHTTP must exist without a Timeout: %+v", c.streamHTTP)
+	}
+	ctx := WithCorrelationID(WithUserIDToken(context.Background(), "user-token"), "corr-1")
+
+	t.Run("streams the body and forwards headers", func(t *testing.T) {
+		a, err := c.GetProductWorkItemGitHubAsset(ctx, itemID, assetURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Body.Close()
+		b, _ := io.ReadAll(a.Body)
+		if string(b) != "PNG!!" || a.ContentType != "image/png" || a.ContentLength != 5 || a.Filename != "shot.png" {
+			t.Errorf("asset = %q %q %d %q", b, a.ContentType, a.ContentLength, a.Filename)
+		}
+		if gotPath != "/product-work-items/"+itemID+"/github-assets" {
+			t.Errorf("path = %q", gotPath)
+		}
+		if want := "url=" + url.QueryEscape(assetURL); gotQuery != want {
+			t.Errorf("query = %q, want %q", gotQuery, want)
+		}
+		if gotToken != "user-token" || gotCorr != "corr-1" {
+			t.Errorf("headers token=%q corr=%q", gotToken, gotCorr)
+		}
+	})
+	t.Run("non-2xx maps to apierror.Error", func(t *testing.T) {
+		status = http.StatusRequestEntityTooLarge
+		defer func() { status = http.StatusOK }()
+		_, err := c.GetProductWorkItemGitHubAsset(ctx, itemID, assetURL)
+		var apiErr *apierror.Error
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusRequestEntityTooLarge || apiErr.Body != `{"message":"nope"}` {
+			t.Fatalf("err = %v", err)
+		}
+	})
 }

@@ -91,8 +91,11 @@ const defaultCustomerEntityTimeout = 60 * time.Second
 // authenticated via the OAuth2 client credentials grant. Tokens are acquired
 // and refreshed automatically; callers need not manage them.
 type CustomerEntityClient struct {
-	http    *http.Client
-	baseURL string
+	http *http.Client
+	// streamHTTP shares http's OAuth2 transport but has no Timeout, which would
+	// cut a streamed body; callers bound a streamed call with a context deadline.
+	streamHTTP *http.Client
+	baseURL    string
 }
 
 // NewCustomerEntityClient constructs a CustomerEntityClient that authenticates
@@ -118,9 +121,13 @@ func NewCustomerEntityClient(cfg CustomerEntityConfig) *CustomerEntityClient {
 		httpClient.Timeout = defaultCustomerEntityTimeout
 	}
 
+	streamClient := *httpClient
+	streamClient.Timeout = 0
+
 	return &CustomerEntityClient{
-		http:    httpClient,
-		baseURL: strings.TrimRight(cfg.BaseURL, "/"),
+		http:       httpClient,
+		streamHTTP: &streamClient,
+		baseURL:    strings.TrimRight(cfg.BaseURL, "/"),
 	}
 }
 

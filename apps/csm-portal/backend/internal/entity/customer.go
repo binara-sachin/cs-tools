@@ -18,10 +18,15 @@ package entity
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
+
+	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/apierror"
 )
 
 // CreateCase calls POST /cases on the entity service.
@@ -845,6 +850,58 @@ func (c *CustomerEntityClient) ListCaseProductWorkItems(ctx context.Context, cas
 // Response is returned as raw JSON.
 func (c *CustomerEntityClient) GetProductWorkItem(ctx context.Context, id string) ([]byte, error) {
 	return c.do(ctx, http.MethodGet, fmt.Sprintf("/product-work-items/%s", url.PathEscape(id)), nil)
+}
+
+// StreamedAsset is a streamed upstream response body. The caller must close Body.
+type StreamedAsset struct {
+	Body          io.ReadCloser
+	ContentType   string
+	ContentLength int64  // -1 if unknown
+	Filename      string // from the upstream Content-Disposition filename; may be ""
+}
+
+// GetProductWorkItemGitHubAsset calls GET /product-work-items/{id}/github-assets
+// on the entity service and returns the body unread. It uses the client without
+// a Timeout, so the caller's context deadline bounds the call and the copy. On a
+// non-2xx status it returns an *apierror.Error. assetURL is never logged here.
+func (c *CustomerEntityClient) GetProductWorkItemGitHubAsset(ctx context.Context, id, assetURL string) (StreamedAsset, error) {
+	path := fmt.Sprintf("/product-work-items/%s/github-assets", url.PathEscape(id)) + "?" + url.Values{"url": {assetURL}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return StreamedAsset{}, fmt.Errorf("entity: build github asset request: %w", err)
+	}
+	if token := UserIDTokenFromContext(ctx); token != "" {
+		req.Header.Set("x-user-id-token", token)
+	}
+	if cid := correlationIDFromContext(ctx); cid != "" {
+		req.Header.Set("X-CSM-Correlation-ID", cid)
+	}
+
+	resp, err := c.streamHTTP.Do(req)
+	if err != nil {
+		// The error text of a *url.Error embeds the request URL, which carries the
+		// asset URL; report only the cause.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			err = uerr.Err
+		}
+		return StreamedAsset{}, fmt.Errorf("entity: GET product work item github asset: %w", err)
+	}
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		excerpt, _ := io.ReadAll(io.LimitReader(resp.Body, maxEntityErrBody))
+		_ = resp.Body.Close()
+		return StreamedAsset{}, &apierror.Error{StatusCode: resp.StatusCode, Body: string(excerpt)}
+	}
+
+	asset := StreamedAsset{
+		Body:          resp.Body,
+		ContentType:   resp.Header.Get("Content-Type"),
+		ContentLength: resp.ContentLength,
+	}
+	if _, params, perr := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); perr == nil {
+		asset.Filename = params["filename"]
+	}
+	return asset, nil
 }
 
 // SearchProductWorkItems calls POST /product-work-items/search on the entity service.

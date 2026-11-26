@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/apierror"
+	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/entity"
 	"github.com/wso2-open-operations/cs-tools/apps/csm-portal/backend/internal/middleware"
 )
 
@@ -238,6 +240,15 @@ type mockProductWorkItemClient struct {
 	calls  []string
 	resp   []byte
 	err    error
+	asset  entity.StreamedAsset
+}
+
+func (m *mockProductWorkItemClient) GetProductWorkItemGitHubAsset(_ context.Context, id, assetURL string) (entity.StreamedAsset, error) {
+	m.calls = append(m.calls, "asset "+id+" "+assetURL)
+	if m.err != nil {
+		return entity.StreamedAsset{}, m.err
+	}
+	return m.asset, nil
 }
 
 func (m *mockProductWorkItemClient) rec(s string) ([]byte, error) {
@@ -693,6 +704,203 @@ func TestGetProductDiscussionDashboard_AccessGuard(t *testing.T) {
 		assertStatus(t, w, want)
 		if (want == http.StatusOK) != (len(m.calls) == 1) {
 			t.Errorf("%s: upstream calls = %v", roles, m.calls)
+		}
+	}
+}
+
+type closeTracker struct {
+	io.Reader
+	closed bool
+}
+
+func (c *closeTracker) Close() error { c.closed = true; return nil }
+
+const pwiAssetURL = "https://github.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+func serveGitHubAsset(h http.HandlerFunc, assetURL string, user bool) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", "/product-work-items/"+pwiItemID+"/github-assets?url="+url.QueryEscape(assetURL), nil)
+	if user {
+		r = withUser(r)
+	}
+	r.SetPathValue("id", pwiItemID)
+	w := httptest.NewRecorder()
+	h(w, r)
+	return w
+}
+
+func assetMock(contentType, filename, body string) (*mockProductWorkItemClient, *closeTracker) {
+	ct := &closeTracker{Reader: strings.NewReader(body)}
+	return &mockProductWorkItemClient{asset: entity.StreamedAsset{Body: ct, ContentType: contentType, ContentLength: int64(len(body)), Filename: filename}}, ct
+}
+
+func TestGetProductWorkItemGitHubAsset(t *testing.T) {
+	t.Run("png is served inline with the security headers", func(t *testing.T) {
+		m, ct := assetMock("image/png", "shot.png", "PNGDATA")
+		w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+		assertStatus(t, w, http.StatusOK)
+		h := w.Header()
+		for k, v := range map[string]string{
+			"Content-Type": "image/png", "Content-Disposition": "inline", "X-Content-Type-Options": "nosniff",
+			"Content-Security-Policy": "default-src 'none'; sandbox", "Cache-Control": "private, max-age=3600", "Content-Length": "7",
+		} {
+			if h.Get(k) != v {
+				t.Errorf("%s = %q, want %q", k, h.Get(k), v)
+			}
+		}
+		if w.Body.String() != "PNGDATA" || !ct.closed {
+			t.Errorf("body = %q closed = %v", w.Body.String(), ct.closed)
+		}
+		if len(m.calls) != 1 || m.calls[0] != "asset "+pwiItemID+" "+pwiAssetURL {
+			t.Errorf("calls = %v", m.calls)
+		}
+	})
+	t.Run("content type parameters are dropped and case ignored", func(t *testing.T) {
+		m, _ := assetMock("Image/PNG; charset=x", "a.png", "x")
+		w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+		assertStatus(t, w, http.StatusOK)
+		if w.Header().Get("Content-Type") != "image/png" || w.Header().Get("Content-Disposition") != "inline" {
+			t.Errorf("headers = %v", w.Header())
+		}
+	})
+	t.Run("non-image types become attachments of an opaque type", func(t *testing.T) {
+		for _, ctype := range []string{"image/svg+xml", "text/html", "video/mp4", "", "application/pdf"} {
+			m, _ := assetMock(ctype, "evil.svg", "<svg/>")
+			w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+			assertStatus(t, w, http.StatusOK)
+			if w.Header().Get("Content-Type") != "application/octet-stream" {
+				t.Errorf("%q: Content-Type = %q", ctype, w.Header().Get("Content-Type"))
+			}
+			if w.Header().Get("Content-Disposition") != `attachment; filename=evil.svg` {
+				t.Errorf("%q: Content-Disposition = %q", ctype, w.Header().Get("Content-Disposition"))
+			}
+			if w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("Content-Security-Policy") == "" {
+				t.Errorf("%q: missing security headers", ctype)
+			}
+		}
+	})
+	t.Run("filename falls back to the URL's last path segment, then attachment", func(t *testing.T) {
+		m, _ := assetMock("video/mp4", "", "x")
+		w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+		if got := w.Header().Get("Content-Disposition"); !strings.Contains(got, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee") {
+			t.Errorf("Content-Disposition = %q", got)
+		}
+	})
+	t.Run("filename is sanitised", func(t *testing.T) {
+		m, _ := assetMock("video/mp4", "a\"b\r\nX-Evil: 1/..\\c.mp4", "x")
+		w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+		assertStatus(t, w, http.StatusOK)
+		if w.Header().Get("X-Evil") != "" {
+			t.Fatal("header injection")
+		}
+		cd := w.Header().Get("Content-Disposition")
+		if strings.ContainsAny(cd, "\r\n") || strings.Contains(cd, "/") || strings.Contains(cd, "\\\\") {
+			t.Errorf("Content-Disposition = %q", cd)
+		}
+		if !strings.Contains(cd, "a'bX-Evil: 1_.._c.mp4") {
+			t.Errorf("Content-Disposition = %q", cd)
+		}
+	})
+	t.Run("unsupported URLs are 400 with no upstream call", func(t *testing.T) {
+		for _, u := range []string{
+			"", "http://github.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			"https://github.com/user-attachments/files/123/report.zip",
+			"https://github.com/o/r/files/123/report.zip",
+			"https://evil.example.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			"https://github.com:8443/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			"https://u:p@github.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			"https://github.com/user-attachments/assets/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee?x=1",
+			"https://github.com/user-attachments/assets/" + strings.Repeat("a", 2100),
+		} {
+			m, _ := assetMock("image/png", "", "x")
+			w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, u, true)
+			assertStatus(t, w, http.StatusBadRequest)
+			if len(m.calls) != 0 {
+				t.Errorf("%q: upstream called: %v", u, m.calls)
+			}
+		}
+	})
+	t.Run("missing url parameter is 400", func(t *testing.T) {
+		m, _ := assetMock("image/png", "", "x")
+		r := withUser(httptest.NewRequest("GET", "/product-work-items/"+pwiItemID+"/github-assets", nil))
+		r.SetPathValue("id", pwiItemID)
+		w := httptest.NewRecorder()
+		NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset(w, r)
+		assertStatus(t, w, http.StatusBadRequest)
+		if len(m.calls) != 0 {
+			t.Errorf("upstream called: %v", m.calls)
+		}
+	})
+	t.Run("accepted URL forms reach upstream", func(t *testing.T) {
+		for _, u := range []string{
+			pwiAssetURL,
+			"https://github.com/wso2/repo/assets/12345/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+			"https://private-user-images.githubusercontent.com/1/2-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png?jwt=abc",
+			"https://user-images.githubusercontent.com/1/2-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.png",
+		} {
+			m, _ := assetMock("image/png", "", "x")
+			assertStatus(t, serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, u, true), http.StatusOK)
+		}
+	})
+	t.Run("no user is 401, bad id is 400", func(t *testing.T) {
+		m, _ := assetMock("image/png", "", "x")
+		assertStatus(t, serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, false), http.StatusUnauthorized)
+		r := withUser(httptest.NewRequest("GET", "/x?url="+url.QueryEscape(pwiAssetURL), nil))
+		r.SetPathValue("id", "nope")
+		w := httptest.NewRecorder()
+		NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset(w, r)
+		assertStatus(t, w, http.StatusBadRequest)
+	})
+	t.Run("upstream 413 and 429 are propagated", func(t *testing.T) {
+		for _, st := range []int{413, 429} {
+			m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: st, Body: `{"message":"internal detail"}`}}
+			w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+			assertStatus(t, w, st)
+			if strings.Contains(w.Body.String(), "internal detail") {
+				t.Errorf("leaked upstream body: %s", w.Body.String())
+			}
+		}
+	})
+	t.Run("other upstream failures use the generic mapping", func(t *testing.T) {
+		for upstream, want := range map[int]int{400: 400, 401: 401, 403: 403, 404: 404, 500: 500, 502: 503, 503: 503} {
+			m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: upstream, Body: `{"message":"internal detail"}`}}
+			w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+			assertStatus(t, w, want)
+		}
+		m := &mockProductWorkItemClient{err: errors.New("boom")}
+		assertStatus(t, serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true), http.StatusInternalServerError)
+	})
+	t.Run("Content-Length over the cap is 413, body closed, nothing streamed", func(t *testing.T) {
+		ct := &closeTracker{Reader: strings.NewReader("x")}
+		m := &mockProductWorkItemClient{asset: entity.StreamedAsset{Body: ct, ContentType: "image/png", ContentLength: 26214401}}
+		w := serveGitHubAsset(NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset, pwiAssetURL, true)
+		assertStatus(t, w, http.StatusRequestEntityTooLarge)
+		if !ct.closed {
+			t.Error("body not closed")
+		}
+		if w.Header().Get("Content-Disposition") != "" || strings.Contains(w.Body.String(), "x") && !strings.Contains(w.Body.String(), "message") {
+			t.Errorf("asset bytes written: %q", w.Body.String())
+		}
+	})
+}
+
+func TestGetProductWorkItemGitHubAsset_AccessGuard(t *testing.T) {
+	g := NewAccessGuard(testAccessConfig())
+	for role, want := range map[string]int{
+		"test-cs-engineer":           http.StatusOK,
+		"test-admin":                 http.StatusOK,
+		"test-attachment-downloader": http.StatusOK,
+		"test-viewer":                http.StatusForbidden,
+	} {
+		m, _ := assetMock("image/png", "", "x")
+		h := g.Require(PermDownloadAttachment, NewProductWorkItemHandler(m).GetProductWorkItemGitHubAsset)
+		r := httptest.NewRequest("GET", "/product-work-items/"+pwiItemID+"/github-assets?url="+url.QueryEscape(pwiAssetURL), nil)
+		r.SetPathValue("id", pwiItemID)
+		r = r.WithContext(middleware.WithUserInfo(r.Context(), &middleware.UserInfo{Email: "a@example.com", UserID: "u1", Roles: []string{role}}))
+		w := httptest.NewRecorder()
+		h(w, r)
+		assertStatus(t, w, want)
+		if (want == http.StatusOK) != (len(m.calls) == 1) {
+			t.Errorf("%s: upstream calls = %v", role, m.calls)
 		}
 	}
 }
