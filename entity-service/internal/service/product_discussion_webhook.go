@@ -175,7 +175,7 @@ func botLoginSet(botLogins []string) map[string]bool {
 }
 
 func (p *ProductDiscussionDeliveries) isBot(login string) bool {
-	return p.bots[strings.ToLower(strings.TrimSpace(login))]
+	return isBotLogin(p.bots, login)
 }
 
 func (p *ProductDiscussionDeliveries) learnBoard(nodeID string, number int) {
@@ -359,17 +359,8 @@ func (p *ProductDiscussionDeliveries) planComment(d Delivery, wp webhookPayload,
 	if wp.Comment == nil || wp.Comment.ID == 0 {
 		return nil, "delivery carries no comment", nil
 	}
-	author := wp.Comment.User.Login
-	if author == "" {
-		author = wp.Sender.Login
-	}
-	in := repository.GitHubCommentInput{
-		WorkItemID: link.WorkItemID, GitHubCommentID: wp.Comment.ID, Author: author, Body: wp.Comment.Body,
-		UpdatedOn: wp.Comment.UpdatedAt, Editor: wp.Sender.Login,
-	}
-	if wp.Comment.CreatedAt != nil {
-		in.CreatedOn = *wp.Comment.CreatedAt
-	}
+	in := githubCommentInput(link.WorkItemID, wp.Comment.ID, wp.Comment.User.Login, wp.Sender.Login, wp.Comment.Body,
+		wp.Comment.CreatedAt, wp.Comment.UpdatedAt)
 	switch wp.Action {
 	case "created":
 		return func(ctx context.Context) (Outcome, error) {

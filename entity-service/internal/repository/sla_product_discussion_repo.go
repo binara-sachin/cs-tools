@@ -122,7 +122,10 @@ type ProductDiscussionSLATx interface {
 	// HasAnyProductDiscussionClock reports whether the issue has any sla row (any stage, any
 	// target) bound to a policy with applies_to = 'PRODUCT_DISCUSSION', retired policies included.
 	HasAnyProductDiscussionClock(ctx context.Context) (bool, error)
-	// RewriteClock writes every figure of one sla row in one UPDATE.
+	// RewriteClock writes every figure of one sla row in one UPDATE, only when a figure
+	// differs: the hourly converge restates every clock, and sla is audited per column, so
+	// an unchanged rewrite would still log updated_on/updated_by. A row that exists but
+	// was not written (CANCELLED, or already these values) is success; a missing row is an error.
 	RewriteClock(ctx context.Context, slaID string, st ProductDiscussionClockState) error
 	// RetireFinishedClocksExcept marks CANCELLED the finished (ACHIEVED or COMPLETED) clocks
 	// of the issue bound to a product-discussion policy not in keepPolicyIDs, so a result of
@@ -284,7 +287,11 @@ func (q pdQueries) RewriteClock(ctx context.Context, slaID string, st ProductDis
 		    business_elapsed_percentage = $9, business_duration = $10::interval,
 		    remaining_business_duration = $11::interval, has_breached = $12,
 		    updated_on = NOW(), updated_by = $13
-		WHERE id = $1::uuid AND work_item_id = $14::uuid AND stage::TEXT <> 'CANCELLED'`,
+		WHERE id = $1::uuid AND work_item_id = $14::uuid AND stage::TEXT <> 'CANCELLED'
+		  AND (start_on, stage, is_active, end_on, paused_on, pause_duration, business_pause_duration,
+		       business_elapsed_percentage, business_duration, remaining_business_duration, has_breached)
+		      IS DISTINCT FROM ($2::timestamptz, $3::sla_stage_enum, $4::boolean, $5::timestamptz, $6::timestamptz,
+		       $7::interval, $8::interval, $9::numeric(12,2), $10::interval, $11::interval, $12::boolean)`,
 		slaID, st.StartOn, st.Stage, st.Stage != "ACHIEVED", st.EndOn, st.PausedOn,
 		formatIntervalLiteral(st.PauseDuration), formatIntervalLiteral(st.BusinessPauseDuration),
 		st.ElapsedPercentage, formatIntervalLiteral(st.BusinessDuration), formatIntervalLiteral(st.RemainingDuration),
@@ -293,11 +300,15 @@ func (q pdQueries) RewriteClock(ctx context.Context, slaID string, st ProductDis
 		return fmt.Errorf("rewrite sla clock: %w", err)
 	}
 	if tag.RowsAffected() != 1 {
-		// A cancel that committed after the caller read the row wins over the rewrite.
+		// No row changed: the row is CANCELLED (a cancel that committed after the caller
+		// read it wins over the rewrite), its values are already these, or it is gone.
 		var stage string
 		err := q.db.QueryRow(ctx, `SELECT stage::TEXT FROM sla WHERE id = $1::uuid AND work_item_id = $2::uuid`, slaID, q.workItemID).Scan(&stage)
-		if err == nil && stage == "CANCELLED" {
+		if err == nil {
 			return nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("rewrite sla clock: read row %s: %w", slaID, err)
 		}
 		return fmt.Errorf("rewrite sla clock: row %s not found", slaID)
 	}

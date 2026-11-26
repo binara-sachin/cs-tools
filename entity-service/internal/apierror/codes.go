@@ -233,3 +233,7 @@ const (
 	// CodeUnsupportedStatus: the board status asked for is not one the portal sets.
 	CodeUnsupportedStatus = "unsupported_status"
 )
+
+// CodeReconcileInProgress: another POST /product-work-items/reconcile call holds the
+// reconciliation lock; call again shortly. Nothing was done.
+const CodeReconcileInProgress = "reconcile_in_progress"

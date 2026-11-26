@@ -13383,7 +13383,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   call always does at least one unit, then returns `nextCursor` + `more`), and stop at once on an engineering 429
   with `retryAfterSeconds`. The cursor is opaque base64 JSON; call again with it until `more` is false.
   - `POST /product-work-items/reconcile` `{cursor?, limit?}` (default 200, max 500 units a call; the scheduled task
-    `product_discussion_reconcile` calls it daily). Per distinct `(owner, board_project_number)` of `product_repo_mapping` it
+    `product_discussion_reconcile` calls it hourly). Per distinct `(owner, board_project_number)` of `product_repo_mapping` it
     pages `items-with-content` and, for each item with an ACTIVE link (content node id, else owner/repo/number; the
     repository must map to that board), refreshes title/labels/priority/category/state (not if the item is older than
     what is stored: the engineering entity may serve a minute-old read) and, when the Status differs from the stored
@@ -13401,9 +13401,24 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     not-seen pass. A webhook board move that arrives after a reconciliation already recorded a synthetic event for the
     same column (source `RECONCILE`, key `reconcile:...`, stamped later than the move and within 24 h) corrects that event's
     time (and `from_status`) instead of adding a second one.
+  - **Comments phase** (third per-board phase, after items and missing; migration 0313). Reads ACTIVE links of the board's
+    repositories (same board scoping as the missing phase) that are OPEN or were closed within 7 days of the run start and
+    whose `comments_synced_on` is before the run start (a resumed cursor stays idempotent; a link of a repository on two boards
+    is read once; this is not the missing phase's `last_synced_on` rule). `ListIssueComments` 100 a page until a short page,
+    capped at 200 pages (a cap hit is a failure, nothing written); an issue too big to read in one call's whole budget is skipped and counted in `failed` each run. Incremental: `since` = `comments_synced_on` - 5 min; a
+    **full** pass (no `since`) when `comments_full_synced_on` is NULL or at least 23 h old. Comments by the bot logins are
+    skipped as the webhook skips them (their ids still count as seen). One transaction per issue
+    (`SyncGitHubComments`) under the link lock: an unknown id goes through `InsertGitHubComment` (adoption of a portal echo
+    kept; an adopted echo is not counted), a known one with a strictly newer `updated_at` is edited with history, a deleted
+    one is left. A full pass soft-deletes GITHUB-origin comments missing from GitHub, only when every page was read, never
+    PORTAL refs. The watermarks move to the run start only after all pages were read and written, so a failed or partial
+    read changes nothing. When anything was written the issue is converged (the SLA facts read a comment's GitHub
+    `created_at`). Counters `commentsChecked/Inserted/Updated/Deleted`. The comment writers (webhook and this phase) take
+    the link lock first, so they cannot deadlock. **Run lock:** a call holds a session advisory lock for its whole run; a
+    second call gets 409 `reconcile_in_progress` (data safety does not depend on it; it saves GitHub budget).
   - **Known limits.** A board item whose history read failed is counted in `failed` and its link is rechecked in the
     missing phase, where it counts as not on the board for that run. Items added to or removed from a board between
-    two calls can shift the page offset, so a status correction may wait for the next day's run. The REST board
+    two calls can shift the page offset, so a status correction may wait for the next hourly run. The REST board
     listing does not return archived items (checked live: also not with `q=is:archived`), so an archived item is covered
     only by the missing phase, which refreshes its issue fields, not its board status.
   - `POST /product-work-items/backfill` `{owner, repository, dryRun, cursor?, maxIssues?, sinceDays?}` is an operator's
@@ -13443,7 +13458,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   Permanent (FAILED): GitHub status (`X-GitHub-Status`, else the engineering entity's own) 404, 410, 422, 403 without
   Retry-After, or an engineering entity 400; anything else retries at min(30s*2^(n-1), 1h), at least Retry-After, and gives
   up (FAILED "gave up after 24 h") once `window_started_on` is 24 h old; Retry puts FAILED back with a fresh window.
-  **Echo:** `InsertGitHubComment` (webhook created/edited/deleted of an unknown comment, backfill, reconciliation) first
+  **Echo:** `InsertGitHubComment` (webhook created/edited/deleted of an unknown comment, backfill, the reconcile comments phase) first
   calls `AdoptPendingPortalComment`: a PORTAL ref with no GitHub id on the same work item whose command body equals the
   GitHub body (line endings compared as LF) takes the GitHub id and its command becomes DELIVERED (PENDING or FAILED); no
   second comment is inserted. Needs no bot-login list. The old `github_outbound_queue` is not involved (trigger 0206 acts on
@@ -13461,9 +13476,9 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   event of its own rebuilds. **On the webhook path they run asynchronously** (a goroutine over `WithoutCancel`, one 30 s
   timeout for all steps of a delivery, SLA step then tag rule, at most 8 at once, a delivery waits 1 s for a slot and then
   drops its follow-up with a warning; nothing waits for them at shutdown). They are best effort, an error is logged and
-  never fails the delivery, and a dropped or failed one is **repaired by the daily reconcile**, which for every ACTIVE
+  never fails the delivery, and a dropped or failed one is **repaired by the hourly reconcile**, which for every ACTIVE
   linked issue it visits (board items and the missing-link refresh), changed or not, rebuilds the clocks, revises them
-  (old-priority clock cancelled, missing one registered back-dated) and runs the tag rule. Backfill registers the clocks
+  (old-priority clock cancelled, missing one registered back-dated) and runs the tag rule; `RewriteClock` skips a row whose values are unchanged (`sla` is audited per column, so an unchanged hourly rewrite would log churn). Backfill registers the clocks
   of a created issue and converges a known one it fills; both run synchronously inside their own time budget. A duplicate
   delivery is refused before any of this. The read model: summaries and the detail carry `sla` (state, consumed,
   remaining, budget, running, paused-since, from the newest started, not cancelled RESOLUTION clock; the budget is the

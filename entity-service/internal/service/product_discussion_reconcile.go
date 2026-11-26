@@ -43,12 +43,25 @@ import (
 // of running into the deadline, and stops at once on an engineering 429.
 //
 // Known limits:
+//   - One call at a time, by a session advisory lock (409 reconcile_in_progress for
+//     the second). Data safety does not depend on it (per-issue writes take the link
+//     lock and comment ids are unique); it keeps two runs from spending the GitHub
+//     budget twice.
+//   - The comments phase reads only ACTIVE links that are open or were closed within
+//     a week of the run start. A comment deleted on GitHub is removed here only by a
+//     full pass (every 23 hours) that read every page; an edit or a new comment is
+//     found by the next hourly pass. A comment that GitHub lists but the portal's own
+//     logins wrote is never mirrored, as the webhook does not.
+//   - An issue whose comments cannot all be read in one call (a call's whole budget, with
+//     100 a page and REQUEST_TIMEOUT 60 s that is thousands of comments) is skipped and
+//     counted in failed on every run; nothing is written for it. Fewer than that, or a
+//     link that is not the call's first unit, resumes in the next call instead.
 //   - A board item whose history read failed is counted as failed and its link is
 //     rechecked in the missing phase of the same run, where it counts as not on
 //     the board for that run.
 //   - The board listing is paged by an offset, so items added to or removed from a
 //     board between two calls can shift the page: an item may be skipped by this
-//     run, and its status correction then waits for the next day's run.
+//     run, and its status correction then waits for the next hourly run.
 //   - The REST board listing does not return archived items (an archived item is
 //     omitted, also when asking for archived ones), so an archived item is covered
 //     only by the missing phase, which refreshes its issue fields but not a board
@@ -60,6 +73,17 @@ const (
 	reconcilePageSize = 100
 	// reconcileMissingBatch is how many not-seen links are read from the database at once.
 	reconcileMissingBatch = 50
+	// reconcileCommentPageSize and reconcileMaxCommentPages bound one issue's comment read;
+	// a read that reaches the cap without a short page is a failure, never a partial result.
+	reconcileCommentPageSize = 100
+	reconcileMaxCommentPages = 200
+	// commentSyncSinceOverlap is how far before the last comment pass an incremental read
+	// starts, so a comment written while that pass ran is not missed.
+	commentSyncSinceOverlap = 5 * time.Minute
+	// commentFullSyncEvery: a full pass (all pages, no since, deletions applied) runs when
+	// the last one is older than this. 23 h, not 24, so an hourly run's start-time jitter
+	// does not push the daily full pass one run later each day.
+	commentFullSyncEvery = 23 * time.Hour
 
 	backfillDefaultMaxIssues = 25
 	backfillMaxIssues        = 100
@@ -81,10 +105,11 @@ const (
 	// defaultRetryAfter is told to the caller when a 429 carried no Retry-After.
 	defaultRetryAfter = 60 * time.Second
 
-	phaseItems   = "items"
-	phaseMissing = "missing"
-	phaseOpen    = "open"
-	phaseClosed  = "closed"
+	phaseItems    = "items"
+	phaseMissing  = "missing"
+	phaseComments = "comments"
+	phaseOpen     = "open"
+	phaseClosed   = "closed"
 )
 
 // ProductDiscussionSyncService reconciles linked product discussions with GitHub and
@@ -243,6 +268,14 @@ func (s *productDiscussionSync) Reconcile(ctx context.Context, req domain.Produc
 	case limit > reconcileMaxLimit:
 		limit = reconcileMaxLimit
 	}
+	release, ok, err := s.repo.TryReconcileLock(ctx)
+	if err != nil {
+		return resp, err
+	}
+	if !ok {
+		return resp, &apierror.ConflictError{Msg: "another reconciliation call is running; call again shortly.", Code: apierror.CodeReconcileInProgress}
+	}
+	defer release()
 	var cur reconcileCursor
 	if req.Cursor != "" {
 		if err := decodeSyncCursor(req.Cursor, &cur); err != nil {
@@ -307,7 +340,7 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 		c.Phase, c.After, c.Offset, c.LastID = phase, after, offset, lastID
 		return &c
 	}
-	if pos.Phase != phaseMissing {
+	if pos.Phase == "" || pos.Phase == phaseItems {
 		after, offset := pos.After, pos.Offset
 	pages:
 		for {
@@ -348,15 +381,49 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 		}
 	}
 
-	lastID := pos.LastID
-	if pos.Phase != phaseMissing {
-		lastID = ""
+	if pos.Phase != phaseComments {
+		lastID := ""
+		if pos.Phase == phaseMissing {
+			lastID = pos.LastID
+		}
+	missing:
+		for {
+			if run.stop(ctx) {
+				return resume(phaseMissing, "", 0, lastID), 0, nil
+			}
+			links, err := s.repo.ListLinksNotSeen(ctx, b.Owner, b.ProjectNumber, pos.Started, lastID, reconcileMissingBatch)
+			if err != nil {
+				return nil, 0, err
+			}
+			if len(links) == 0 {
+				break missing
+			}
+			for _, l := range links {
+				if run.stop(ctx) {
+					return resume(phaseMissing, "", 0, lastID), 0, nil
+				}
+				run.work++
+				wait, err := s.refreshMissingLink(ctx, run, l)
+				if err != nil {
+					return nil, 0, err
+				}
+				if wait > 0 {
+					return resume(phaseMissing, "", 0, lastID), wait, nil
+				}
+				lastID = l.WorkItemID
+			}
+		}
+	}
+
+	lastID := ""
+	if pos.Phase == phaseComments {
+		lastID = pos.LastID
 	}
 	for {
 		if run.stop(ctx) {
-			return resume(phaseMissing, "", 0, lastID), 0, nil
+			return resume(phaseComments, "", 0, lastID), 0, nil
 		}
-		links, err := s.repo.ListLinksNotSeen(ctx, b.Owner, b.ProjectNumber, pos.Started, lastID, reconcileMissingBatch)
+		links, err := s.repo.ListLinksForCommentSync(ctx, b.Owner, b.ProjectNumber, pos.Started, lastID, reconcileMissingBatch)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -365,19 +432,108 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 		}
 		for _, l := range links {
 			if run.stop(ctx) {
-				return resume(phaseMissing, "", 0, lastID), 0, nil
+				return resume(phaseComments, "", 0, lastID), 0, nil
 			}
 			run.work++
-			wait, err := s.refreshMissingLink(ctx, run, l)
+			wait, again, err := s.syncComments(ctx, run, l, pos.Started)
 			if err != nil {
 				return nil, 0, err
 			}
 			if wait > 0 {
-				return resume(phaseMissing, "", 0, lastID), wait, nil
+				return resume(phaseComments, "", 0, lastID), wait, nil
+			}
+			if again {
+				return resume(phaseComments, "", 0, lastID), 0, nil
 			}
 			lastID = l.WorkItemID
 		}
 	}
+}
+
+// syncComments mirrors the comments a missed webhook left out of one linked issue: new
+// ones, edits and, on a full pass, deletions. Every page is read before anything is
+// written, so a partial read never deletes and never moves a watermark. wait is set on
+// a 429, again when the call's budget ran low or its context ended mid-link and the
+// link is not the first unit of the call (the next call starts with it, with a fresh
+// budget). A link that is the first unit (run.work == 1) already had a whole call's
+// budget: when that is not enough to read it, it is skipped (WARN, counted in failed,
+// nothing written, returned with again false so the cursor moves past it), as the
+// same cursor would otherwise come back every call and nothing behind it would be read.
+func (s *productDiscussionSync) syncComments(ctx context.Context, run *reconcileRun, l repository.CommentSyncLink, started time.Time) (wait time.Duration, again bool, err error) {
+	full := l.CommentsFullSyncedOn == nil || started.Sub(*l.CommentsFullSyncedOn) >= commentFullSyncEvery
+	since := ""
+	if !full && l.CommentsSyncedOn != nil {
+		since = l.CommentsSyncedOn.Add(-commentSyncSinceOverlap).UTC().Format(time.RFC3339)
+	}
+	// tooBig ends the read of a link that had a whole call's budget and did not fit.
+	tooBig := func(pages int) (time.Duration, bool, error) {
+		slog.WarnContext(ctx, "product discussion reconcile: an issue's comments did not fit in one call; skipped this run",
+			"workItemId", l.WorkItemID, "pages", pages)
+		run.resp.Failed++
+		return 0, false, nil
+	}
+	var read []engineeringentity.IssueComment
+	for page := 1; ; page++ {
+		if page > 1 && run.budget.low(ctx) {
+			if run.work > 1 {
+				return 0, true, nil
+			}
+			return tooBig(page - 1)
+		}
+		if page > reconcileMaxCommentPages {
+			slog.WarnContext(ctx, "product discussion reconcile: an issue has too many comment pages; nothing is written for it",
+				"workItemId", l.WorkItemID, "pages", reconcileMaxCommentPages)
+			run.resp.Failed++
+			return 0, false, nil
+		}
+		batch, err := s.eng.ListIssueComments(ctx, l.Owner, l.Owner, l.Repository, l.IssueNumber,
+			engineeringentity.ListCommentsQuery{Since: since, PerPage: reconcileCommentPageSize, Page: page})
+		if err != nil {
+			if w, ok := rateLimited(err); ok {
+				return w, false, nil
+			}
+			if ctx.Err() != nil {
+				if run.work > 1 {
+					return 0, true, nil
+				}
+				return tooBig(page - 1)
+			}
+			slog.WarnContext(ctx, "product discussion reconcile: reading an issue's comments failed; nothing is written for it",
+				"workItemId", l.WorkItemID, "page", page, "err", err)
+			run.resp.Failed++
+			return 0, false, nil
+		}
+		read = append(read, batch...)
+		if len(batch) < reconcileCommentPageSize {
+			break
+		}
+	}
+	run.resp.CommentsChecked += len(read)
+	seen := make([]int64, 0, len(read))
+	var in []repository.GitHubCommentInput
+	for _, c := range read {
+		seen = append(seen, c.ID)
+		// The portal's own comments are skipped exactly as the webhook skips them.
+		if c.AuthorLogin != nil && isBotLogin(s.bots, *c.AuthorLogin) {
+			continue
+		}
+		in = append(in, githubCommentFromClient(l.WorkItemID, c))
+	}
+	res, err := s.repo.SyncGitHubComments(ctx, repository.CommentSyncParams{
+		WorkItemID: l.WorkItemID, Comments: in, Full: full, SeenIDs: seen, SyncedAt: started})
+	if err != nil {
+		slog.ErrorContext(ctx, "product discussion reconcile: mirroring an issue's comments failed", "workItemId", l.WorkItemID, "err", err)
+		run.resp.Failed++
+		return 0, false, nil
+	}
+	run.resp.CommentsInserted += res.Inserted
+	run.resp.CommentsUpdated += res.Updated
+	run.resp.CommentsDeleted += res.Deleted
+	if res.Inserted+res.Updated+res.Deleted > 0 {
+		// Converge: the SLA facts read a comment's GitHub created_at.
+		s.afterReconcile(ctx, l.WorkItemID)
+	}
+	return 0, false, nil
 }
 
 // reconcileItem compares one board item with the link it belongs to.
@@ -948,16 +1104,10 @@ func (s *productDiscussionSync) readComments(ctx context.Context, run *backfillR
 			return nil, err
 		}
 		for _, c := range batch {
-			if c.AuthorLogin != nil && s.bots[strings.ToLower(strings.TrimSpace(*c.AuthorLogin))] {
+			if c.AuthorLogin != nil && isBotLogin(s.bots, *c.AuthorLogin) {
 				continue // the portal's own comment, mirrored from the portal, not from GitHub
 			}
-			in := repository.GitHubCommentInput{GitHubCommentID: c.ID, Body: c.Body, UpdatedOn: parseRFC3339(c.UpdatedAt)}
-			if c.AuthorLogin != nil {
-				in.Author = *c.AuthorLogin
-			}
-			if t := parseRFC3339(c.CreatedAt); t != nil {
-				in.CreatedOn = *t
-			}
+			in := githubCommentFromClient("", c)
 			out = append(out, in)
 		}
 		if len(batch) < backfillCommentPageSize {

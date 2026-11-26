@@ -343,6 +343,10 @@ type ProductDiscussionReconcileResponse struct {
 	LinksUpdated        int    `json:"linksUpdated"`
 	StatusEventsWritten int    `json:"statusEventsWritten"`
 	NotOnBoard          int    `json:"notOnBoard"`
+	CommentsChecked     int    `json:"commentsChecked"`
+	CommentsInserted    int    `json:"commentsInserted"`
+	CommentsUpdated     int    `json:"commentsUpdated"`
+	CommentsDeleted     int    `json:"commentsDeleted"`
 	Failed              int    `json:"failed"`
 	NextCursor          string `json:"nextCursor"`
 	More                bool   `json:"more"`

@@ -10066,7 +10066,22 @@ paths:
         `nextCursor` and `more`; call again with the cursor until `more` is false. On an engineering
         429 the call stops at once with `retryAfterSeconds` and the cursor. A pass that finds nothing
         to change writes only `last_synced_on` of the links it saw. For an internal service credential
-        (a client in M2M_CLIENT_IDS); its caller is csm-scheduled-tasks.
+        (a client in M2M_CLIENT_IDS); its caller is csm-scheduled-tasks, hourly.
+
+        A third per-board phase, comments, follows items and missing and mirrors the GitHub comments a
+        missed webhook left out: new comments, edits and, on a daily full pass, deletions. It reads
+        every ACTIVE link of the board's repositories that is open or was closed within 7 days of the
+        run start and has not been comment-synced by this run yet. A pass is incremental, reading
+        comments updated since the link's last comment pass minus 5 minutes, until the last full pass
+        is older than 23 hours; the full pass reads every comment and soft-deletes the GITHUB-origin
+        comments GitHub no longer lists (never a portal comment), and only after every page was read.
+        Comments of the portal's own bot logins are skipped, as the webhook skips them. The link's
+        watermarks (`comments_synced_on`, `comments_full_synced_on`) move to the run start only after
+        all pages were read and written; a failed read changes nothing and counts in `failed`. Each
+        issue is one transaction under its link lock, and the SLA clocks are rebuilt when a comment
+        was written (`commentsChecked`, `commentsInserted`, `commentsUpdated`, `commentsDeleted`).
+
+        One call runs at a time (a session advisory lock): a second one gets 409 `reconcile_in_progress`.
       operationId: reconcileProductWorkItems
       security:
         - clientAssertion: []
@@ -10097,6 +10112,12 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         "403":
           description: Caller is not an internal service credential (a user token is refused).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "409":
+          description: Another reconciliation call is running (errorCode `reconcile_in_progress`); nothing was done, call again shortly.
           content:
             application/json:
               schema:
@@ -46417,7 +46438,7 @@ components:
           description: The most board items and linked issues one call works on.
     ProductDiscussionReconcileResponse:
       type: object
-      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, failed, nextCursor, more]
+      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, commentsInserted, commentsUpdated, commentsDeleted, failed, nextCursor, more]
       properties:
         boards:
           type: integer
@@ -46434,6 +46455,18 @@ components:
         notOnBoard:
           type: integer
           description: Linked issues of a board's repositories the board listing did not show, refreshed from the issue itself.
+        commentsChecked:
+          type: integer
+          description: GitHub comments the comments phase read (every page of every issue it finished).
+        commentsInserted:
+          type: integer
+          description: Comments a missed webhook left out, stored now (an adopted portal comment is not counted).
+        commentsUpdated:
+          type: integer
+          description: Stored comments whose body GitHub changed (an edit history row is written).
+        commentsDeleted:
+          type: integer
+          description: GITHUB-origin comments soft-deleted because a full pass no longer found them on GitHub.
         failed:
           type: integer
           description: Boards or issues that could not be processed (the cause is logged; the next run tries again).

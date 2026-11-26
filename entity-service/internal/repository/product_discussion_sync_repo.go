@@ -841,6 +841,11 @@ func (r *productDiscussionSyncRepo) MirrorGitHubComment(ctx context.Context, in 
 		if err := claimDeliveryInTx(ctx, tx); err != nil {
 			return CommentOutcome{}, err
 		}
+		// Writers of one issue take the link lock first, so the webhook and the
+		// reconcile comment pass cannot deadlock.
+		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
+			return CommentOutcome{}, err
+		}
 		id, inserted, err := InsertGitHubComment(ctx, tx, in)
 		if err != nil {
 			return CommentOutcome{}, err
@@ -859,65 +864,75 @@ func (r *productDiscussionSyncRepo) UpdateGitHubComment(ctx context.Context, in 
 		if err := claimDeliveryInTx(ctx, tx); err != nil {
 			return CommentOutcome{}, err
 		}
-		var (
-			out        CommentOutcome
-			content    *string
-			deletedOn  *time.Time
-			refUpdated *time.Time
-		)
-		err := tx.QueryRow(ctx, `
-			SELECT c.id::TEXT, c.content, ref.deleted_on, ref.github_updated_on
-			  FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
-			 WHERE ref.github_comment_id = $1 FOR UPDATE OF c`, in.GitHubCommentID).Scan(&out.CommentID, &content, &deletedOn, &refUpdated)
-		if errors.Is(err, pgx.ErrNoRows) {
-			// An edit of a comment this side never saw (made before the link existed, or a
-			// missed delivery): record it as it now reads.
-			id, inserted, err := InsertGitHubComment(ctx, tx, in)
-			if err != nil {
-				return CommentOutcome{}, err
-			}
-			out = CommentOutcome{CommentID: id, Inserted: inserted, Skipped: !inserted}
-			return out, touchLink(ctx, tx, in.WorkItemID, nil)
+		// Link lock first (see MirrorGitHubComment).
+		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
+			return CommentOutcome{}, err
 		}
-		if err != nil {
-			return out, fmt.Errorf("read github comment: %w", err)
-		}
-		if deletedOn != nil || (in.UpdatedOn != nil && refUpdated != nil && in.UpdatedOn.Before(*refUpdated)) {
-			out.Skipped = true
-			return out, nil
-		}
-		editedAt := time.Now().UTC()
-		if in.UpdatedOn != nil {
-			editedAt = *in.UpdatedOn
-		}
-		editor := in.Editor
-		if editor == "" {
-			editor = in.Author
-		}
-		if content == nil || *content != in.Body {
-			old := ""
-			if content != nil {
-				old = *content
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO comment_edit_history (comment_id, body, edited_by, edited_at) VALUES ($1::uuid, $2, $3, $4)`,
-				out.CommentID, old, truncateColumn(editor, githubCommentAuthorSize), editedAt); err != nil {
-				return out, fmt.Errorf("record github comment edit: %w", err)
-			}
-			if _, err := tx.Exec(ctx, `UPDATE comment SET content = $2, last_edited_at = $3 WHERE id = $1::uuid`,
-				out.CommentID, in.Body, editedAt); err != nil {
-				return out, fmt.Errorf("update github comment: %w", err)
-			}
-			out.Updated = true
-		} else {
-			out.Skipped = true
-		}
-		if _, err := tx.Exec(ctx, `UPDATE comment_github_ref SET github_updated_on = $2 WHERE github_comment_id = $1`,
-			in.GitHubCommentID, editedAt); err != nil {
-			return out, fmt.Errorf("update github comment ref: %w", err)
-		}
-		return out, touchLink(ctx, tx, in.WorkItemID, nil)
+		return updateGitHubCommentInTx(ctx, tx, in)
 	})
+}
+
+// updateGitHubCommentInTx is UpdateGitHubComment's body for a transaction that
+// holds the link lock (the reconcile comment pass shares it).
+func updateGitHubCommentInTx(ctx context.Context, tx pgx.Tx, in GitHubCommentInput) (CommentOutcome, error) {
+	var (
+		out        CommentOutcome
+		content    *string
+		deletedOn  *time.Time
+		refUpdated *time.Time
+	)
+	err := tx.QueryRow(ctx, `
+		SELECT c.id::TEXT, c.content, ref.deleted_on, ref.github_updated_on
+		  FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
+		 WHERE ref.github_comment_id = $1 FOR UPDATE OF c`, in.GitHubCommentID).Scan(&out.CommentID, &content, &deletedOn, &refUpdated)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// An edit of a comment this side never saw (made before the link existed, or a
+		// missed delivery): record it as it now reads.
+		id, inserted, err := InsertGitHubComment(ctx, tx, in)
+		if err != nil {
+			return CommentOutcome{}, err
+		}
+		out = CommentOutcome{CommentID: id, Inserted: inserted, Skipped: !inserted}
+		return out, touchLink(ctx, tx, in.WorkItemID, nil)
+	}
+	if err != nil {
+		return out, fmt.Errorf("read github comment: %w", err)
+	}
+	if deletedOn != nil || (in.UpdatedOn != nil && refUpdated != nil && in.UpdatedOn.Before(*refUpdated)) {
+		out.Skipped = true
+		return out, nil
+	}
+	editedAt := time.Now().UTC()
+	if in.UpdatedOn != nil {
+		editedAt = *in.UpdatedOn
+	}
+	editor := in.Editor
+	if editor == "" {
+		editor = in.Author
+	}
+	if content == nil || *content != in.Body {
+		old := ""
+		if content != nil {
+			old = *content
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO comment_edit_history (comment_id, body, edited_by, edited_at) VALUES ($1::uuid, $2, $3, $4)`,
+			out.CommentID, old, truncateColumn(editor, githubCommentAuthorSize), editedAt); err != nil {
+			return out, fmt.Errorf("record github comment edit: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE comment SET content = $2, last_edited_at = $3 WHERE id = $1::uuid`,
+			out.CommentID, in.Body, editedAt); err != nil {
+			return out, fmt.Errorf("update github comment: %w", err)
+		}
+		out.Updated = true
+	} else {
+		out.Skipped = true
+	}
+	if _, err := tx.Exec(ctx, `UPDATE comment_github_ref SET github_updated_on = $2 WHERE github_comment_id = $1`,
+		in.GitHubCommentID, editedAt); err != nil {
+		return out, fmt.Errorf("update github comment ref: %w", err)
+	}
+	return out, touchLink(ctx, tx, in.WorkItemID, nil)
 }
 
 // DeleteGitHubComment implements ProductDiscussionSyncRepository. The comment table's
@@ -931,31 +946,41 @@ func (r *productDiscussionSyncRepo) DeleteGitHubComment(ctx context.Context, in 
 		if err := claimDeliveryInTx(ctx, tx); err != nil {
 			return CommentOutcome{}, err
 		}
-		var out CommentOutcome
-		var deletedOn *time.Time
-		err := tx.QueryRow(ctx, `
-			SELECT c.id::TEXT, ref.deleted_on FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
-			 WHERE ref.github_comment_id = $1 FOR UPDATE OF c`, in.GitHubCommentID).Scan(&out.CommentID, &deletedOn)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			if out.CommentID, out.Inserted, err = InsertGitHubComment(ctx, tx, in); err != nil {
-				return out, err
-			}
-		case err != nil:
-			return out, fmt.Errorf("read github comment: %w", err)
-		case deletedOn != nil:
-			out.Skipped = true
-			return out, nil
+		// Link lock first (see MirrorGitHubComment).
+		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
+			return CommentOutcome{}, err
 		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE comment SET deleted_at = COALESCE(deleted_at, NOW()), deleted_by = COALESCE(deleted_by, $2) WHERE id = $1::uuid`,
-			out.CommentID, truncateColumn(by, githubCommentAuthorSize)); err != nil {
-			return out, fmt.Errorf("soft-delete github comment: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE comment_github_ref SET deleted_on = NOW() WHERE github_comment_id = $1`, in.GitHubCommentID); err != nil {
-			return out, fmt.Errorf("mark github comment ref deleted: %w", err)
-		}
-		out.Updated = !out.Inserted
-		return out, touchLink(ctx, tx, in.WorkItemID, nil)
+		return deleteGitHubCommentInTx(ctx, tx, in, by)
 	})
+}
+
+// deleteGitHubCommentInTx is DeleteGitHubComment's body for a transaction that
+// holds the link lock (the reconcile comment pass shares it).
+func deleteGitHubCommentInTx(ctx context.Context, tx pgx.Tx, in GitHubCommentInput, by string) (CommentOutcome, error) {
+	var out CommentOutcome
+	var deletedOn *time.Time
+	err := tx.QueryRow(ctx, `
+		SELECT c.id::TEXT, ref.deleted_on FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
+		 WHERE ref.github_comment_id = $1 FOR UPDATE OF c`, in.GitHubCommentID).Scan(&out.CommentID, &deletedOn)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if out.CommentID, out.Inserted, err = InsertGitHubComment(ctx, tx, in); err != nil {
+			return out, err
+		}
+	case err != nil:
+		return out, fmt.Errorf("read github comment: %w", err)
+	case deletedOn != nil:
+		out.Skipped = true
+		return out, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE comment SET deleted_at = COALESCE(deleted_at, NOW()), deleted_by = COALESCE(deleted_by, $2) WHERE id = $1::uuid`,
+		out.CommentID, truncateColumn(by, githubCommentAuthorSize)); err != nil {
+		return out, fmt.Errorf("soft-delete github comment: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `UPDATE comment_github_ref SET deleted_on = NOW() WHERE github_comment_id = $1`, in.GitHubCommentID); err != nil {
+		return out, fmt.Errorf("mark github comment ref deleted: %w", err)
+	}
+	out.Updated = !out.Inserted
+	return out, touchLink(ctx, tx, in.WorkItemID, nil)
 }
