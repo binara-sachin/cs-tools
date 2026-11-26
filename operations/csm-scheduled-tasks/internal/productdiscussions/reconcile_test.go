@@ -17,14 +17,49 @@
 package productdiscussions
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/schedule"
 )
+
+const (
+	testSchedule    = "0 * * * *"
+	testCallTimeout = 2 * time.Minute
+)
+
+// testPeriod is the period the engine would have claimed: hourly, so the run's
+// deadline is 10:59.
+var testPeriod = time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+
+// fakeClock is the run's clock; its sleep advances it.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time { return c.t }
+
+func (c *fakeClock) sleep(_ context.Context, d time.Duration) error {
+	c.t = c.t.Add(d)
+	return nil
+}
+
+func periodCtx() context.Context { return schedule.WithPeriod(context.Background(), testPeriod) }
+
+// handler builds the handler under test with a fake clock at 10:00 and sleep
+// replaced by the given one (the clock's own when nil).
+func handler(r Reconciler, sleep sleepFunc) func(ctx context.Context) error {
+	c := &fakeClock{t: testPeriod}
+	if sleep == nil {
+		sleep = c.sleep
+	}
+	return runReconcile(r, testSchedule, testCallTimeout, 0, sleep, c.now)
+}
 
 type fakeReconciler struct {
 	pages    []response
@@ -56,7 +91,7 @@ func TestRunReconcile_FollowsTheCursorToTheEnd(t *testing.T) {
 		{NotOnBoard: 4, NextCursor: "c3", More: true},
 		{ItemsChecked: 7},
 	}}
-	if err := RunReconcile(f)(context.Background()); err != nil {
+	if err := handler(f, nil)(periodCtx()); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if strings.Join(f.cursors, ",") != ",c1,c2,c3" {
@@ -74,7 +109,7 @@ func TestRunReconcile_FailuresFailTheRun(t *testing.T) {
 		{ItemsChecked: 5, Failed: 1, NextCursor: "c1", More: true},
 		{Failed: 2},
 	}}
-	err := RunReconcile(f)(context.Background())
+	err := handler(f, nil)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "3 board(s) or issue(s) failed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -97,7 +132,7 @@ func TestRunReconcile_ShortRateLimitIsWaitedOutAndTheRunContinues(t *testing.T) 
 		{ItemsChecked: 9},
 	}}
 	s := &sleeps{}
-	if err := runReconcile(f, s.sleep)(context.Background()); err != nil {
+	if err := handler(f, s.sleep)(periodCtx()); err != nil {
 		t.Fatalf("a short rate limit is not a failure: %v", err)
 	}
 	if f.requests != 3 || strings.Join(f.cursors, ",") != ",c1,c2" || len(s.waited) != 1 || s.waited[0] != 120*time.Second {
@@ -105,7 +140,7 @@ func TestRunReconcile_ShortRateLimitIsWaitedOutAndTheRunContinues(t *testing.T) 
 	}
 	// Failures seen before still fail the run.
 	f = &fakeReconciler{pages: []response{{Failed: 1, NextCursor: "c1", More: true}, {RetryAfterSeconds: 5, NextCursor: "c2", More: true}, {}}}
-	if err := runReconcile(f, (&sleeps{}).sleep)(context.Background()); err == nil {
+	if err := handler(f, (&sleeps{}).sleep)(periodCtx()); err == nil {
 		t.Error("a failure before the rate limit must still be reported")
 	}
 }
@@ -115,7 +150,7 @@ func TestRunReconcile_LongOrRepeatedRateLimitFailsTheRunWithItsPosition(t *testi
 	// Longer than 15 minutes: no wait at all.
 	f := &fakeReconciler{pages: []response{{ItemsChecked: 40, NextCursor: cur, More: true, RetryAfterSeconds: 901}}}
 	s := &sleeps{}
-	err := runReconcile(f, s.sleep)(context.Background())
+	err := handler(f, s.sleep)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "example-org/7") || !strings.Contains(err.Error(), "40 items checked") || len(s.waited) != 0 {
 		t.Fatalf("err = %v waited = %v", err, s.waited)
 	}
@@ -127,7 +162,7 @@ func TestRunReconcile_LongOrRepeatedRateLimitFailsTheRunWithItsPosition(t *testi
 		{ItemsChecked: 1, NextCursor: "c4", More: true, RetryAfterSeconds: 10},
 	}}
 	s = &sleeps{}
-	err = runReconcile(f, s.sleep)(context.Background())
+	err = handler(f, s.sleep)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "c4") || len(s.waited) != 3 || s.waited[0] != 900*time.Second || f.requests != 4 {
 		t.Fatalf("err = %v waited = %v calls = %d", err, s.waited, f.requests)
 	}
@@ -135,9 +170,9 @@ func TestRunReconcile_LongOrRepeatedRateLimitFailsTheRunWithItsPosition(t *testi
 
 func TestRunReconcile_WaitEndsWithTheContext(t *testing.T) {
 	f := &fakeReconciler{pages: []response{{NextCursor: "c1", More: true, RetryAfterSeconds: 60}}}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(periodCtx())
 	cancel()
-	err := RunReconcile(f)(ctx)
+	err := runReconcile(f, testSchedule, testCallTimeout, 0, sleepContext, (&fakeClock{t: testPeriod}).now)(ctx)
 	if err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -145,16 +180,16 @@ func TestRunReconcile_WaitEndsWithTheContext(t *testing.T) {
 
 func TestRunReconcile_StopsOnAnErrorOrNoProgress(t *testing.T) {
 	f := &fakeReconciler{err: errors.New("entity-service down")}
-	if err := RunReconcile(f)(context.Background()); err == nil || !strings.Contains(err.Error(), "entity-service down") {
+	if err := handler(f, nil)(periodCtx()); err == nil || !strings.Contains(err.Error(), "entity-service down") {
 		t.Errorf("err = %v", err)
 	}
 	f = &fakeReconciler{pages: []response{{}}}
-	if err := RunReconcile(f)(context.Background()); err != nil {
+	if err := handler(f, nil)(periodCtx()); err != nil {
 		t.Errorf("a first answer with nothing left: err = %v", err)
 	}
 	for _, next := range []string{"c1", ""} {
 		f = &fakeReconciler{pages: []response{{ItemsChecked: 3, NextCursor: "c1", More: true}, {ItemsChecked: 2, NextCursor: next, More: true}}}
-		if err := RunReconcile(f)(context.Background()); err == nil || !strings.Contains(err.Error(), "no progress") {
+		if err := handler(f, nil)(periodCtx()); err == nil || !strings.Contains(err.Error(), "no progress") {
 			t.Errorf("cursor %q after a call that moved: err = %v", next, err)
 		}
 	}
@@ -163,7 +198,7 @@ func TestRunReconcile_StopsOnAnErrorOrNoProgress(t *testing.T) {
 // more is the only end signal: a last call with a cursor but more unset ends the run.
 func TestRunReconcile_MoreUnsetEndsTheRun(t *testing.T) {
 	f := &fakeReconciler{pages: []response{{NextCursor: "c1", More: true}, {NextCursor: "c2"}}}
-	if err := RunReconcile(f)(context.Background()); err != nil {
+	if err := handler(f, nil)(periodCtx()); err != nil {
 		t.Fatalf("err = %v", err)
 	}
 	if f.requests != 2 {
@@ -173,7 +208,7 @@ func TestRunReconcile_MoreUnsetEndsTheRun(t *testing.T) {
 
 func TestRunReconcile_StopsAtTheCallCap(t *testing.T) {
 	f := &endlessReconciler{}
-	err := RunReconcile(f)(context.Background())
+	err := handler(f, nil)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "still more") || f.calls != maxPages {
 		t.Fatalf("err = %v after %d calls", err, f.calls)
 	}
@@ -184,4 +219,107 @@ type endlessReconciler struct{ calls int }
 func (e *endlessReconciler) ProductDiscussionReconcile(context.Context, []byte) ([]byte, error) {
 	e.calls++
 	return json.Marshal(response{ItemsChecked: 1, NextCursor: string(rune('a' + e.calls%2)), More: true, Boards: e.calls})
+}
+
+func TestRunDeadline_FromThePeriod(t *testing.T) {
+	got, err := runDeadline(schedule.WithPeriod(context.Background(), testPeriod), "0 * * * *", testPeriod.Add(5*time.Minute), testCallTimeout)
+	if want := time.Date(2026, 1, 5, 10, 59, 0, 0, time.UTC); err != nil || !got.Equal(want) {
+		t.Errorf("hourly: deadline = %v, %v; want %v", got, err, want)
+	}
+	period := time.Date(2026, 1, 5, 1, 0, 0, 0, time.UTC)
+	got, err = runDeadline(schedule.WithPeriod(context.Background(), period), "0 1 * * *", period, testCallTimeout)
+	if want := time.Date(2026, 1, 6, 0, 59, 0, 0, time.UTC); err != nil || !got.Equal(want) {
+		t.Errorf("daily: deadline = %v, %v; want %v", got, err, want)
+	}
+	if _, err := runDeadline(periodCtx(), "not a cron", testPeriod, testCallTimeout); err == nil {
+		t.Error("an invalid expression must be an error")
+	}
+}
+
+func TestRunDeadline_RunNowSkipsATooCloseSlot(t *testing.T) {
+	now := time.Date(2026, 1, 5, 10, 58, 30, 0, time.UTC)
+	got, err := runDeadline(context.Background(), "0 * * * *", now, 2*time.Minute)
+	if want := time.Date(2026, 1, 5, 11, 59, 0, 0, time.UTC); err != nil || !got.Equal(want) {
+		t.Errorf("deadline = %v, %v; want %v", got, err, want)
+	}
+}
+
+// tickingReconciler advances the clock by step on every call, as a slow call would.
+type tickingReconciler struct {
+	inner *fakeReconciler
+	clock *fakeClock
+	step  time.Duration
+}
+
+func (r *tickingReconciler) ProductDiscussionReconcile(ctx context.Context, body []byte) ([]byte, error) {
+	r.clock.t = r.clock.t.Add(r.step)
+	return r.inner.ProductDiscussionReconcile(ctx, body)
+}
+
+func TestRunReconcile_StopsBeforeTheDeadline(t *testing.T) {
+	cur := base64.RawURLEncoding.EncodeToString([]byte(`{"o":"example-org","b":7,"p":"items"}`))
+	c := &fakeClock{t: testPeriod} // calls start 10:00 and 10:29; a third would start 10:58
+	f := &fakeReconciler{pages: []response{
+		{ItemsChecked: 10, NextCursor: "c1", More: true},
+		{ItemsChecked: 20, NextCursor: cur, More: true},
+		{ItemsChecked: 30},
+	}}
+	r := &tickingReconciler{inner: f, clock: c, step: 29 * time.Minute}
+	err := runReconcile(r, testSchedule, testCallTimeout, 0, c.sleep, c.now)(periodCtx())
+	if err == nil || !strings.Contains(err.Error(), "deadline") || !strings.Contains(err.Error(), "example-org/7") || !strings.Contains(err.Error(), "30 items checked") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.requests != 2 {
+		t.Errorf("calls = %d, want 2", f.requests)
+	}
+}
+
+func TestRunReconcile_RateLimitWaitThatWouldPassTheDeadlineFailsTheRun(t *testing.T) {
+	c := &fakeClock{t: testPeriod.Add(52 * time.Minute)} // 10:52, deadline 10:59
+	f := &fakeReconciler{pages: []response{{ItemsChecked: 4, NextCursor: "c1", More: true, RetryAfterSeconds: 600}}}
+	s := &sleeps{}
+	err := runReconcile(f, testSchedule, testCallTimeout, 0, s.sleep, c.now)(periodCtx())
+	if err == nil || !strings.Contains(err.Error(), "rate limiting") || !strings.Contains(err.Error(), "deadline") || len(s.waited) != 0 {
+		t.Fatalf("err = %v waited = %v", err, s.waited)
+	}
+}
+
+func TestRunReconcile_SumsTheCommentCounters(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+	f := &fakeReconciler{pages: []response{
+		{CommentsChecked: 5, CommentsInserted: 1, CommentsUpdated: 2, CommentsDeleted: 3, NextCursor: "c1", More: true},
+		{CommentsChecked: 6, CommentsInserted: 10, CommentsUpdated: 20, CommentsDeleted: 30},
+	}}
+	if err := handler(f, nil)(periodCtx()); err != nil {
+		t.Fatalf("err = %v", err)
+	}
+	for _, want := range []string{"commentsChecked=11", "commentsInserted=11", "commentsUpdated=22", "commentsDeleted=33"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("finished line lacks %s: %s", want, buf.String())
+		}
+	}
+	f = &fakeReconciler{pages: []response{{CommentsChecked: 5, Failed: 1}}}
+	if err := handler(f, nil)(periodCtx()); err == nil || !strings.Contains(err.Error(), "1 board(s) or issue(s) failed") {
+		t.Errorf("a failure with comment counters must still fail the run: %v", err)
+	}
+}
+
+func TestRunReconcile_StaleClaimWindowCapsTheDeadline(t *testing.T) {
+	c := &fakeClock{t: testPeriod} // calls start 10:00 and would start 10:28:30
+	f := &fakeReconciler{pages: []response{
+		{ItemsChecked: 10, NextCursor: "c1", More: true},
+		{ItemsChecked: 20},
+	}}
+	r := &tickingReconciler{inner: f, clock: c, step: 28*time.Minute + 30*time.Second}
+	// maxRun 30m puts the deadline at 10:29, before the slot's 10:59: 10:28:30 + 2m is past it.
+	err := runReconcile(r, testSchedule, testCallTimeout, 30*time.Minute, c.sleep, c.now)(periodCtx())
+	if err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.requests != 1 {
+		t.Errorf("calls = %d, want 1", f.requests)
+	}
 }

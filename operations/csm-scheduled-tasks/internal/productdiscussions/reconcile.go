@@ -14,11 +14,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Package productdiscussions drives entity-service's daily reconciliation of the
+// Package productdiscussions drives entity-service's hourly reconciliation of the
 // product discussions linked to GitHub (git internals): it brings every linked
-// issue's state, labels and board status up to date for the day a webhook was
-// missed. entity-service does the work (POST /product-work-items/reconcile, see
-// its CLAUDE.md, "Product discussions"); this only calls it page after page.
+// issue's state, labels and board status, and its comments, up to date for what a
+// webhook missed. entity-service does the work (POST /product-work-items/reconcile,
+// see its CLAUDE.md, "Product discussions"); this only calls it page after page.
+//
+// A run is single-flight by a hard deadline: it ends before the schedule's next
+// slot (see runDeadline) and within the ledger's stale-claim window (maxRun), so
+// neither the next period's run nor a re-claim of this period runs beside it. A run
+// that reaches the deadline fails and is not retried; the next run starts from the
+// beginning and does the same work.
 package productdiscussions
 
 import (
@@ -28,14 +34,22 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/adhocore/gronx"
+
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/schedule"
 )
 
-// TaskName is the ledger key of the daily reconciliation. Renaming it orphans
+// TaskName is the ledger key of the hourly reconciliation. Renaming it orphans
 // its history there.
 const TaskName = "product_discussion_reconcile"
 
-// DefaultSchedule is 01:00 UTC every day (06:30 in Colombo), before the working day.
-const DefaultSchedule = "0 1 * * *"
+// DefaultSchedule is every hour, on the hour.
+const DefaultSchedule = "0 * * * *"
+
+// deadlineMargin is kept back before the next slot on top of a call's timeout,
+// for clock differences between the run that ends and the one that starts.
+const deadlineMargin = time.Minute
 
 // Reconciler is the entity-service call the task makes: one call of
 // POST /product-work-items/reconcile. Satisfied by *entity.Client.
@@ -83,31 +97,85 @@ type response struct {
 	StatusEventsWritten int    `json:"statusEventsWritten"`
 	NotOnBoard          int    `json:"notOnBoard"`
 	Failed              int    `json:"failed"`
+	CommentsChecked     int    `json:"commentsChecked"`
+	CommentsInserted    int    `json:"commentsInserted"`
+	CommentsUpdated     int    `json:"commentsUpdated"`
+	CommentsDeleted     int    `json:"commentsDeleted"`
 	NextCursor          string `json:"nextCursor"`
 	More                bool   `json:"more"`
 	RetryAfterSeconds   int    `json:"retryAfterSeconds"`
 }
 
 // RunReconcile returns the product_discussion_reconcile handler: call entity-service
-// from the start while it says more is left, following nextCursor. A call that
-// stopped on GitHub's rate limit (retryAfterSeconds) of at most 15 minutes is
-// waited out (at most 3 times a run) and the run goes on from the cursor it
-// returned; a longer wait, or a fourth one, fails the run with the position it
-// reached, so the engine alerts and retries. A run in which boards or issues
-// failed also returns an error (what is already up to date costs a retry
-// little). entity-service's log names each failure.
-func RunReconcile(client Reconciler) func(ctx context.Context) error {
-	return runReconcile(client, sleepContext)
+// from the start while it says more is left, following nextCursor. The run ends
+// before the schedule's next slot (runDeadline) and within maxRun of its start (the
+// ledger's stale-claim window, engine.StaleClaimAfter; 0 means no such cap), so
+// neither the next period nor a re-claim of this one runs beside it: no call, and no rate-limit wait,
+// is started that could reach past it, and a run that gets there fails with the
+// position it reached. It is not retried; the next run starts from the beginning.
+// A call that stopped on GitHub's rate limit (retryAfterSeconds) of at most 15
+// minutes is waited out (at most 3 times a run, and only within the deadline) and
+// the run goes on from the cursor it returned; a longer wait, or a fourth one,
+// fails the run with the position it reached, so the engine alerts. A run in which
+// boards or issues failed also returns an error (what is already up to date costs
+// the next run little). entity-service's log names each failure.
+func RunReconcile(client Reconciler, expr string, callTimeout, maxRun time.Duration) func(ctx context.Context) error {
+	return runReconcile(client, expr, callTimeout, maxRun, sleepContext, time.Now)
 }
 
-func runReconcile(client Reconciler, sleep sleepFunc) func(ctx context.Context) error {
+// runDeadline is when a run must be over: the schedule's next firing after the
+// run's period, less deadlineMargin. The period is the one the engine claimed
+// (schedule.PeriodFromContext); a run without one (--run-now) uses now, and skips
+// to a later firing while the next one is closer than callTimeout+deadlineMargin.
+func runDeadline(ctx context.Context, expr string, now time.Time, callTimeout time.Duration) (time.Time, error) {
+	if period, ok := schedule.PeriodFromContext(ctx); ok {
+		next, err := gronx.NextTickAfter(expr, period, false)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("product discussion reconcile: next firing of %q after %s: %w", expr, period, err)
+		}
+		return next.Add(-deadlineMargin), nil
+	}
+	next, err := gronx.NextTickAfter(expr, now, false)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("product discussion reconcile: next firing of %q after %s: %w", expr, now, err)
+	}
+	for next.Sub(now) < callTimeout+deadlineMargin {
+		next, err = gronx.NextTickAfter(expr, next, false)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("product discussion reconcile: next firing of %q after %s: %w", expr, now, err)
+		}
+	}
+	return next.Add(-deadlineMargin), nil
+}
+
+func runReconcile(client Reconciler, expr string, callTimeout, maxRun time.Duration, sleep sleepFunc, now func() time.Time) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
+		start := now()
+		deadline, err := runDeadline(ctx, expr, start, callTimeout)
+		if err != nil {
+			return err
+		}
+		// Also end within the ledger's stale-claim window, or a later driver tick
+		// could re-claim this period while the run is still going.
+		if maxRun > 0 {
+			if d := start.Add(maxRun - deadlineMargin); d.Before(deadline) {
+				deadline = d
+			}
+		}
 		var total response
 		cursor := ""
 		waits := 0
 		for page := 0; ; page++ {
 			if page >= maxPages {
 				return fmt.Errorf("product discussion reconcile: still more after %d calls; stopping", maxPages)
+			}
+			if now().Add(callTimeout).After(deadline) {
+				at := "the start"
+				if cursor != "" {
+					at = position(cursor)
+				}
+				return fmt.Errorf("product discussion reconcile: stopped before the next run's slot (deadline %s) at %s with %d items checked, %d links updated, %d comments checked, %d failed; the next run starts from the beginning",
+					deadline.Format(time.RFC3339), at, total.ItemsChecked, total.LinksUpdated, total.CommentsChecked, total.Failed)
 			}
 			body, err := json.Marshal(request{Cursor: cursor, Limit: pageLimit})
 			if err != nil {
@@ -127,11 +195,19 @@ func runReconcile(client Reconciler, sleep sleepFunc) func(ctx context.Context) 
 			total.StatusEventsWritten += r.StatusEventsWritten
 			total.NotOnBoard += r.NotOnBoard
 			total.Failed += r.Failed
+			total.CommentsChecked += r.CommentsChecked
+			total.CommentsInserted += r.CommentsInserted
+			total.CommentsUpdated += r.CommentsUpdated
+			total.CommentsDeleted += r.CommentsDeleted
 			if r.RetryAfterSeconds > 0 {
 				wait := time.Duration(r.RetryAfterSeconds) * time.Second
-				if wait > maxRateLimitWait || waits >= maxRateLimitWaits || !r.More || r.NextCursor == "" {
-					return fmt.Errorf("product discussion reconcile: GitHub is rate limiting (retry after %ds, %d wait(s) used of %d); stopped at %s with %d items checked, %d links updated, %d failed",
-						r.RetryAfterSeconds, waits, maxRateLimitWaits, position(r.NextCursor), total.ItemsChecked, total.LinksUpdated, total.Failed)
+				if wait > maxRateLimitWait || waits >= maxRateLimitWaits || !r.More || r.NextCursor == "" || now().Add(wait).Add(callTimeout).After(deadline) {
+					reason := ""
+					if wait <= maxRateLimitWait && waits < maxRateLimitWaits && r.More && r.NextCursor != "" {
+						reason = fmt.Sprintf("; waiting would pass the run's deadline %s", deadline.Format(time.RFC3339))
+					}
+					return fmt.Errorf("product discussion reconcile: GitHub is rate limiting (retry after %ds, %d wait(s) used of %d); stopped at %s with %d items checked, %d links updated, %d failed%s",
+						r.RetryAfterSeconds, waits, maxRateLimitWaits, position(r.NextCursor), total.ItemsChecked, total.LinksUpdated, total.Failed, reason)
 				}
 				waits++
 				slog.WarnContext(ctx, "product discussion reconcile: GitHub is rate limiting; waiting",
@@ -155,7 +231,9 @@ func runReconcile(client Reconciler, sleep sleepFunc) func(ctx context.Context) 
 		}
 		slog.InfoContext(ctx, "product discussion reconcile: finished",
 			"boards", total.Boards, "itemsChecked", total.ItemsChecked, "linksUpdated", total.LinksUpdated,
-			"statusEventsWritten", total.StatusEventsWritten, "notOnBoard", total.NotOnBoard, "failed", total.Failed)
+			"statusEventsWritten", total.StatusEventsWritten, "notOnBoard", total.NotOnBoard, "failed", total.Failed,
+			"commentsChecked", total.CommentsChecked, "commentsInserted", total.CommentsInserted,
+			"commentsUpdated", total.CommentsUpdated, "commentsDeleted", total.CommentsDeleted)
 		return failedError(total.Failed)
 	}
 }

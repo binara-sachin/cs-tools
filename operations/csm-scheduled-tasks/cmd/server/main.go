@@ -1795,15 +1795,6 @@ func main() {
 		tasks = append(tasks, acpReopenCheckTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
 			entityServiceScopes, scheduleOverrides, recipientOverrides))
 	}
-	// entity-service's daily reconciliation of linked product discussions with GitHub
-	// (git internals) -- see internal/productdiscussions and this component's CLAUDE.md,
-	// "Product discussion reconcile". OFF unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=true; it
-	// needs entity-service with GIT_INTERNALS_ENABLED=true (else the route is a 404
-	// and the run fails and alerts).
-	if envBool("PRODUCT_DISCUSSION_RECONCILE_ENABLED", false) {
-		tasks = append(tasks, productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
-			entityServiceScopes, scheduleOverrides, recipientOverrides))
-	}
 	// The Account Closure Process -- see internal/acp's package doc and this
 	// component's CLAUDE.md, "ACP closure". OFF unless ACP_ENABLED=true: it
 	// emails customers and suspends their projects in CSM and Salesforce, so
@@ -1812,6 +1803,19 @@ func main() {
 	if envBool("ACP_ENABLED", false) {
 		tasks = append(tasks, acpTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
 			entityServiceScopes, emailClient, emailBaseURL, alertsEnabled, scheduleOverrides, recipientOverrides))
+	}
+	// entity-service's hourly reconciliation of linked product discussions with GitHub
+	// (git internals) -- see internal/productdiscussions and this component's CLAUDE.md,
+	// "Product discussion reconcile". OFF unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=true; it
+	// needs entity-service with GIT_INTERNALS_ENABLED=true (else the route is a 404
+	// and the run fails and alerts). A run can take most of an hour (it stops before
+	// the next slot), so it is registered last: it does not delay the other tasks of the
+	// same tick, which run one after another. A run occupies the process until its
+	// deadline, so tasks due in later ticks of the same hour wait when DRIVER_INTERVAL is
+	// shorter than an hour.
+	if envBool("PRODUCT_DISCUSSION_RECONCILE_ENABLED", false) {
+		tasks = append(tasks, productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
+			entityServiceScopes, scheduleOverrides, recipientOverrides, driverInterval))
 	}
 
 	var tasksWithRecipients []string
@@ -1948,7 +1952,7 @@ const productDiscussionReconcileCallTimeout = 2 * time.Minute
 // productDiscussionReconcileTask builds the product_discussion_reconcile task. Called only
 // when PRODUCT_DISCUSSION_RECONCILE_ENABLED=true.
 func productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret string, entityServiceScopes []string,
-	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients) registry.Task {
+	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients, driverInterval time.Duration) registry.Task {
 	// The shared OAUTH2_* client; its id must be in entity-service's M2M_CLIENT_IDS
 	// (the route is for a service credential only).
 	client, err := acpentity.NewClient(acpentity.Config{
@@ -1964,17 +1968,17 @@ func productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthCl
 		os.Exit(1)
 	}
 	to, cc := recipientsFor(recipientOverrides, productdiscussions.TaskName)
+	sched := scheduleFor(scheduleOverrides, productdiscussions.TaskName, productdiscussions.DefaultSchedule)
 	return registry.Task{
 		Name:     productdiscussions.TaskName,
-		Schedule: scheduleFor(scheduleOverrides, productdiscussions.TaskName, productdiscussions.DefaultSchedule),
-		Handler:  productdiscussions.RunReconcile(client),
-		// A retry repeats nothing outward, but a failure that lasts (entity-service's
-		// git internals off, a board that does not exist) would alert every
-		// driver tick; one retry a day, tomorrow's run catches up.
-		RetryBackoff: acpRetryBackoff,
-		MaxAttempts:  acpMaxAttempts,
-		To:           to,
-		Cc:           cc,
+		Schedule: sched,
+		Handler:  productdiscussions.RunReconcile(client, sched, productDiscussionReconcileCallTimeout, engine.StaleClaimAfter(driverInterval)),
+		// No retry: a failed or cut-short run is not retried; the next hourly period's
+		// run starts from the beginning and does the same work (a retry could also
+		// overlap that run).
+		MaxAttempts: 1,
+		To:          to,
+		Cc:          cc,
 	}
 }
 

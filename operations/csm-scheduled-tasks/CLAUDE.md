@@ -884,26 +884,43 @@ computed there, this component only renders (`notify.RenderProductDiscussionRepo
 
 ## Product discussion reconcile
 
-`productdiscussions.RunReconcile`, registered as **`product_discussion_reconcile`** (default `0 1 * * *`, 06:30
-Colombo every day), drives entity-service's daily reconciliation of the product discussions linked to GitHub
-(git internals): `POST /product-work-items/reconcile`, `{cursor, limit: 200}`, call after call from the
+`productdiscussions.RunReconcile`, registered as **`product_discussion_reconcile`** (default `0 * * * *`, hourly;
+override via `SUB_CRON_SCHEDULES`), drives entity-service's reconciliation of the product discussions linked to
+GitHub (git internals): `POST /product-work-items/reconcile`, `{cursor, limit: 200}`, call after call from the
 start while the answer says `more`, following `nextCursor`. entity-service reads each product's tracking
 board, corrects the linked issues' title, labels, state and board status (writing the missed status
-changes as events), and refreshes the linked issues a board no longer lists; see its CLAUDE.md,
-"Product discussions". This task decides nothing itself. **Off unless `PRODUCT_DISCUSSION_RECONCILE_ENABLED=true`**
+changes as events), refreshes the linked issues a board no longer lists, and also makes a comment pass (new
+comments and edits; deletions only on a daily full pass); see its CLAUDE.md, "Product discussions". This
+task decides nothing itself. **Off unless `PRODUCT_DISCUSSION_RECONCILE_ENABLED=true`**
 (exactly `true`), and it needs entity-service with `GIT_INTERNALS_ENABLED=true` and an engineering entity
 URL (the route is not registered otherwise: the run fails with a 404 and alerts), and this client's id in
 `M2M_CLIENT_IDS`.
 
+- **Single-flight by a deadline.** The engine does not stop a new period's run starting beside a still-running
+  one, so each run ends before the next slot: its deadline is the schedule's next firing after the run's
+  period (`schedule.PeriodFromContext`; a `--run-now` has none and uses the clock, skipping a slot closer than
+  a call plus the margin) minus 1 minute. No call and no rate-limit wait is started that could reach past it
+  (the 2-minute call timeout counts); a run that gets there fails with the position it reached and alerts.
+- **Stale-claim cap.** The ledger treats a claim as orphaned after 2 x `DRIVER_INTERVAL`, so a later tick could
+  re-claim the period while the run still goes; the deadline is therefore the earlier of the next slot - 1 minute
+  and claim + 2 x `DRIVER_INTERVAL` - 1 minute (`engine.StaleClaimAfter`).
+- **No retry.** `MaxAttempts` is 1: a failed or cut-short run is not retried. The next hourly run starts from
+  the beginning and does the same work (a retry could also overlap it).
+- **Registered last** in the tick: a run can take most of an hour, and a tick's tasks run one after another,
+  so it does not delay the others of the same tick. A run occupies the process until its deadline, so tasks due in
+  later ticks of the same hour wait when `DRIVER_INTERVAL` is shorter than 1 hour.
 - A call that answers `retryAfterSeconds` (GitHub rate limit through the engineering entity): up to 900 s
   is waited out (the wait respects the run's context) and the run continues from the returned cursor, at
-  most 3 waits a run. A longer wait, or a fourth, returns an error naming the board/cursor reached and the
-  items checked, so the run fails visibly and the retry and mail above apply. The per-call HTTP timeout is
+  most 3 waits a run, and only when the wait and the next call fit before the deadline. Otherwise the run
+  returns an error naming the board/cursor reached and the items checked. The per-call HTTP timeout is
   2 minutes, above entity-service's default `REQUEST_TIMEOUT` of 60 s.
+- entity-service answers 409 `reconcile_in_progress` when another reconcile call is running; that fails the run.
 - A run in which boards or issues failed (`failed` summed over the calls) returns an error (entity-service's
-  log names each one); retried after 4 hours and at most once a day (`MaxAttempts` 2), like the ACP tasks.
-  A call error, a call that makes no progress (`more` with a cursor that did not move) or more than 5,000
-  calls also fail the run.
+  log names each one). A call error, a call that makes no progress (`more` with a cursor that did not move)
+  or more than 5,000 calls also fail the run.
+- The `finished` log line carries `boards`, `itemsChecked`, `linksUpdated`, `statusEventsWritten`,
+  `notOnBoard`, `failed` and the comment counters `commentsChecked`, `commentsInserted`, `commentsUpdated`
+  and `commentsDeleted`.
 - Calls entity-service with the shared `OAUTH2_*` client through `acp/entity`, 2-minute timeout per call
   (entity-service stops short of its own request deadline and answers with a cursor).
 - There is no backfill task: the one-off backfill of existing issues is an operator's tool (entity-service
@@ -1277,7 +1294,7 @@ report emails" below for why that's not a generic engine feature.
 | `ACP_STANDING_CC_RECIPIENTS` / `ACP_TEST_PROJECT_ID` / `ACP_EXCLUDED_PROJECT_IDS` | No | Distribution lists on every notice; one CSM project to scope a run to; CSM project ids to skip |
 | `ACP_SALES_ENTITY_BASE_URL` / `_TOKEN_URL` / `_CLIENT_ID` / `_CLIENT_SECRET` / `_SCOPES` | When `ACP_ENABLED=true` (scopes optional, space-separated) | sales-entity-service (Salesforce) and its own client credentials |
 | `ACP_REOPEN_CHECK_ENABLED` | No (default `false`) | Registers `acp_reopen_check`, entity-service's daily ACP reopen check — see "ACP reopen check" above |
-| `PRODUCT_DISCUSSION_RECONCILE_ENABLED` | No (default `false`) | Registers `product_discussion_reconcile`, entity-service's daily reconciliation of linked product discussions with GitHub; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reconcile" above |
+| `PRODUCT_DISCUSSION_RECONCILE_ENABLED` | No (default `false`) | Registers `product_discussion_reconcile`, entity-service's hourly reconciliation of linked product discussions with GitHub; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reconcile" above |
 | `PRODUCT_DISCUSSION_REPORTS_ENABLED` | No (default `false`) | Registers `product_discussion_weekly_report` and `product_discussion_monthly_report`; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reports" |
 | `PRODUCT_DISCUSSION_REPORT_LINK_BASE_URL` | No | https base of the portal; links the dashboard and cases in those reports, plain text when unset |
 | `DEPRECATED_USAGE_REPORT_PORTAL_BASE_URL` | No | The CSM portal's base URL (https), for the account and project links in the deprecated product usage report (`<base>/customers/accounts/<id>`, `<base>/customers/projects/<id>`). Unset renders plain text |
