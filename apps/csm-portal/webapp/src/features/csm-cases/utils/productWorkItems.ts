@@ -15,6 +15,7 @@
 // under the License.
 
 import type {
+  ProductDiscussionDetail,
   ProductGitHubCommand,
   ProductDiscussionSla,
   ProductDiscussionSlaState,
@@ -34,20 +35,24 @@ const BOARD_STATUS_LABELS: Record<string, string> = {
   CLOSED: "Closed",
 };
 
-/** Readable status of a product discussion: the board status when there is one
- * (`OTHER` shows the raw column name), otherwise the GitHub open/closed state. */
+/** Readable status of a product discussion: "Closed" when the GitHub issue is
+ * closed (it wins over the board column), otherwise the board status when there
+ * is one (`OTHER` shows the raw column name), otherwise "Open". */
 export function productDiscussionStatusLabel(
   item: Pick<ProductDiscussionSummary, "boardStatus" | "boardStatusRaw" | "github">,
 ): string {
+  if (item.github.state === "CLOSED") return "Closed";
   const board = item.boardStatus;
   if (board === "OTHER") return item.boardStatusRaw?.trim() || "Other";
   if (board && BOARD_STATUS_LABELS[board]) return BOARD_STATUS_LABELS[board];
-  return item.github.state === "CLOSED" ? "Closed" : "Open";
+  return "Open";
 }
 
+/** Chip colour for the status; a closed GitHub issue wins over the board column. */
 export function productDiscussionStatusColor(
   item: Pick<ProductDiscussionSummary, "boardStatus" | "github">,
 ): ProductStatusColor {
+  if (item.github.state === "CLOSED") return "success";
   switch (item.boardStatus) {
     case "IN_PROGRESS":
       return "info";
@@ -62,7 +67,7 @@ export function productDiscussionStatusColor(
     case "OTHER":
       return "default";
     default:
-      return item.github.state === "CLOSED" ? "success" : "default";
+      return "default";
   }
 }
 
@@ -155,6 +160,18 @@ export function isAwaitingGithub(
   return !Number.isNaN(at) && now - at < AWAITING_GITHUB_GRACE_MS;
 }
 
+/** True while the item does not yet show the result of a delivered move/close. */
+export function isAwaitingGithubFor(
+  item: Pick<ProductDiscussionDetail, "github" | "boardStatus">,
+  command: Pick<ProductGitHubCommand, "kind" | "status" | "deliveredOn">,
+  now: number,
+): boolean {
+  if (!isAwaitingGithub(command, now)) return false;
+  return command.kind === "SET_STATE"
+    ? item.github.state === "OPEN"
+    : item.boardStatus === "WAITING_ON_CS";
+}
+
 /** A request id that also works outside a secure context, where
  * `crypto.randomUUID` is missing. */
 export function newRequestId(): string {
@@ -177,8 +194,10 @@ export function newRequestId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** True when the server (or gateway) answered; false for a network failure,
- * where the same idempotency key must be kept so a true retry dedupes. */
-export function requestWasAnswered(error: unknown): boolean {
-  return typeof (error as { status?: unknown } | null)?.status === "number";
+/** True when the server definitely refused the request (4xx other than 408/429).
+ * False for a network failure and for 5xx/408/429, where the outcome is unknown
+ * and the same idempotency key must be kept so a retry dedupes. */
+export function requestWasRefused(error: unknown): boolean {
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
 }

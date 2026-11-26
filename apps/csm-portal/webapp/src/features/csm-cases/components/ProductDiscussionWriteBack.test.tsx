@@ -291,6 +291,40 @@ describe("product discussion write-back", () => {
       expect(getMock.mock.calls.length).toBe(settled);
     });
 
+    it("stops waiting once the item shows the close", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      getMock.mockResolvedValue(
+        detail({
+          github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "CLOSED" },
+          commands: [
+            cmd({ id: "c5", kind: "SET_STATE", status: "DELIVERED", deliveredOn: new Date(Date.now() - 5_000).toISOString() }),
+          ],
+        }),
+      );
+      renderDialog();
+      await loaded();
+      expect(screen.queryByText("Waiting for GitHub to confirm")).toBeNull();
+      const n = getMock.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(getMock.mock.calls.length).toBe(n);
+    });
+
+    it("stops waiting once the board status shows the move", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      getMock.mockResolvedValue(
+        detail({
+          boardStatus: "WAITING_ON_PRODUCT_TEAM",
+          commands: [cmd({ status: "DELIVERED", deliveredOn: new Date(Date.now() - 5_000).toISOString() })],
+        }),
+      );
+      renderDialog();
+      await loaded();
+      expect(screen.queryByText("Waiting for GitHub to confirm")).toBeNull();
+      expectDisabled(MOVE, "Only when waiting on CS");
+    });
+
     it("does not wait for a delivered command older than the window", async () => {
       const deliveredOn = new Date(Date.now() - 10 * 60_000).toISOString();
       getMock.mockResolvedValue(detail({ commands: [cmd({ status: "DELIVERED", deliveredOn })] }));
@@ -640,6 +674,27 @@ describe("product discussion write-back", () => {
       const [k1, k2] = postMock.mock.calls.map(keyOf);
       expect(k1).toBeTruthy();
       expect(k2).not.toBe(k1);
+    });
+
+    it("keeps the key after a 5xx, so the resend of the same comment dedupes", async () => {
+      getMock.mockResolvedValue(detail());
+      const ok = {
+        comment: { id: "cm-1", author: "Me", body: "same", createdOn: "2026-01-02T00:00:00Z", delivery: "PENDING" },
+        command: cmd({ kind: "ADD_COMMENT" }),
+      };
+      postMock
+        .mockRejectedValueOnce(Object.assign(new Error("gateway"), { status: 502 }))
+        .mockResolvedValueOnce(ok);
+      renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "same" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await screen.findByText("gateway");
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await waitFor(() => expect(postMock).toHaveBeenCalledTimes(2));
+      const [k1, k2] = postMock.mock.calls.map(keyOf);
+      expect(k1).toBeTruthy();
+      expect(k2).toBe(k1);
     });
 
     it("keeps the key through Cancel: the same text re-sent after an unanswered failure reuses it", async () => {

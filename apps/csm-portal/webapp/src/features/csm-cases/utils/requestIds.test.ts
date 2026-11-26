@@ -15,7 +15,7 @@
 // under the License.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { newRequestId, requestWasAnswered } from "@features/csm-cases/utils/productWorkItems";
+import { newRequestId, requestWasRefused } from "@features/csm-cases/utils/productWorkItems";
 
 describe("newRequestId", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -38,9 +38,17 @@ describe("newRequestId", () => {
   });
 });
 
-describe("requestWasAnswered", () => {
-  it("is true only for an error carrying an HTTP status", () => {
-    expect(requestWasAnswered(Object.assign(new Error("x"), { status: 409 }))).toBe(true);
-    expect(requestWasAnswered(new Error("Failed to fetch"))).toBe(false);
+describe("requestWasRefused", () => {
+  it("is true only for a definite 4xx refusal", () => {
+    for (const status of [400, 409, 422]) {
+      expect(requestWasRefused(Object.assign(new Error("x"), { status }))).toBe(true);
+    }
+    expect(requestWasRefused(new Error("Failed to fetch"))).toBe(false);
+  });
+
+  it("is false where the outcome is unknown: 5xx, 408, 429", () => {
+    for (const status of [500, 502, 503, 504, 408, 429]) {
+      expect(requestWasRefused(Object.assign(new Error("x"), { status }))).toBe(false);
+    }
   });
 });

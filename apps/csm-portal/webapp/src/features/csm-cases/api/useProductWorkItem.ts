@@ -17,7 +17,7 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
-import { isAwaitingGithub } from "@features/csm-cases/utils/productWorkItems";
+import { isAwaitingGithubFor } from "@features/csm-cases/utils/productWorkItems";
 import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 
 export const PENDING_POLL_MS = 5000;
@@ -38,9 +38,11 @@ export function useProductWorkItem(
     staleTime: 0,
     refetchOnMount: "always",
     // While GitHub has not confirmed a queued write, poll until it does.
-    refetchInterval: (query) =>
-      query.state.data?.commands?.some((c) => c.status === "PENDING" || isAwaitingGithub(c, Date.now()))
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      return d?.commands?.some((c) => c.status === "PENDING" || isAwaitingGithubFor(d, c, Date.now()))
         ? PENDING_POLL_MS
-        : false,
+        : false;
+    },
   });
 }

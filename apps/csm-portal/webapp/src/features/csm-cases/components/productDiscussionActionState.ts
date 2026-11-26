@@ -25,9 +25,9 @@ import type {
 } from "@features/csm-cases/types/productWorkItems";
 import {
   AWAITING_GITHUB_GRACE_MS,
-  isAwaitingGithub,
+  isAwaitingGithubFor,
   newRequestId,
-  requestWasAnswered,
+  requestWasRefused,
 } from "@features/csm-cases/utils/productWorkItems";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 
@@ -56,12 +56,12 @@ function awaiting(
   kind: ProductGitHubCommand["kind"],
   now: number,
 ): boolean {
-  return (item.commands ?? []).some((c) => c.kind === kind && isAwaitingGithub(c, now));
+  return (item.commands ?? []).some((c) => c.kind === kind && isAwaitingGithubFor(item, c, now));
 }
 
-/** One idempotency key per composed action. Kept only while the request got no
- * answer (network failure), so a true retry dedupes; dropped after success and
- * after any answer from the server. */
+/** One idempotency key per composed action. Kept while the outcome is unknown
+ * (network failure, 5xx, 408, 429), so a true retry dedupes; dropped after
+ * success and after a refusal. */
 export function useComposedKey(): {
   keyFor: (input: string) => string;
   clear: () => void;
@@ -147,12 +147,12 @@ export function useProductDiscussionActionState(
   useEffect(() => {
     const at = Date.now();
     const expiries = (commands ?? [])
-      .filter((c) => isAwaitingGithub(c, at))
+      .filter((c) => isAwaitingGithubFor(item, c, at))
       .map((c) => Date.parse(c.deliveredOn as string) + AWAITING_GITHUB_GRACE_MS - at);
     const delay = expiries.length > 0 ? Math.min(...expiries) + 50 : 0;
     const t = setTimeout(() => setNow(Date.now()), delay);
     return () => clearTimeout(t);
-  }, [commands]);
+  }, [commands, item]);
 
   // Forget a stale confirmation once Close is no longer available.
   if (confirmOpen && !canClose) setConfirmOpen(false);
@@ -164,7 +164,7 @@ export function useProductDiscussionActionState(
       {
         onSuccess: () => moveKey.clear(),
         onError: (e) => {
-          if (requestWasAnswered(e)) moveKey.clear();
+          if (requestWasRefused(e)) moveKey.clear();
           ctx.setActionError(e.message);
         },
       },
@@ -180,7 +180,7 @@ export function useProductDiscussionActionState(
           setConfirmOpen(false);
         },
         onError: (e) => {
-          if (requestWasAnswered(e)) closeKey.clear();
+          if (requestWasRefused(e)) closeKey.clear();
           ctx.setActionError(e.message);
           setConfirmOpen(false);
         },

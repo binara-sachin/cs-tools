@@ -42,7 +42,7 @@ import type {
   ProductGitHubCommand,
   ProductDiscussionDetail,
 } from "@features/csm-cases/types/productWorkItems";
-import { requestWasAnswered } from "@features/csm-cases/utils/productWorkItems";
+import { requestWasRefused } from "@features/csm-cases/utils/productWorkItems";
 import { usePortalAccess } from "@context/current-user/usePortalAccess";
 
 const MAX_COMMENT_CHARS = 60000;
@@ -164,7 +164,7 @@ export function ProductDiscussionComposer({
           onOpenChange(false);
         },
         onError: (e) => {
-          if (requestWasAnswered(e)) composedKey.clear();
+          if (requestWasRefused(e)) composedKey.clear();
           setError(e.message);
         },
       },
