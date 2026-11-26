@@ -190,9 +190,16 @@ func (h *CaseHandler) createGitHubIssueViaProductWorkItems(w http.ResponseWriter
 		slog.ErrorContext(r.Context(), "entity CreateCaseProductWorkItem failed", "userID", user.UserID, "caseID", caseID, "err", err)
 		// The entity service's 400/409 reasons (no repository mapped, case not
 		// open, request in progress, key reused) are ones the dialog can show, but
-		// only from a proper error envelope (mapUpstreamErrorEnvelope). Its 5xx
-		// are generic. The mapper does not carry Retry-After, so a rate-limited
+		// only from a proper error envelope (mapUpstreamErrorEnvelope). So is the
+		// message of an upstream 503 (the issue was created on GitHub but not yet
+		// recorded, or rate limited): the user must retry the same request. Every
+		// other 5xx is generic. Retry-After is not carried, so a rate-limited
 		// 503 loses it.
+		var apiErr *apierror.Error
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
+			writeErrorCode(w, http.StatusServiceUnavailable, upstreamErrorMessageStrict(apiErr.Body, "Failed to create GitHub issue."), upstreamErrorCode(apiErr.Body))
+			return
+		}
 		mapUpstreamErrorEnvelope(w, err, "Failed to create GitHub issue.")
 		return
 	}

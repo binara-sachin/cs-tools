@@ -7191,7 +7191,11 @@ paths:
           description: |
             Only used when `GIT_INTERNALS_ENABLED=true`: 1 to 200 printable characters naming this
             request. Repeating the request with the same key never files a second issue. When
-            absent, the backend generates a new key per request.
+            absent, the backend derives the key from the signed-in user, the case id and the
+            validated request body, so an identical repeat of the request (same user, case and
+            fields) replays the first result (201 with the first issue) instead of filing a second
+            issue; filing a second identical issue requires a different Idempotency-Key or a
+            changed title or description.
           schema:
             type: string
             minLength: 1
@@ -7240,14 +7244,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorPayload'
+        "409":
+          description: >-
+            Only with GIT_INTERNALS_ENABLED=true: the request conflicts with the current state
+            (an identical request is still in progress, the Idempotency-Key was reused with a
+            different body, or the case state does not allow it). The reason is in `message`,
+            with `errorCode` when the entity service gives one.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
         "413":
           description: Request entity too large.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorPayload'
+        "422":
+          description: >-
+            Only with GIT_INTERNALS_ENABLED=true: the entity service could not process the
+            request; the reason is in `message`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
         "500":
           description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "503":
+          description: >-
+            The entity service or GitHub is unavailable (upstream 502/503/504); retry with the
+            same Idempotency-Key.
           content:
             application/json:
               schema:
@@ -31822,7 +31852,7 @@ components:
           description: Related Git issues of a Feature Request, written to the issue body under "Related Git Issue(s) :".
         onboardingInProgress:
           type: boolean
-          description: The case's project is onboarding. Adds Onboarding/affected.
+          description: The case's project is onboarding. Adds Affected/Onboarding.
 
     ProductWorkItemPassthrough:
       type: object

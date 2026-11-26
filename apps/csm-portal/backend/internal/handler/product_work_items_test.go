@@ -196,6 +196,8 @@ func TestCreateCaseGithubIssue_GitInternalsForward(t *testing.T) {
 			{&apierror.Error{StatusCode: 400, Body: `{"message":"No GitHub repository is mapped for this product."}`}, 400, "No GitHub repository is mapped for this product.", ""},
 			{&apierror.Error{StatusCode: 409, Body: `{"message":"Another attempt is still running.","errorCode":"request_in_progress"}`}, 409, "Another attempt is still running.", "request_in_progress"},
 			{&apierror.Error{StatusCode: 502, Body: `{"message":"secret upstream text"}`}, 503, "Failed to create GitHub issue.", ""},
+			{&apierror.Error{StatusCode: 503, Body: `{"message":"The issue was created on GitHub but could not be recorded yet. Please retry the same request."}`}, 503, "The issue was created on GitHub but could not be recorded yet. Please retry the same request.", ""},
+			{&apierror.Error{StatusCode: 503, Body: `<html>gateway</html>`}, 503, "Failed to create GitHub issue.", ""},
 			{&apierror.Error{StatusCode: 500, Body: `secret`}, 500, "Failed to create GitHub issue.", ""},
 			{&apierror.Error{StatusCode: 403, Body: `{"message":"internal only"}`}, 403, ErrMsgForbidden, ""},
 			{&apierror.Error{StatusCode: 409, Body: `<html>Bad gateway page</html>`}, 409, "The request conflicts with the current state.", ""},
