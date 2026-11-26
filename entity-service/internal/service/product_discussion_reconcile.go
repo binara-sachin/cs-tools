@@ -163,7 +163,10 @@ func (b syncBudget) low(ctx context.Context) bool {
 // rateLimited reports an engineering 429 and how long to wait.
 func rateLimited(err error) (time.Duration, bool) {
 	var ee *engineeringentity.Error
-	if errors.As(err, &ee) && ee.StatusCode == http.StatusTooManyRequests {
+	// The engineering entity answers a GitHub rate limit with 500 plus GitHub's
+	// status (X-GitHub-Status) and Retry-After in headers, never 429.
+	if errors.As(err, &ee) && (ee.StatusCode == http.StatusTooManyRequests || ee.GitHubStatus == http.StatusTooManyRequests ||
+		(ee.GitHubStatus == http.StatusForbidden && ee.RetryAfter > 0)) {
 		if ee.RetryAfter > 0 {
 			return ee.RetryAfter, true
 		}

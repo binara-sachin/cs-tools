@@ -201,7 +201,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 		Scan(&priority, &category, &openedBy, &abt); err != nil {
 		t.Fatal(err)
 	}
-	if *priority != "P1" || *category != "Type/Discussion" || *openedBy != pwEmail || *abt != "PWI CRE Team" {
+	if *priority != "P1" || *category != "Type/Incident" || *openedBy != pwEmail || *abt != "PWI CRE Team" {
 		t.Errorf("product_discussion = %v %v %v %v", *priority, *category, *openedBy, *abt)
 	}
 	var owner, repo, nodeID, htmlURL, state, labels string

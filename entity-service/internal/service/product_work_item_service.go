@@ -352,7 +352,6 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 		}
 		params.Title = req.Title
 		params.Priority = priority
-		params.Category = strings.TrimSpace(req.IssueTypeLabel)
 		params.ABTTeam = kase.Team
 		params.PublicIssueURL = strings.TrimSpace(req.PublicIssueURL)
 		// The labels as sent; if the mapping can no longer be resolved (a
@@ -362,6 +361,9 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 		} else {
 			params.Labels = detailLabels
 		}
+		// The category is the Type label that was applied, as every webhook and
+		// reconciliation will rewrite it.
+		params.Category = issueCategoryFromLabels(params.Labels)
 		out, err := s.repo.RegisterProductDiscussion(regCtx, params)
 		if err != nil {
 			return domain.CreateProductWorkItemResponse{}, false, notRecorded("register", err)
@@ -545,9 +547,15 @@ func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.Creat
 		case errors.As(err, &ee) && ee.StatusCode == http.StatusNotFound:
 			s.recordOutcome(ctx, cr.ID, email, "engineering entity: repository not found", ownsRow(cr))
 			return repository.GitHubIssueRef{}, &apierror.ValidationError{Msg: msgProductRepoNotMapped}
-		case errors.As(err, &ee) && ee.StatusCode == http.StatusTooManyRequests:
+		case errors.As(err, &ee) && (ee.StatusCode == http.StatusTooManyRequests || ee.GitHubStatus == http.StatusTooManyRequests ||
+			(ee.GitHubStatus == http.StatusForbidden && ee.RetryAfter > 0)):
+			// The engineering entity answers 500 with GitHub's status and Retry-After
+			// in headers; it never answers 429 itself.
 			s.recordOutcome(ctx, cr.ID, email, "engineering entity: rate limited", false)
 			return repository.GitHubIssueRef{}, &UpstreamFailureError{Status: http.StatusServiceUnavailable, Msg: msgProductRateLimited, RetryAfter: ee.RetryAfter}
+		case errors.As(err, &ee) && (ee.GitHubStatus == http.StatusForbidden || ee.GitHubStatus == http.StatusGone || ee.GitHubStatus == http.StatusUnprocessableEntity):
+			// GitHub itself refused the create: nothing was created.
+			s.recordOutcome(ctx, cr.ID, email, fmt.Sprintf("GitHub refused the create (%d)", ee.GitHubStatus), ownsRow(cr))
 		case errors.As(err, &ee) && ee.Definite():
 			s.recordOutcome(ctx, cr.ID, email, fmt.Sprintf("engineering entity refused the create (%d)", ee.StatusCode), ownsRow(cr))
 		default:

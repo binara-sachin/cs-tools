@@ -255,7 +255,7 @@ func TestProductWorkItem_ProductDiscussionHappyPath(t *testing.T) {
 		t.Errorf("note=%v tags=%v actors=%v completed=%d", e.cases.notes, e.cases.tags, e.cases.actors, len(e.repo.completed))
 	}
 	p := e.repo.registered[0]
-	if e.repo.registerKind != "PRODUCT_DISCUSSION" || p.Priority != "P1" || p.Category != "Type/Discussion" || p.ABTTeam != "Sirius" ||
+	if e.repo.registerKind != "PRODUCT_DISCUSSION" || p.Priority != "P1" || p.Category != "Type/Incident" || p.ABTTeam != "Sirius" ||
 		p.Title != "It fails" ||
 		p.Issue.NodeID != "I_kw1" || p.GitHubCreatedOn == nil || !slices.Equal(p.Labels, wantLabels) {
 		t.Errorf("registered = %+v", p)
@@ -659,6 +659,64 @@ func TestProductWorkItem_AmbiguousEarlierAttempt(t *testing.T) {
 			t.Error("searched for an earlier issue on a first attempt")
 		}
 	})
+}
+
+// The stored category is the Type label that was applied, so the first webhook
+// does not change it.
+func TestProductWorkItem_RegisteredCategoryIsTheAppliedTypeLabel(t *testing.T) {
+	for _, label := range []string{"Type/Discussion", "Type/Feature"} {
+		e := newPWEnv()
+		req := pwReq()
+		req.IssueTypeLabel = label
+		if _, _, err := e.create(t, req); err != nil {
+			t.Fatal(err)
+		}
+		p := e.repo.registered[0]
+		if p.Category != issueCategoryFromLabels(p.Labels) {
+			t.Errorf("%s: category %q, labels %v", label, p.Category, p.Labels)
+		}
+		if label == "Type/Feature" && p.Category != "Type/Feature" {
+			t.Errorf("a Feature stays Type/Feature, got %q", p.Category)
+		}
+	}
+}
+
+// The engineering entity answers a GitHub rate limit with 500 plus headers, never 429.
+func TestCreateIssue_GitHubRateLimitBehind500_Is503WithRetryAfter(t *testing.T) {
+	for _, ee := range []*engineeringentity.Error{
+		{StatusCode: 500, GitHubStatus: 429, RetryAfter: 30 * time.Second},
+		{StatusCode: 500, GitHubStatus: 403, RetryAfter: 30 * time.Second},
+	} {
+		e := newPWEnv()
+		e.eng.createErr = ee
+		_, _, err := e.create(t, pwReq())
+		ufe := wantStatus(t, err, 503)
+		if ufe.RetryAfter != 30*time.Second {
+			t.Errorf("RetryAfter = %v", ufe.RetryAfter)
+		}
+		if len(e.repo.outcomes) != 1 || e.repo.outcomes[0].definite {
+			t.Errorf("outcomes = %+v, want one ambiguous", e.repo.outcomes)
+		}
+	}
+}
+
+func TestCreateIssue_GitHub422Behind500_IsDefinite(t *testing.T) {
+	for _, gs := range []int{422, 410, 403} {
+		e := newPWEnv()
+		e.eng.createErr = &engineeringentity.Error{StatusCode: 500, GitHubStatus: gs}
+		_, _, err := e.create(t, pwReq())
+		wantStatus(t, err, 502)
+		if len(e.repo.outcomes) != 1 || !e.repo.outcomes[0].definite || !strings.Contains(e.repo.outcomes[0].note, "GitHub refused the create") {
+			t.Errorf("GitHub %d: outcomes = %+v, want one definite", gs, e.repo.outcomes)
+		}
+	}
+	// No GitHub status (a transport failure behind the route) stays ambiguous.
+	e := newPWEnv()
+	e.eng.createErr = &engineeringentity.Error{StatusCode: 500}
+	_, _, _ = e.create(t, pwReq())
+	if len(e.repo.outcomes) != 1 || e.repo.outcomes[0].definite {
+		t.Errorf("outcomes = %+v, want one ambiguous", e.repo.outcomes)
+	}
 }
 
 func TestProductWorkItem_EngineeringErrorMapping(t *testing.T) {

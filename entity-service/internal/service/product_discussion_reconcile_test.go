@@ -324,6 +324,44 @@ func TestReconcile_RateLimitStopsWithTheCursorAndResumes(t *testing.T) {
 	}
 }
 
+// The board listing route answers a GitHub rate limit with 500 plus X-GitHub-Status and
+// Retry-After, never 429: the run still waits and resumes from the cursor.
+func TestReconcile_BoardListingRateLimitedVia500_ResumesFromCursor(t *testing.T) {
+	for _, ee := range []*engineeringentity.Error{
+		{StatusCode: 500, GitHubStatus: 429, RetryAfter: 7 * time.Second},
+		{StatusCode: 500, GitHubStatus: 403, RetryAfter: 7 * time.Second},
+	} {
+		clock := &fakeSyncClock{t: time.Now()}
+		repo := newFakeSyncRepo()
+		repo.boards = []repository.ReconcileBoard{{Owner: "example-org", ProjectNumber: 1}}
+		eng := &fakeSyncEng{clock: clock}
+		eng.items = func(string, int, string) (engineeringentity.ProjectItemsPage, error) {
+			return engineeringentity.ProjectItemsPage{}, ee
+		}
+		svc := newTestSync(eng, repo, clock)
+		resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+		if err != nil || !resp.More || resp.RetryAfterSeconds != 7 || resp.Failed != 0 {
+			t.Fatalf("GitHub %d: resp = %+v err=%v", ee.GitHubStatus, resp, err)
+		}
+		var cur reconcileCursor
+		if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Board != 1 || cur.Phase != phaseItems {
+			t.Fatalf("cursor = %+v err=%v", cur, err)
+		}
+	}
+	// A plain 500 (no GitHub signal) is still a failed board.
+	clock := &fakeSyncClock{t: time.Now()}
+	repo := newFakeSyncRepo()
+	repo.boards = []repository.ReconcileBoard{{Owner: "example-org", ProjectNumber: 1}}
+	eng := &fakeSyncEng{clock: clock}
+	eng.items = func(string, int, string) (engineeringentity.ProjectItemsPage, error) {
+		return engineeringentity.ProjectItemsPage{}, &engineeringentity.Error{StatusCode: 500, GitHubStatus: 422}
+	}
+	resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	if err != nil || resp.Failed != 1 || resp.More {
+		t.Fatalf("a non-rate-limit failure: resp = %+v err=%v", resp, err)
+	}
+}
+
 func TestReconcile_TimeBudgetStopsAfterAtLeastOneUnitAndResumes(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
 	repo := newFakeSyncRepo()
