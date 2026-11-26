@@ -23,6 +23,8 @@ import { $createListItemNode, $createListNode } from "@lexical/list";
 import { $createLinkNode } from "@lexical/link";
 import { $createCodeNode } from "@lexical/code";
 import Editor from "./Editor";
+import { markdownToHtmlGitHub } from "@utils/renderMarkdown";
+import { sanitizeGitHubHtml } from "@utils/sanitizeGitHubHtml";
 
 vi.mock("@hooks/useLogger", () => ({
   useLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }),
@@ -141,6 +143,97 @@ describe("Editor format=markdown", () => {
     expect(out).toContain("- item");
     expect(out).toContain("[site](https://example.com)");
     expect(out).toContain("```\nx = 1\n```");
+  });
+
+  it("escapes literal '<' and entity-looking '&' in typed text so it survives GitHub rendering", async () => {
+    const spy = vi.fn();
+    const { unmount } = render(<Editor format="markdown" onChange={spy} />);
+    act(() => {
+      getLexical().update(() => {
+        const root = $getRoot();
+        root.clear();
+        const p = $createParagraphNode();
+        const code = $createTextNode("<code>");
+        code.toggleFormat("code");
+        p.append($createTextNode("set <property>, returns List<String> &amp; done "), code);
+        const block = $createCodeNode();
+        block.append($createTextNode("<xml>&amp;</xml>"));
+        root.append(p, block);
+      });
+    });
+    await waitFor(() => expect(lastCall(spy)).toContain("&#60;property>"));
+    const out = lastCall(spy);
+    expect(out).toContain("List&#60;String>");
+    expect(out).toContain("&#38;amp;");
+    expect(out).toContain("`<code>`");
+    expect(out).toContain("<xml>&amp;</xml>");
+    const div = document.createElement("div");
+    div.innerHTML = sanitizeGitHubHtml(markdownToHtmlGitHub(out));
+    expect(div.textContent).toContain("set <property>, returns List<String> &amp; done");
+    unmount();
+
+    const again = vi.fn();
+    render(<Editor format="markdown" value={out} onChange={again} />);
+    await waitFor(() => expect(again).toHaveBeenCalled());
+    expect(lastCall(again)).toBe(out);
+    expect(getLexical().getEditorState().read(() => $getRoot().getTextContent())).toContain("<property>");
+  });
+
+  it("does not escape inside a bare URL", async () => {
+    const spy = vi.fn();
+    render(<Editor format="markdown" onChange={spy} />);
+    act(() => {
+      getLexical().update(() => {
+        const root = $getRoot();
+        root.clear();
+        const p = $createParagraphNode();
+        p.append($createTextNode("see https://docs.example.com/a_b_c/page and snake_case"));
+        root.append(p);
+      });
+    });
+    await waitFor(() => expect(lastCall(spy)).toContain("snake"));
+    expect(lastCall(spy)).toBe("see https://docs.example.com/a_b_c/page and snake\\_case");
+  });
+
+  it("composes '<' escaping with bare URL handling in one text node", async () => {
+    const spy = vi.fn();
+    render(<Editor format="markdown" onChange={spy} />);
+    act(() => {
+      getLexical().update(() => {
+        const root = $getRoot();
+        root.clear();
+        const p = $createParagraphNode();
+        p.append($createTextNode("<tag> https://x.test/a_b_c snake_case"));
+        root.append(p);
+      });
+    });
+    await waitFor(() => expect(lastCall(spy)).toContain("snake"));
+    expect(lastCall(spy)).toBe("&#60;tag> https://x.test/a_b_c snake\\_case");
+  });
+
+  it("keeps a bare URL stable on import and export (source to rich toggle)", async () => {
+    const spy = vi.fn();
+    render(<Editor format="markdown" value="https://docs.example.com/a_b_c/page" onChange={spy} />);
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(lastCall(spy)).toBe("https://docs.example.com/a_b_c/page");
+  });
+
+  it("keeps a bold bare URL unescaped", async () => {
+    const spy = vi.fn();
+    render(<Editor format="markdown" onChange={spy} />);
+    act(() => {
+      getLexical().update(() => {
+        const root = $getRoot();
+        root.clear();
+        const p = $createParagraphNode();
+        const t = $createTextNode("https://x.test/a_b");
+        t.toggleFormat("bold");
+        p.append(t);
+        root.append(p);
+      });
+    });
+    await waitFor(() => expect(lastCall(spy)).toContain("x.test"));
+    expect(lastCall(spy)).toBe("**https://x.test/a_b**");
   });
 
   it("shows only Markdown-expressible toolbar controls", () => {

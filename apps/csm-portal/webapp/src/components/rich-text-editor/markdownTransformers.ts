@@ -32,11 +32,41 @@ import {
   STRIKETHROUGH,
   UNORDERED_LIST,
   type ElementTransformer,
+  type TextMatchTransformer,
   type Transformer,
 } from "@lexical/markdown";
+import { $isTextNode } from "lexical";
 import { $isTableCellNode, $isTableNode, $isTableRowNode, TableCellNode, TableNode, TableRowNode } from "@lexical/table";
 
-const escapeTableCell = (text: string): string => text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+const ENTITY_AMP = /&(?=#?\w+;)/g;
+const escapeHtmlText = (text: string): string => text.replace(ENTITY_AMP, "&#38;").replace(/</g, "&#60;");
+
+const escapeTableCell = (text: string): string =>
+  escapeHtmlText(text).replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+
+const BARE_URL = /https?:\/\/[^\s<>]+/g;
+
+/**
+ * Export-only (one transformer, because the first text-match export that returns non-null wins).
+ * 1. Literal '<' and entity-looking '&' in non-code text are written as numeric entities so GitHub and the
+ *    portal do not read typed text as raw HTML; Lexical's importer decodes &#NN; back, so the round trip is stable.
+ * 2. Backslash escapes that Lexical adds inside a bare URL (* _ ` ~ \) are removed so the autolink keeps working.
+ * Code spans (code format) are skipped; fenced blocks never reach text transformers.
+ */
+const TEXT_EXPORT: TextMatchTransformer = {
+  dependencies: [],
+  export: (node, _exportChildren, exportFormat) => {
+    if (!$isTextNode(node) || node.hasFormat("code")) return null;
+    const text = node.getTextContent();
+    const needsEscape = text.includes("<") || /&#?\w+;/.test(text);
+    const needsUrl = /https?:\/\/\S*[*_`~\\]/.test(text);
+    if (!needsEscape && !needsUrl) return null;
+    const out = exportFormat(node, needsEscape ? escapeHtmlText(text) : text);
+    return needsUrl ? out.replace(BARE_URL, (url) => url.replace(/\\([*_`~\\])/g, "$1")) : out;
+  },
+  regExp: /(?!)/,
+  type: "text-match",
+};
 
 /**
  * Export-only: a table is written as a GFM table (first row is the header). Import never matches
@@ -79,6 +109,7 @@ export const GITHUB_MARKDOWN_TRANSFORMERS: Array<Transformer> = [
   STRIKETHROUGH,
   ITALIC_STAR,
   ITALIC_UNDERSCORE,
+  TEXT_EXPORT,
   LINK,
   TABLE_EXPORT,
 ];
