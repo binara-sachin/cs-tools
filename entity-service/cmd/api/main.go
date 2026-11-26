@@ -113,6 +113,8 @@ func main() {
 		)
 		go commandWorker.Run(githubCtx)
 		log.Printf("git internals write-back worker enabled (every %s)", cfg.GitInternalsCommandInterval)
+	} else if cfg.GitInternalsEnabled {
+		log.Printf("WARN: GIT_INTERNALS_ENABLED=true but git internals not served (no database pool or DATA_SOURCE=servicenow)")
 	}
 
 	// CSM-native SLA engine recompute worker: removed. It used to rewrite

@@ -1764,3 +1764,19 @@ func TestConfig_GitInternalsCommandInterval(t *testing.T) {
 		t.Errorf("set = %v", got)
 	}
 }
+
+// GIT_INTERNALS_ENABLED=true without ENGINEERING_ENTITY_BASE_URL would leave the
+// routes, worker and guard silently unregistered; Validate refuses it.
+func TestConfig_Validate_GitInternalsRequiresEngineeringBaseURL(t *testing.T) {
+	c := baseValidConfig()
+	c.GitInternalsEnabled = true
+	c.EngineeringEntityBaseURL = ""
+	err := c.Validate()
+	if err == nil || !strings.Contains(err.Error(), "ENGINEERING_ENTITY_BASE_URL") {
+		t.Fatalf("Validate() = %v, want an error naming ENGINEERING_ENTITY_BASE_URL", err)
+	}
+	c.EngineeringEntityBaseURL = "https://engineering.example.test"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate() with the base URL set = %v, want nil", err)
+	}
+}

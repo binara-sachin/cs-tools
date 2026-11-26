@@ -534,12 +534,18 @@ func insertProductDiscussionRows(ctx context.Context, tx pgx.Tx, in productDiscu
 	if err != nil {
 		return "", "", fmt.Errorf("insert product discussion work item: %w", err)
 	}
+	// The footer values come from the user-editable issue body: cap them to the
+	// column widths (migration 0304) so a long line cannot fail the insert.
+	priority := truncateColumn(in.Priority, 50)
+	category := truncateColumn(in.Category, 100)
+	openedByEmail := truncateColumn(in.OpenedByEmail, 255)
+	abtTeam := truncateColumn(in.ABTTeam, 255)
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO product_discussion (id, priority, category, opened_by_user_id, opened_by_email, abt_team, public_issue_url)
 		VALUES ($1::uuid, NULLIF($2, ''), NULLIF($3, ''),
 		        CASE WHEN $7::boolean THEN (SELECT u.id FROM "user" u WHERE LOWER(u.email) = LOWER($4) ORDER BY u.id LIMIT 1) END,
 		        NULLIF($4, ''), NULLIF($5, ''), NULLIF($6, ''))`,
-		workItemID, in.Priority, in.Category, in.OpenedByEmail, in.ABTTeam, in.PublicIssueURL, in.ResolveOpenedByUser); err != nil {
+		workItemID, priority, category, openedByEmail, abtTeam, in.PublicIssueURL, in.ResolveOpenedByUser); err != nil {
 		return "", "", fmt.Errorf("insert product discussion: %w", err)
 	}
 	if in.Labels == nil {

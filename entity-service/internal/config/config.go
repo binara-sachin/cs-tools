@@ -1529,6 +1529,9 @@ func (c *Config) Validate() error {
 	if (engTokenSet || c.EngineeringEntityScopes != "") && c.EngineeringEntityBaseURL == "" {
 		return fmt.Errorf("ENGINEERING_ENTITY_BASE_URL is required when any ENGINEERING_ENTITY_* variable is set")
 	}
+	if c.GitInternalsEnabled && c.EngineeringEntityBaseURL == "" {
+		return fmt.Errorf("ENGINEERING_ENTITY_BASE_URL is required when GIT_INTERNALS_ENABLED=true")
+	}
 	for _, login := range c.GitInternalsBotLogins {
 		if strings.ContainsAny(login, " \t\r\n\"'<>@/\\") {
 			return fmt.Errorf("GIT_INTERNALS_BOT_LOGINS must be a comma-separated list of GitHub logins; %q is not one", login)
