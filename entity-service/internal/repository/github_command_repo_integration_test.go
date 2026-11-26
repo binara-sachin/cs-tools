@@ -584,6 +584,44 @@ func TestGitHubCommandRepo_IdempotencyKeyReusedAcrossKinds(t *testing.T) {
 	}
 }
 
+// A worker whose lease expired and was re-claimed by another must be refused even though the
+// re-claim put next_attempt_on back into the future.
+func TestGitHubCommandRepo_BeginAttemptRefusesAfterReclaim(t *testing.T) {
+	e := gcSetup(t)
+	wi := e.productDiscussion(t)
+	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "c", GitHubBody: "c", RequestedBy: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := res.Command.ID
+	claim := func() repository.GitHubCommand {
+		t.Helper()
+		rows, err := e.repo.ClaimDue(e.ctx, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.ID == id {
+				return r
+			}
+		}
+		t.Fatalf("command %s not claimed", id)
+		return repository.GitHubCommand{}
+	}
+	first := claim()
+	e.exec(t, `UPDATE github_command SET next_attempt_on = NOW() - interval '1 second' WHERE id = $1::uuid`, id)
+	second := claim()
+	if ok, err := e.repo.BeginAttempt(e.ctx, id, first.Attempts+1, first.NextAttemptOn); err != nil || ok {
+		t.Fatalf("stale claimant begin = %v %v, want refused", ok, err)
+	}
+	if v := e.scalar(t, `SELECT attempts::text || '/' || delivery_attempted::text FROM github_command WHERE id = $1::uuid`, id); v != "0/false" {
+		t.Errorf("a refused begin wrote %s", v)
+	}
+	if ok, err := e.repo.BeginAttempt(e.ctx, id, second.Attempts+1, second.NextAttemptOn); err != nil || !ok {
+		t.Fatalf("current claimant begin = %v %v, want ok", ok, err)
+	}
+}
+
 func TestGitHubCommandRepo_BeginAttemptLeaseAndRetryKeepsDeliveryAttempted(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)
@@ -605,7 +643,7 @@ func TestGitHubCommandRepo_BeginAttemptLeaseAndRetryKeepsDeliveryAttempted(t *te
 	if mine == nil || mine.DeliveryAttempted {
 		t.Fatalf("claimed = %+v", mine)
 	}
-	ok, err := e.repo.BeginAttempt(e.ctx, id, 1)
+	ok, err := e.repo.BeginAttempt(e.ctx, id, 1, mine.NextAttemptOn)
 	if err != nil || !ok {
 		t.Fatalf("begin = %v %v", ok, err)
 	}
@@ -614,7 +652,7 @@ func TestGitHubCommandRepo_BeginAttemptLeaseAndRetryKeepsDeliveryAttempted(t *te
 	}
 	// The lease running out: another worker may own it, so begin refuses and writes nothing.
 	e.exec(t, `UPDATE github_command SET next_attempt_on = NOW() - interval '1 second', attempts = 7 WHERE id = $1::uuid`, id)
-	if ok, err := e.repo.BeginAttempt(e.ctx, id, 8); err != nil || ok {
+	if ok, err := e.repo.BeginAttempt(e.ctx, id, 8, mine.NextAttemptOn); err != nil || ok {
 		t.Fatalf("begin after the lease = %v %v, want refused", ok, err)
 	}
 	if v := e.scalar(t, `SELECT attempts::text FROM github_command WHERE id = $1::uuid`, id); v != "7" {

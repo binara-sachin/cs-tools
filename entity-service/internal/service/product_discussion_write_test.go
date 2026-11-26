@@ -46,6 +46,8 @@ type fakeCommandRepo struct {
 	byKey   map[string]string
 	inserts int
 	pendErr error
+	// beginLeases are the claimed leases BeginAttempt was called with.
+	beginLeases []time.Time
 }
 
 func newFakeCommandRepo() *fakeCommandRepo {
@@ -149,7 +151,8 @@ func (f *fakeCommandRepo) LinkForCommand(context.Context, string) (*repository.C
 	return &l, nil
 }
 func (f *fakeCommandRepo) SetBoardItemID(context.Context, string, string) error { return nil }
-func (f *fakeCommandRepo) BeginAttempt(context.Context, string, int) (bool, error) {
+func (f *fakeCommandRepo) BeginAttempt(_ context.Context, _ string, _ int, claimedLease time.Time) (bool, error) {
+	f.beginLeases = append(f.beginLeases, claimedLease)
 	return true, nil
 }
 

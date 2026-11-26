@@ -179,7 +179,7 @@ func (w *ProductDiscussionCommandWorker) begin(ctx context.Context, cmd reposito
 	if st.counted {
 		return outcome{}, true
 	}
-	ok, err := w.repo.BeginAttempt(ctx, cmd.ID, st.attempts+1)
+	ok, err := w.repo.BeginAttempt(ctx, cmd.ID, st.attempts+1, cmd.NextAttemptOn)
 	if err != nil {
 		return outcome{err: err}, false
 	}
@@ -483,6 +483,7 @@ func (w *ProductDiscussionCommandWorker) forgetBoard(key boardKey) {
 
 func (w *ProductDiscussionCommandWorker) setBoardStatus(ctx context.Context, cmd repository.GitHubCommand, st *attemptState) outcome {
 	var p struct {
+		Status    string `json:"status"`
 		RawStatus string `json:"rawStatus"`
 	}
 	if json.Unmarshal(cmd.Payload, &p) != nil || strings.TrimSpace(p.RawStatus) == "" {
@@ -492,7 +493,16 @@ func (w *ProductDiscussionCommandWorker) setBoardStatus(ctx context.Context, cmd
 	if !ok {
 		return out
 	}
-	if l.LinkState != "ACTIVE" || l.BoardStatus == nil || *l.BoardStatus != "WAITING_ON_CS" {
+	if l.LinkState != "ACTIVE" {
+		return outcome{cancel: reasonLeftWOC}
+	}
+	if l.BoardStatus == nil || *l.BoardStatus != "WAITING_ON_CS" {
+		// An earlier attempt of this command may have moved the card (the answer lost, the
+		// webhook since recorded the move): the issue is then already where the command put it.
+		// Without a recorded attempt the issue left WOC by someone else's hand.
+		if cmd.DeliveryAttempted && l.BoardStatus != nil && (p.Status == "" || *l.BoardStatus == p.Status) {
+			return outcome{delivered: true}
+		}
 		return outcome{cancel: reasonLeftWOC}
 	}
 	if l.BoardProjectNumber == nil {
@@ -531,8 +541,15 @@ func (w *ProductDiscussionCommandWorker) setBoardStatus(ctx context.Context, cmd
 	}
 	if err := w.eng.UpdateProjectItemStatus(ctx, l.Org, board, itemID, field.fieldID, optionID); err != nil {
 		var ee *engineeringentity.Error
-		if errors.As(err, &ee) && (ee.StatusCode == http.StatusNotFound || ee.StatusCode == http.StatusUnprocessableEntity) {
-			w.forgetBoard(key) // the ids may be stale: read them again next time
+		if errors.As(err, &ee) {
+			// GitHub's own status first (the route answers 500 with X-GitHub-Status), as classifyCommandError does.
+			code := ee.GitHubStatus
+			if code == 0 {
+				code = ee.StatusCode
+			}
+			if code == http.StatusNotFound || code == http.StatusUnprocessableEntity {
+				w.forgetBoard(key) // the ids may be stale: read them again next time
+			}
 		}
 		return outcome{err: err}
 	}

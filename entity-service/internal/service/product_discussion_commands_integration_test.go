@@ -699,3 +699,46 @@ func TestProductDiscussionCommands_RetriedCommentOnAMissingIssueFailsPermanently
 		t.Errorf("lookup 500: %+v posts %d -> %d", r, posts, e.eng.count("POST", pwcComments))
 	}
 }
+
+// F-014: GitHub's 422 reaches the worker as HTTP 500 with X-GitHub-Status 422; it must still drop
+// the cached field and option ids so the next move reads the board again.
+func TestProductDiscussionCommands_BoardMoveDropsCachedIdsOnGitHub422(t *testing.T) {
+	e := pwcSetup(t)
+	e.waitingOnCS()
+	e.exec(`UPDATE github_issue_link SET board_item_id = '77' WHERE work_item_id = $1::uuid`, e.wi1)
+	n := 0
+	e.eng.on("GET", pwcFields, func(w http.ResponseWriter, _ *http.Request) {
+		n++
+		if n == 1 {
+			_, _ = w.Write([]byte(pwcFieldsAnswer))
+			return
+		}
+		// The WOW option recreated under a new id.
+		_, _ = w.Write([]byte(`[{"id":11,"nodeId":"F_1","name":"Status","dataType":"single_select","options":[{"id":"o1","name":"WOC"},{"id":"o9","name":"wow"}]}]`))
+	})
+	patch := "/orgs/example-org/projects/1/items/77"
+	var lastBody string
+	e.eng.on("PATCH", patch, func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		lastBody = string(b)
+		if strings.Contains(lastBody, `"o2"`) {
+			answer(500, "", "X-GitHub-Status", "422")(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	c := e.enqueue(repository.CommandSetBoardStatus)
+	e.run()
+	if r := e.row(c.ID); r.status != "FAILED" || e.eng.count("GET", pwcFields) != 1 {
+		t.Fatalf("first: row = %+v fields calls = %d", r, e.eng.count("GET", pwcFields))
+	}
+	c2 := e.enqueue(repository.CommandSetBoardStatus)
+	e.run()
+	if r := e.row(c2.ID); r.status != "DELIVERED" || e.eng.count("GET", pwcFields) != 2 {
+		t.Fatalf("second: row = %+v fields calls = %d", r, e.eng.count("GET", pwcFields))
+	}
+	if lastBody != `{"fields":[{"id":11,"value":"o9"}]}` {
+		t.Errorf("last patch body = %s", lastBody)
+	}
+}

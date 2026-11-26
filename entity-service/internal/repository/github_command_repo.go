@@ -168,9 +168,10 @@ type GitHubCommandRepository interface {
 	// BeginAttempt records, before the first call of a run, that the action may now
 	// be on GitHub (delivery_attempted, never reset) and the attempt number, and
 	// renews the lease for a full 5 minutes. ok is false (nothing written) when the
-	// command is no longer PENDING or its claim lease has already run out: the run
-	// must then not call out.
-	BeginAttempt(ctx context.Context, id string, attempts int) (ok bool, err error)
+	// command is no longer PENDING, its claim lease has already run out, or the lease
+	// is no longer the one the caller was given by ClaimDue (claimedLease: another
+	// worker re-claimed the command): the run must then not call out.
+	BeginAttempt(ctx context.Context, id string, attempts int, claimedLease time.Time) (ok bool, err error)
 	// Retry puts a FAILED command of the work item back to PENDING (attempts 0,
 	// due now, a fresh 24 h window). ErrCommandNotFound, ErrCommandNotFailed,
 	// ErrCommandPending (another open command of the kind).
@@ -455,15 +456,17 @@ func (r *githubCommandRepo) Reschedule(ctx context.Context, id string, attempts 
 }
 
 // BeginAttempt implements GitHubCommandRepository.
-func (r *githubCommandRepo) BeginAttempt(ctx context.Context, id string, attempts int) (bool, error) {
+func (r *githubCommandRepo) BeginAttempt(ctx context.Context, id string, attempts int, claimedLease time.Time) (bool, error) {
 	ctx = WithSystemIdentity(ctx)
-	// Only while the claim's lease is still running: past it, another worker may
-	// have claimed the row and must not run it concurrently with this one.
+	// Only while the claim's lease is still running and is the one ClaimDue returned to
+	// this caller: past it, another worker may have claimed the row, and a re-claim writes
+	// a different NOW()-based lease value, so a stale claimant is refused.
 	tag, err := r.db.Exec(ctx, `
 		UPDATE github_command
 		   SET attempts = $2, delivery_attempted = TRUE, updated_on = NOW(),
 		       next_attempt_on = NOW() + make_interval(secs => $3::int)
-		 WHERE id = $1::uuid AND status = 'PENDING' AND next_attempt_on > NOW()`, id, attempts, int(commandLease.Seconds()))
+		 WHERE id = $1::uuid AND status = 'PENDING' AND next_attempt_on > NOW()
+		   AND next_attempt_on = $4::timestamptz`, id, attempts, int(commandLease.Seconds()), claimedLease)
 	if err != nil {
 		return false, fmt.Errorf("github command: begin attempt %s: %w", id, err)
 	}
