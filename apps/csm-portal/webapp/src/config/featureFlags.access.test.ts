@@ -526,6 +526,12 @@ describe("Customer Health under Customers for a viewer", () => {
 
 describe("Product discussions lead dashboard route", () => {
   beforeEach(() => {
+    window.config = { ...window.config, CSM_GIT_INTERNALS_ENABLED: true } as Window["config"];
+    resetFeatureStatesForTests();
+  });
+
+  afterEach(() => {
+    window.config = { ...window.config, CSM_GIT_INTERNALS_ENABLED: undefined } as Window["config"];
     resetFeatureStatesForTests();
   });
 

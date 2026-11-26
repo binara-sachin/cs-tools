@@ -16,7 +16,7 @@
 
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import type { ReactNode } from "react";
 import CasesFilterBar, {
@@ -900,19 +900,34 @@ describe("CasesFilterBar — saved views reordering", () => {
 });
 
 describe("CasesFilterBar — case-type control label", () => {
+  function setGitInternals(value: boolean | undefined): void {
+    window.config = { ...window.config, CSM_GIT_INTERNALS_ENABLED: value } as Window["config"];
+  }
+
   beforeEach(() => {
     postMock.mockReset();
+    setGitInternals(true);
   });
 
-  it("defaults the case-type control's label to \"Type\"", () => {
+  afterEach(() => setGitInternals(undefined));
+
+  it("defaults the case-type control's label to \"Type\" when git internals is on", () => {
     renderBar({ ...DEFAULT_CASES_FILTERS });
     expect(screen.getByLabelText("Type", { exact: true })).toBeInTheDocument();
   });
 
-  it("offers Product discussion as a type option", () => {
+  it("offers Product discussion as a type option when git internals is on", () => {
     renderBar({ ...DEFAULT_CASES_FILTERS });
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Type" }));
     expect(screen.getByRole("option", { name: "Product discussion" })).toBeInTheDocument();
+  });
+
+  it("when git internals is off, labels the control \"Case type\" and omits Product discussion", () => {
+    setGitInternals(undefined);
+    renderBar({ ...DEFAULT_CASES_FILTERS });
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "Case type" }));
+    expect(screen.getByRole("option", { name: "Service request" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "Product discussion" })).not.toBeInTheDocument();
   });
 
   it("renders a caller-supplied typeFilterLabel instead (e.g. a project's mixed work-items view)", () => {

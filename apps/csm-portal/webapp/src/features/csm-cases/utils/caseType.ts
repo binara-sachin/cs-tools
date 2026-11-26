@@ -15,6 +15,7 @@
 // under the License.
 
 import type { BeCaseType } from "@api/backend/types";
+import { isGitInternalsEnabled } from "@config/gitInternalsConfig";
 
 // Single source of truth for case-type ordering and labels. Lives in its own
 // (backend-client-free) module so both the filter bar and the pure URL
@@ -23,7 +24,7 @@ import type { BeCaseType } from "@api/backend/types";
 
 /** The case-like types searched by default (unfiltered lists, quick search,
  * the SLA engine dropdown), in dropdown order. Product discussions are not
- * included; see {@link FILTERABLE_CASE_TYPES}. */
+ * included; see {@link filterableCaseTypes}. */
 export const ALL_CASE_TYPES: BeCaseType[] = [
   "case",
   "service_request",
@@ -32,10 +33,13 @@ export const ALL_CASE_TYPES: BeCaseType[] = [
   "engagement",
 ];
 
-/** Every value the case type filter offers, in dropdown order: the case-like
- * types plus product discussions. Product discussions are only listed when a
- * caller picks them explicitly, so they are not in {@link ALL_CASE_TYPES}. */
-export const FILTERABLE_CASE_TYPES: BeCaseType[] = [...ALL_CASE_TYPES, "product_discussion"];
+/** Every value the case type filters offer, in dropdown order: the case-like
+ * types plus, only when git internals is on (`CSM_GIT_INTERNALS_ENABLED`),
+ * product discussions. Product discussions are only listed when a caller picks
+ * them explicitly, so they are not in {@link ALL_CASE_TYPES}. Read at call time. */
+export function filterableCaseTypes(): BeCaseType[] {
+  return isGitInternalsEnabled() ? [...ALL_CASE_TYPES, "product_discussion"] : ALL_CASE_TYPES;
+}
 
 /** Human-readable label per case type. */
 export const CASE_TYPE_LABEL: Record<BeCaseType, string> = {

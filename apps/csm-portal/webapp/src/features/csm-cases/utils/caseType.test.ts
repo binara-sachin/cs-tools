@@ -18,7 +18,7 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_CASE_TYPES,
   CASE_TYPE_LABEL,
-  FILTERABLE_CASE_TYPES,
+  filterableCaseTypes,
   caseTypeDetailBasePath,
 } from "./caseType";
 
@@ -27,9 +27,13 @@ describe("product discussion case type", () => {
     expect(caseTypeDetailBasePath("product_discussion")).toBe("/product-discussions");
   });
 
-  it("is offered by the filter but not searched by default", () => {
+  it("is offered by the filter only when git internals is on, and never searched by default", () => {
     expect(ALL_CASE_TYPES).not.toContain("product_discussion");
-    expect(FILTERABLE_CASE_TYPES).toContain("product_discussion");
+    window.config = { ...window.config, CSM_GIT_INTERNALS_ENABLED: undefined } as Window["config"];
+    expect(filterableCaseTypes()).toEqual(ALL_CASE_TYPES);
+    window.config = { ...window.config, CSM_GIT_INTERNALS_ENABLED: true } as Window["config"];
+    expect(filterableCaseTypes()).toContain("product_discussion");
+    window.config = { ...window.config, CSM_GIT_INTERNALS_ENABLED: undefined } as Window["config"];
     expect(CASE_TYPE_LABEL.product_discussion).toBe("Product discussion");
   });
 });

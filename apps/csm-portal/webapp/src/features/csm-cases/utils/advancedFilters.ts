@@ -25,7 +25,7 @@ import {
   STATE_OPTIONS,
   WORK_STATE_OPTIONS,
 } from "@features/csm-cases/utils/caseFilterOptions";
-import { FILTERABLE_CASE_TYPES, CASE_TYPE_LABEL } from "@features/csm-cases/utils/caseType";
+import { filterableCaseTypes, CASE_TYPE_LABEL } from "@features/csm-cases/utils/caseType";
 
 /**
  * The complete `POST /cases/search` field/op catalogue offered by the
@@ -178,10 +178,10 @@ const ISSUE_TYPE_OPTIONS: { value: string; label: string }[] = ALL_ISSUE_TYPES.m
   label: ISSUE_TYPE_LABEL[v],
 }));
 
-const CASE_TYPE_OPTIONS: { value: string; label: string }[] = FILTERABLE_CASE_TYPES.map((v) => ({
-  value: v,
-  label: CASE_TYPE_LABEL[v],
-}));
+// Call time, not module load: the offered types depend on the runtime flag.
+function caseTypeOptions(): { value: string; label: string }[] {
+  return filterableCaseTypes().map((v) => ({ value: v, label: CASE_TYPE_LABEL[v] }));
+}
 
 const ESCALATION_LEVEL_OPTIONS: { value: string; label: string }[] = [
   "0",
@@ -225,7 +225,9 @@ export const ADVANCED_FILTER_FIELDS: AdvancedFilterFieldMeta[] = [
     field: "type",
     label: "Type",
     ops: [{ op: "in", label: "is one of", valueKind: "multiSelect" }],
-    options: CASE_TYPE_OPTIONS,
+    get options() {
+      return caseTypeOptions();
+    },
   },
   {
     field: "assignedUserId",
