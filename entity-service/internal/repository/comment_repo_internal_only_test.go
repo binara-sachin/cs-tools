@@ -53,7 +53,7 @@ func TestCommentWritesRefuseInternalOnlyWorkItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close) // registered first, so it runs after the row cleanup below
 	clean := func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM comment_edit_history WHERE comment_id IN ($1::uuid, $2::uuid)`, cioCaseCmt, cioIssueCmt)
 		_, _ = pool.Exec(context.Background(), `DELETE FROM work_item WHERE id IN ($1::uuid, $2::uuid)`, cioCaseWI, cioIssueWI) // cascades to comment
