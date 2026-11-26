@@ -176,23 +176,24 @@ function LoadedBody({
         <TitleRow
           item={item}
           originatingHere={originatingHere}
-          stateMenu={<ProductDiscussionStateMenu item={item} />}
+          stateMenu={
+            <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap", justifyContent: "flex-end" }}>
+              {canWrite && !originatingHere && (
+                <Button
+                  size="small"
+                  variant="outlined"
+                  color="error"
+                  onClick={() => setUnlinkOpen(true)}
+                  sx={{ textTransform: "none" }}
+                >
+                  Unlink from this case
+                </Button>
+              )}
+              <ProductDiscussionStateMenu item={item} />
+            </Box>
+          }
         />
         <ProductDiscussionOverview item={item} caseLinkState={caseLinkState} />
-
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          {canWrite && !originatingHere && (
-            <Button
-              size="small"
-              variant="outlined"
-              color="error"
-              onClick={() => setUnlinkOpen(true)}
-              sx={{ textTransform: "none" }}
-            >
-              Unlink from this case
-            </Button>
-          )}
-        </Box>
         <ProductDiscussionActionStatus />
         {actionError && (
           <Alert severity="error" role="alert">

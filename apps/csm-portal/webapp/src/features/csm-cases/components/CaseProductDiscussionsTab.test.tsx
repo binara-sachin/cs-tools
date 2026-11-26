@@ -274,7 +274,11 @@ describe("CaseProductDiscussionsTab", () => {
       unmount();
       mockApi([summary({ linkedCases: [{ id: "case-1", number: "CS1", linkSource: "MANUAL", originating: false }] })]);
       renderTab();
-      expect(await screen.findByRole("button", { name: "Unlink from this case" })).toBeInTheDocument();
+      const unlink = await screen.findByRole("button", { name: "Unlink from this case" });
+      // Unlink sits in the header row, next to Change state.
+      const header = screen.getByTestId("product-discussion-card-header");
+      expect(header).toContainElement(unlink);
+      expect(within(header).getByRole("button", { name: /change state/i })).toBeInTheDocument();
     });
 
     it("on a closed discussion the composer is replaced by a box with Re-open and Raise follow-up, which opens the dialog with the prefill", async () => {
