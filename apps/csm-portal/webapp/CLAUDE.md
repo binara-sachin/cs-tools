@@ -1079,6 +1079,13 @@ what Markdown cannot express, and the initial value is imported once per mount, 
 load a different value (re-importing while typing moved the caret to the start). The default `format="html"` is
 unchanged for every other editor.
 
+A closed discussion takes no comments (server 409 `discussion_closed`; the composer shows the blocked box with Re-open
+and "Raise follow-up discussion"). The Re-open dialog lives in `ProductDiscussionActionsProvider`, so the menu and the
+box share it; the case tab's single-discussion card (`CaseProductDiscussionCard`) uses the same provider and hooks.
+"Waiting for GitHub" judges only the newest command of a kind (commands are newest first, SET_STATE carries
+`targetState`): judging every command let an older delivered close keep the page waiting after a confirmed re-open.
+The Git issue dialog is mounted only through `RaiseProductDiscussionDialog` (case page and follow-ups), never inline.
+
 ## Testing
 
 - Runner: Vitest (`jsdom` environment), configured inline in `vite.config.ts` — no separate `vitest.config.ts`.

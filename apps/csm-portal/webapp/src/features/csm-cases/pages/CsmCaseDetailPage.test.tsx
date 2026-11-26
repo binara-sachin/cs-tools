@@ -1318,6 +1318,9 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
     }));
     renderPageAt("/announcements/case-1", "/announcements/:caseId");
     expect(screen.queryByRole("tab", { name: /product discussions/i })).toBeNull();
+    // Announcements had no Watchers tab, so Details shows no Watchers card either.
+    fireEvent.click(screen.getByRole("tab", { name: /^details/i }));
+    expect(screen.queryByTestId("watchers-widget")).toBeNull();
     useGetCsmCaseDetailMock.mockImplementation((defaultId: string | undefined) => ({
       data: defaultId ? buildCase(defaultId) : undefined,
       isLoading: false,

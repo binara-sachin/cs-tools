@@ -3153,6 +3153,8 @@ export default function CsmCaseDetailPage(): JSX.Element {
               isClosed ? "This case is closed — it's read-only." : undefined
             }
           />
+          {/* Announcements never had watchers (they had no Watchers tab either). */}
+          {!isAnnouncement && (
           <Box ref={watchersCardRef} id="case-watchers" tabIndex={-1} sx={{ outline: "none" }}>
             <WatchersWidget
               entityKind="case"
@@ -3176,6 +3178,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
               }
             />
           </Box>
+          )}
         </Box>
       )}
 
