@@ -20,7 +20,66 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/wso2-open-operations/cs-tools/entity-service/internal/engineeringentity"
 )
+
+// stateEngineering records the issue-state calls and answers with state.
+type stateEngineering struct {
+	ProductDiscussionCommandEngineering
+	closes, reopens int
+	state           string
+}
+
+func (s *stateEngineering) CloseIssue(context.Context, string, string, string, int, string) (engineeringentity.IssueState, error) {
+	s.closes++
+	return engineeringentity.IssueState{State: s.state}, nil
+}
+
+func (s *stateEngineering) ReopenIssue(context.Context, string, string, string, int) (engineeringentity.IssueState, error) {
+	s.reopens++
+	return engineeringentity.IssueState{State: s.state}, nil
+}
+
+func TestSetState_DispatchesOnThePayloadState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		payload         string
+		answer          string
+		closes, reopens int
+		delivered       bool
+		retryable       bool
+		fail            string
+	}{
+		"open":                  {payload: `{"state":"open","stateReason":"reopened"}`, answer: "open", reopens: 1, delivered: true},
+		"open, empty answer":    {payload: `{"state":"OPEN"}`, answer: "", reopens: 1, delivered: true},
+		"open, still closed":    {payload: `{"state":"open"}`, answer: "closed", reopens: 1, retryable: true},
+		"closed":                {payload: `{"state":"closed","stateReason":"completed"}`, answer: "closed", closes: 1, delivered: true},
+		"empty object is close": {payload: `{}`, answer: "closed", closes: 1, delivered: true},
+		"no payload is close":   {payload: ``, answer: "closed", closes: 1, delivered: true},
+		"close, still open":     {payload: `{"state":"closed"}`, answer: "open", closes: 1, retryable: true},
+		"unknown state":         {payload: `{"state":"merged"}`, fail: reasonUnknownState},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCommandRepo()
+			f.link.GitHubState = "CLOSED"
+			eng := &stateEngineering{state: tc.answer}
+			w := NewProductDiscussionCommandWorker(f, eng, time.Second)
+			cmd := f.add("SET_STATE", "PENDING", "")
+			cmd.Payload = []byte(tc.payload)
+			out := w.setState(context.Background(), *cmd, &attemptState{})
+			if eng.closes != tc.closes || eng.reopens != tc.reopens {
+				t.Errorf("calls: closes=%d reopens=%d, want %d/%d", eng.closes, eng.reopens, tc.closes, tc.reopens)
+			}
+			if out.delivered != tc.delivered || out.fail != tc.fail {
+				t.Errorf("outcome = %+v", out)
+			}
+			_, isRetryable := out.err.(*retryableError)
+			if isRetryable != tc.retryable {
+				t.Errorf("retryable = %v, outcome %+v", isRetryable, out)
+			}
+		})
+	}
+}
 
 // countingEngineering fails the test if the worker calls out.
 type countingEngineering struct {

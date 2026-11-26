@@ -667,3 +667,80 @@ func TestGitHubCommandRepo_BeginAttemptLeaseAndRetryKeepsDeliveryAttempted(t *te
 		t.Errorf("after retry = %s", v)
 	}
 }
+
+func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
+	e := gcSetup(t)
+	wi := e.productDiscussion(t)
+	in := repository.ReopenInput{
+		WorkItemID: wi, Content: "Re-opened from the CSM portal. Reason:\n\nwhy", GitHubBody: "**A** (CS) wrote:\n\nRe-opened from the CSM portal. Reason:\n\nwhy",
+		StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "rk1", RequestedBy: "a@example.test",
+	}
+	state, existed, err := e.repo.InsertReopen(e.ctx, in)
+	if err != nil || existed || state.Kind != repository.CommandSetState || state.Status != "PENDING" {
+		t.Fatalf("first = %+v existed=%v err=%v", state, existed, err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "2" {
+		t.Fatalf("commands = %s, want 2", n)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id WHERE c.work_item_id = $1::uuid AND r.origin = 'PORTAL' AND r.github_comment_id IS NULL AND c.content = $2`, wi, in.Content); n != "1" {
+		t.Fatalf("portal comments = %s, want 1", n)
+	}
+	var key *string
+	var payload string
+	var dueAfter float64
+	err = e.db.QueryRow(e.ctx, `
+		SELECT c.idempotency_key, c.payload::text, EXTRACT(EPOCH FROM (c.next_attempt_on - s.next_attempt_on))::float8
+		  FROM github_command c, github_command s
+		 WHERE c.work_item_id = $1::uuid AND c.kind = 'ADD_COMMENT' AND s.id = $2::uuid AND c.comment_id IS NOT NULL`, wi, state.ID).Scan(&key, &payload, &dueAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key != nil || !strings.Contains(payload, "Re-opened from the CSM portal. Reason:") || dueAfter < 0.99 || dueAfter > 1.01 {
+		t.Errorf("comment command: key=%v payload=%s dueAfter=%v", key, payload, dueAfter)
+	}
+
+	// The same key again: nothing new.
+	again, existed, err := e.repo.InsertReopen(e.ctx, in)
+	if err != nil || !existed || again.ID != state.ID {
+		t.Fatalf("repeat = %+v existed=%v err=%v", again, existed, err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "2" {
+		t.Errorf("commands after repeat = %s", n)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "1" {
+		t.Errorf("comments after repeat = %s", n)
+	}
+
+	// While the re-open is pending, another one (new key) is refused and writes nothing.
+	in2 := in
+	in2.IdempotencyKey = "rk2"
+	if _, _, err := e.repo.InsertReopen(e.ctx, in2); !errors.Is(err, repository.ErrCommandPending) {
+		t.Fatalf("second pending: err = %v, want ErrCommandPending", err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "1" {
+		t.Errorf("a refused re-open wrote a comment (comments = %s)", n)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "2" {
+		t.Errorf("a refused re-open wrote commands (commands = %s)", n)
+	}
+}
+
+func TestGitHubCommandRepo_InsertReopenRefusedByPendingClose(t *testing.T) {
+	e := gcSetup(t)
+	wi := e.productDiscussion(t)
+	if _, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetState, Payload: gcPayload(repository.CommandSetState), IdempotencyKey: "ck", RequestedBy: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := e.repo.InsertReopen(e.ctx, repository.ReopenInput{
+		WorkItemID: wi, Content: "r", GitHubBody: "r", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "rk", RequestedBy: "a",
+	})
+	if !errors.Is(err, repository.ErrCommandPending) {
+		t.Fatalf("err = %v, want ErrCommandPending", err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
+		t.Errorf("comments = %s, want none", n)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "1" {
+		t.Errorf("commands = %s, want only the close", n)
+	}
+}

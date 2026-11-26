@@ -178,7 +178,7 @@ const (
 )
 
 // GitHubCommand is one queued portal action. TargetStatus is set for
-// SET_BOARD_STATUS only; CommentID for ADD_COMMENT only.
+// SET_BOARD_STATUS only; TargetState for SET_STATE only (OPEN or CLOSED); CommentID for ADD_COMMENT only.
 type GitHubCommand struct {
 	ID            string     `json:"id"`
 	Kind          string     `json:"kind"`
@@ -191,11 +191,17 @@ type GitHubCommand struct {
 	DeliveredOn   *time.Time `json:"deliveredOn"`
 	CommentID     *string    `json:"commentId"`
 	TargetStatus  *string    `json:"targetStatus"`
+	TargetState   *string    `json:"targetState"`
 }
 
 // AddProductDiscussionCommentRequest is the body of POST /product-work-items/{id}/comments.
 type AddProductDiscussionCommentRequest struct {
 	Body string `json:"body"`
+}
+
+// ReopenProductDiscussionRequest is the body of POST /product-work-items/{id}/reopen.
+type ReopenProductDiscussionRequest struct {
+	Reason string `json:"reason"`
 }
 
 // AddProductDiscussionCommentResponse is its answer.

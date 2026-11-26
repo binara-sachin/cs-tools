@@ -232,6 +232,78 @@ func TestProductDiscussionEffectsIntegration_WebhookLifecycle(t *testing.T) {
 	}
 }
 
+// A portal re-open end to end: GitHub closes the issue, the portal queues the re-open, the
+// worker delivers it to the (fake) engineering entity, and the "reopened" webhook that
+// follows is what changes the stored state, records REOPENED and restarts the SLA clock.
+func TestProductDiscussionEffectsIntegration_PortalReopenDeliveredThenWebhook(t *testing.T) {
+	e := pieSeed(t)
+	svc := e.frontWith(e.sla, e.rule)
+	e.ok(svc, pieIssue(t, "pwh-pie-pr-close", "closed", 1, pieAtMin(50), pieP3...))
+	if c := e.last(e.wi1); c.Stage != "ACHIEVED" {
+		t.Fatalf("after GitHub close = %+v", c)
+	}
+
+	eng := newPwcEng(t)
+	eng.on("PATCH", pwcIssue, answer(200, `{"id":1,"nodeId":"I","number":1,"state":"open","stateReason":"reopened"}`))
+	eng.on("POST", pwcComments, answer(201, `{"id":9001,"nodeId":"IC","body":"x","createdAt":"2026-11-17T06:00:00Z","updatedAt":"2026-11-17T06:00:01Z"}`))
+	cmds := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
+	worker := NewProductDiscussionCommandWorker(cmds, engineeringentity.New(eng.srv.URL, engineeringentity.ClientCredentialsConfig{}), time.Hour)
+	write := NewProductDiscussionWriteService(cmds, internalAccess{})
+	ctx := repository.WithSystemIdentity(writeCtx("jane@wso2.com"))
+
+	// Comments are refused while the issue is closed.
+	if _, _, err := write.AddComment(ctx, e.wi1, "", domain.AddProductDiscussionCommentRequest{Body: "hello"}); err == nil {
+		t.Fatal("a comment on a closed discussion was accepted")
+	}
+	cmd, replay, err := write.Reopen(ctx, e.wi1, "pie-reopen-1", domain.ReopenProductDiscussionRequest{Reason: "regression found"})
+	if err != nil || replay || cmd.TargetState == nil || *cmd.TargetState != "OPEN" {
+		t.Fatalf("reopen: %+v replay=%v err=%v", cmd, replay, err)
+	}
+	// The re-open and its reason comment are queued; nothing on the stored state changed.
+	if n := e.count(`SELECT count(*) FROM github_command WHERE work_item_id = $1::uuid AND status = 'PENDING'`, e.wi1); n != 2 {
+		t.Fatalf("pending commands = %d, want 2", n)
+	}
+	if n := e.count(`SELECT count(*) FROM github_issue_link WHERE work_item_id = $1::uuid AND github_state = 'CLOSED'`, e.wi1); n != 1 {
+		t.Fatal("the stored GitHub state changed before GitHub confirmed")
+	}
+	// Both are due now (the comment one second later than the state command).
+	if _, err := e.pool.Exec(e.ctx, `UPDATE github_command SET next_attempt_on = NOW() - interval '1 second' WHERE work_item_id = $1::uuid`, e.wi1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.RunOnce(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if eng.count("PATCH", pwcIssue) != 1 || !strings.Contains(eng.bodyOf("PATCH", pwcIssue), `"state":"open"`) || eng.count("POST", pwcComments) != 1 {
+		t.Fatalf("engineering calls: %+v", eng.calls)
+	}
+	if !strings.Contains(eng.bodyOf("POST", pwcComments), "Re-opened from the CSM portal. Reason:") {
+		t.Errorf("comment body = %s", eng.bodyOf("POST", pwcComments))
+	}
+	if n := e.count(`SELECT count(*) FROM github_command WHERE work_item_id = $1::uuid AND status = 'DELIVERED'`, e.wi1); n != 2 {
+		t.Fatalf("delivered commands = %d, want 2", n)
+	}
+	// Delivery alone changes nothing stored; the webhook does.
+	if n := e.count(`SELECT count(*) FROM github_issue_link WHERE work_item_id = $1::uuid AND github_state = 'CLOSED'`, e.wi1); n != 1 {
+		t.Fatal("delivery changed the stored GitHub state")
+	}
+	before := len(e.clocks(e.wi1))
+	e.ok(svc, pieIssue(t, "pwh-pie-pr-reopen", "reopened", 1, pieAtMin(55), pieP3...))
+	if n := e.count(`SELECT count(*) FROM work_item_status_event WHERE work_item_id = $1::uuid AND to_status = 'REOPENED'`, e.wi1); n != 1 {
+		t.Errorf("REOPENED events = %d, want 1", n)
+	}
+	c := e.last(e.wi1)
+	if len(e.clocks(e.wi1)) != before+1 || !c.Active || c.End != nil || !c.Start.Equal(pieCreated) {
+		t.Errorf("after the reopened webhook = %+v (clocks before %d, now %d)", c, before, len(e.clocks(e.wi1)))
+	}
+	if e.sdip() != 1 {
+		t.Error("s_dip should return when GitHub reopens the issue")
+	}
+	// Comments are accepted again.
+	if _, _, err := write.AddComment(ctx, e.wi1, "", domain.AddProductDiscussionCommentRequest{Body: "hello again"}); err != nil {
+		t.Errorf("a comment after the re-open: %v", err)
+	}
+}
+
 func TestProductDiscussionEffectsIntegration_OutOfOrderBoardDeliveryEqualsInOrder(t *testing.T) {
 	e := pieSeed(t)
 	if _, err := e.pool.Exec(e.ctx, `UPDATE github_issue_link SET board_status = NULL WHERE work_item_id = $1::uuid`, e.wi2); err != nil {

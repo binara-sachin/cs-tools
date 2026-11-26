@@ -87,6 +87,20 @@ func TestClient_CloseIssue(t *testing.T) {
 	}
 }
 
+func TestClient_ReopenIssue(t *testing.T) {
+	c, s := capture(t, 200, nil, `{"id":1,"nodeId":"I_1","number":4,"state":"open","stateReason":"reopened","title":"t","body":null,"labels":[]}`)
+	got, err := c.ReopenIssue(context.Background(), "org", "own", "repo", 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "open" || got.Number != 4 {
+		t.Fatalf("got %+v", got)
+	}
+	if s.method != "PATCH" || s.path != "/orgs/org/repos/own/repo/issues/4" || s.body["state"] != "open" || s.body["stateReason"] != "reopened" {
+		t.Fatalf("request %+v", s)
+	}
+}
+
 func TestClient_ListProjectFields(t *testing.T) {
 	c, s := capture(t, 200, nil, `[{"id":445481681,"nodeId":"PVTSSF_1","name":"Status","dataType":"single_select","options":[{"id":"f75ad846","name":"WOC"},{"id":"47fc9ee4","name":"WOW"}]},{"id":445481679,"name":"Title","dataType":"title","options":null}]`)
 	got, err := c.ListProjectFields(context.Background(), "org", 3)

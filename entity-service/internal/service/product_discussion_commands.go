@@ -55,6 +55,7 @@ const (
 	reasonNoWOWOption   = "the board has no WOW status option"
 	reasonNoStatusField = "the board has no Status field"
 	reasonBadPayload    = "the queued request is malformed"
+	reasonUnknownState  = "unknown state in the command"
 	reasonGaveUp        = "gave up after 24 h"
 )
 
@@ -62,6 +63,7 @@ const (
 type ProductDiscussionCommandEngineering interface {
 	AddIssueComment(ctx context.Context, org, owner, repo string, number int, body string) (engineeringentity.IssueComment, error)
 	CloseIssue(ctx context.Context, org, owner, repo string, number int, stateReason string) (engineeringentity.IssueState, error)
+	ReopenIssue(ctx context.Context, org, owner, repo string, number int) (engineeringentity.IssueState, error)
 	ListIssueComments(ctx context.Context, org, owner, repo string, number int, q engineeringentity.ListCommentsQuery) ([]engineeringentity.IssueComment, error)
 	ListProjectFields(ctx context.Context, org string, projectNumber int) ([]engineeringentity.ProjectField, error)
 	ListProjectItemsWithContent(ctx context.Context, org string, projectNumber int, after string, perPage int) (engineeringentity.ProjectItemsPage, error)
@@ -601,16 +603,34 @@ func (w *ProductDiscussionCommandWorker) setState(ctx context.Context, cmd repos
 	if l.LinkState != "ACTIVE" {
 		return outcome{cancel: reasonLinkInactive}
 	}
+	state := setStatePayloadState(cmd.Payload)
+	if state != "closed" && state != "open" {
+		return outcome{fail: reasonUnknownState}
+	}
 	if out, proceed := w.begin(ctx, cmd, st); !proceed {
 		return out
 	}
-	res, err := w.eng.CloseIssue(ctx, l.Org, l.Owner, l.Repository, l.IssueNumber, "completed")
-	if err != nil {
-		return outcome{err: err}
+	switch state {
+	case "closed":
+		res, err := w.eng.CloseIssue(ctx, l.Org, l.Owner, l.Repository, l.IssueNumber, "completed")
+		if err != nil {
+			return outcome{err: err}
+		}
+		// An answer showing the issue closed (including one that already was) is done.
+		if res.State != "" && !strings.EqualFold(res.State, "closed") {
+			return outcome{err: &retryableError{reason: "the answer shows the issue still open"}}
+		}
+		return outcome{delivered: true}
+	case "open":
+		res, err := w.eng.ReopenIssue(ctx, l.Org, l.Owner, l.Repository, l.IssueNumber)
+		if err != nil {
+			return outcome{err: err}
+		}
+		if res.State != "" && !strings.EqualFold(res.State, "open") {
+			return outcome{err: &retryableError{reason: "the answer shows the issue still closed"}}
+		}
+		return outcome{delivered: true}
+	default:
+		return outcome{fail: reasonUnknownState}
 	}
-	// An answer showing the issue closed (including one that already was) is done.
-	if res.State != "" && !strings.EqualFold(res.State, "closed") {
-		return outcome{err: &retryableError{reason: "the answer shows the issue still open"}}
-	}
-	return outcome{delivered: true}
 }

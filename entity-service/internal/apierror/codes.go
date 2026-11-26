@@ -228,6 +228,10 @@ const (
 	CodeNoTrackingBoard = "no_tracking_board"
 	// CodeAlreadyClosed: the stored GitHub state is already closed.
 	CodeAlreadyClosed = "already_closed"
+	// CodeNotClosed: the stored GitHub state is not closed, so it cannot be re-opened.
+	CodeNotClosed = "not_closed"
+	// CodeDiscussionClosed: the issue is closed; comments are refused until it is re-opened.
+	CodeDiscussionClosed = "discussion_closed"
 	// CodeCommandNotFailed: a retry was asked for a command that is not FAILED.
 	CodeCommandNotFailed = "not_failed"
 	// CodeUnsupportedStatus: the board status asked for is not one the portal sets.

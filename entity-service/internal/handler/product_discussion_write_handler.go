@@ -24,7 +24,7 @@ import (
 )
 
 // ProductDiscussionWriteHandler serves the portal's write actions on a product discussion:
-// comment, move to WOW, close, and retry of a failed one. Each is queued (202) for
+// comment, move to WOW, close, re-open, and retry of a failed one. Each is queued (202) for
 // the worker; an Idempotency-Key repeat answers 200 with the first result.
 type ProductDiscussionWriteHandler struct {
 	svc service.ProductDiscussionWriteService
@@ -77,6 +77,20 @@ func (h *ProductDiscussionWriteHandler) CloseProductWorkItem(w http.ResponseWrit
 		return
 	}
 	cmd, replay, err := h.svc.Close(r.Context(), r.PathValue("id"), r.Header.Get("Idempotency-Key"))
+	if err != nil {
+		writeProductDiscussionError(w, r, err)
+		return
+	}
+	writeProductDiscussionJSON(w, queuedStatus(replay), domain.ProductDiscussionCommandResponse{Command: cmd})
+}
+
+// ReopenProductWorkItem handles POST /product-work-items/{id}/reopen.
+func (h *ProductDiscussionWriteHandler) ReopenProductWorkItem(w http.ResponseWriter, r *http.Request) {
+	var req domain.ReopenProductDiscussionRequest
+	if !decodeRequest(w, r, &req) {
+		return
+	}
+	cmd, replay, err := h.svc.Reopen(r.Context(), r.PathValue("id"), r.Header.Get("Idempotency-Key"), req)
 	if err != nil {
 		writeProductDiscussionError(w, r, err)
 		return

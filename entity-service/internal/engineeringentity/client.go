@@ -467,6 +467,14 @@ func (c *Client) CloseIssue(ctx context.Context, org, owner, repo string, number
 	return out, err
 }
 
+// ReopenIssue opens a closed issue (PATCH .../issues/{n} {"state":"open","stateReason":"reopened"}).
+func (c *Client) ReopenIssue(ctx context.Context, org, owner, repo string, number int) (IssueState, error) {
+	var out IssueState
+	err := c.do(ctx, http.MethodPatch, issuesBase(org, owner, repo)+"/issues/"+strconv.Itoa(number), nil,
+		map[string]string{"state": "open", "stateReason": "reopened"}, &out)
+	return out, err
+}
+
 // ListProjectFields reads the fields of a project board with their options.
 func (c *Client) ListProjectFields(ctx context.Context, org string, projectNumber int) ([]ProjectField, error) {
 	v := url.Values{}

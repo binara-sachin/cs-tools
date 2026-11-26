@@ -9618,7 +9618,7 @@ paths:
       description: >-
         Writes the comment to the conversation at once (delivery PENDING) and queues it for GitHub. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
-        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `link_inactive`, `idempotency_key_reused`.
+        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `link_inactive`, `discussion_closed` (the issue is closed; re-open it first), `idempotency_key_reused`.
       operationId: addProductDiscussionComment
       parameters:
         - name: id
@@ -9776,7 +9776,7 @@ paths:
       description: >-
         Queues closing the issue with state reason completed. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
-        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `already_closed`, `command_pending`, `link_inactive`, `idempotency_key_reused`.
+        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `already_closed`, `command_pending` (a close or re-open is already waiting), `link_inactive`, `idempotency_key_reused`.
       operationId: closeProductDiscussion
       parameters:
         - name: id
@@ -9849,6 +9849,84 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /product-work-items/{id}/reopen:
+    post:
+      summary: Re-open a closed product discussion's GitHub issue with a reason.
+      description: >-
+        Queues re-opening the issue (state reason reopened) and the reason as a portal comment, in one transaction. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
+        and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
+        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_closed`, `command_pending` (a close or re-open is already waiting), `link_inactive`, `idempotency_key_reused`.
+      operationId: reopenProductDiscussion
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Product discussion work item UUID.
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 200
+          description: A repeat with the same key on the same issue returns the first command with 200 instead of 202 and queues nothing.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReopenProductDiscussionRequest'
+      responses:
+        "202":
+          description: The queued command.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
+        "200":
+          description: A repeat of an earlier request (same Idempotency-Key); nothing new was queued.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
+        "400":
+          description: Invalid id, body (a reason of 1 to 60000 characters is required) or Idempotency-Key, or no signed-in user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: Unauthorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Not an internal caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "404":
+          description: Product discussion (or command) not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "409":
+          description: The action is not allowed now (see errorCode).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /product-work-items/{id}/commands/{commandId}/retry:
     post:
@@ -9856,7 +9934,7 @@ paths:
       description: >-
         Puts a FAILED command back to PENDING with a fresh 24 hour window, after the same state checks as the original action. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
-        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_failed`, `not_waiting_on_cs`, `already_closed`, `command_pending`, `link_inactive`, `no_tracking_board`.
+        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_failed`, `not_waiting_on_cs`, `already_closed`, `not_closed`, `command_pending`, `link_inactive`, `no_tracking_board`.
       operationId: retryProductDiscussionCommand
       parameters:
         - name: id
@@ -34666,6 +34744,7 @@ components:
         deliveredOn: {type: string, format: date-time, nullable: true}
         commentId: {type: string, format: uuid, nullable: true, description: "ADD_COMMENT only."}
         targetStatus: {type: string, nullable: true, description: "SET_BOARD_STATUS only: WAITING_ON_PRODUCT_TEAM."}
+        targetState: {type: string, nullable: true, enum: [OPEN, CLOSED], description: "SET_STATE only: the state the command sets (a re-open is OPEN, a close CLOSED)."}
 
     ProductDiscussionCommandResponse:
       type: object
@@ -34679,6 +34758,13 @@ components:
       required: [body]
       properties:
         body: {type: string, minLength: 1, maxLength: 60000, description: "The comment, trimmed. Sent to GitHub as `**<name>** (CS) wrote:` followed by a blank line and the text."}
+
+    ReopenProductDiscussionRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: {type: string, minLength: 1, maxLength: 60000, description: "Why the issue is re-opened, trimmed. Posted as a portal comment (`Re-opened from the CSM portal. Reason:` and the text)."}
 
     AddProductDiscussionCommentResponse:
       type: object
@@ -39829,8 +39915,9 @@ components:
             POST /cases/{id}/product-work-items, `idempotency_key_reused` (409: a key already used
             for a different request) and `request_in_progress` (409: the same request while another
             attempt with the key is still running; retry shortly), and, on
-            POST /product-work-items/{id}/comments, /board-status, /close and /commands/{commandId}/retry,
+            POST /product-work-items/{id}/comments, /board-status, /close, /reopen and /commands/{commandId}/retry,
             `link_inactive`, `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`,
+            `not_closed`, `discussion_closed`,
             `not_failed` (409) and `unsupported_status` (400), and `idempotency_key_reused` (409; the key
             was used for another kind of action), and, on
             POST /cases/{id}/product-work-items/links, `case_closed`, `issue_resolved`, `link_inactive`

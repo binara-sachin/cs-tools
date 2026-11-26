@@ -13439,10 +13439,16 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
 - **Write-back** (migration 0309 `github_command`, RLS 100031; `service/product_discussion_write.go`,
   `service/product_discussion_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
   `POST /product-work-items/{id}/comments` (`{body}`, 1-60000 chars), `/board-status` (`{status: WAITING_ON_PRODUCT_TEAM}`),
-  `/close` and `/commands/{commandId}/retry` queue the portal's only three actions on an issue (comment, board move
-  WOC to WOW, close as completed) and answer 202 (200 for an `Idempotency-Key` repeat on the same item; a key reused for
+  `/close`, `/reopen` and `/commands/{commandId}/retry` queue the portal's actions on an issue (comment, board move
+  WOC to WOW, close as completed, re-open) and answer 202 (200 for an `Idempotency-Key` repeat on the same item; a key reused for
   another kind is 409 `idempotency_key_reused`). Refusals are 409 `{message, errorCode}` (`link_inactive`,
-  `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`, `not_failed`) or 400 `unsupported_status`.
+  `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`, `not_closed`, `discussion_closed`, `not_failed`) or 400 `unsupported_status`.
+  `POST /product-work-items/{id}/reopen` `{reason}` (1-60000 chars) queues SET_STATE `{"state":"open","stateReason":"reopened"}`
+  plus the reason as a portal comment (`Re-opened from the CSM portal. Reason:` + blank line + reason), in one transaction
+  (`InsertReopen`; the comment command is due 1 s after the state command). It needs the stored GitHub state CLOSED (else 409
+  `not_closed`). Comments are refused with 409 `discussion_closed` while the stored GitHub state is CLOSED (replays of an
+  earlier key and retries of comments queued before the close are not). A pending close blocks a re-open and the reverse
+  (409 `command_pending`); the worker reads a SET_STATE payload's state, empty or missing meaning closed.
   A comment is written at once as a WORK_NOTE with a `comment_github_ref` (PORTAL, no GitHub id) and its command; GitHub gets
   `**<name>** (CS) wrote:` + blank line + text (name from `"user"`, else the email). **Stored `board_status` and `github_state`
   are never changed by these routes or the worker**: they change only when GitHub confirms, through the webhook or

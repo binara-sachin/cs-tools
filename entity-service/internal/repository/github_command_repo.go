@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,6 +112,34 @@ type PortalCommentInput struct {
 	RequestedBy    string
 }
 
+// ReopenInput is a re-open with its reason, queued together.
+type ReopenInput struct {
+	WorkItemID string
+	// Content is the reason comment as the portal shows it; GitHubBody is the exact
+	// text sent to GitHub.
+	Content, GitHubBody string
+	// StatePayload is the SET_STATE command's payload.
+	StatePayload   json.RawMessage
+	IdempotencyKey string
+	RequestedBy    string
+}
+
+// SetStatePayloadState returns the lowercase "state" of a SET_STATE payload. An empty or
+// unparseable payload, or one with no state, is "closed": rows written before
+// re-open existed always meant close.
+func SetStatePayloadState(payload []byte) string {
+	var p struct {
+		State string `json:"state"`
+	}
+	if len(payload) == 0 || json.Unmarshal(payload, &p) != nil {
+		return "closed"
+	}
+	if st := strings.ToLower(strings.TrimSpace(p.State)); st != "" {
+		return st
+	}
+	return "closed"
+}
+
 // PortalComment is the comment row a portal comment wrote.
 type PortalComment struct {
 	ID, Author, Body string
@@ -152,6 +181,12 @@ type GitHubCommandRepository interface {
 	// InsertPortalComment writes comment, comment_github_ref (PORTAL, no GitHub id)
 	// and the ADD_COMMENT command in one transaction.
 	InsertPortalComment(ctx context.Context, in PortalCommentInput) (PortalCommentResult, error)
+	// InsertReopen queues a re-open in one transaction: the SET_STATE command (payload
+	// StatePayload, keyed by IdempotencyKey) and the reason as a portal comment with its
+	// ADD_COMMENT command (no key of its own). existed: the key matched an earlier
+	// SET_STATE command; nothing new is written. ErrCommandPending when a close or
+	// re-open is already pending (nothing is written).
+	InsertReopen(ctx context.Context, in ReopenInput) (GitHubCommand, bool, error)
 
 	// ClaimDue takes up to limit due PENDING commands, moving next_attempt_on 5
 	// minutes ahead as the lease (FOR UPDATE SKIP LOCKED).
@@ -341,17 +376,9 @@ func (r *githubCommandRepo) InsertPortalComment(ctx context.Context, in PortalCo
 			}
 			return res, nil
 		}
-		var cm PortalComment
-		if err := tx.QueryRow(ctx, `
-			INSERT INTO comment (created_on, created_by, type, work_item_id, content)
-			VALUES (NOW(), $1, `+"'"+githubCommentNoteType+"'"+`, $2::uuid, $3)
-			RETURNING id::TEXT, created_by, COALESCE(content, ''), created_on`,
-			in.RequestedBy, in.WorkItemID, in.Content).Scan(&cm.ID, &cm.Author, &cm.Body, &cm.CreatedOn); err != nil {
-			return PortalCommentResult{}, fmt.Errorf("github command: insert portal comment: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO comment_github_ref (comment_id, github_comment_id, origin) VALUES ($1::uuid, NULL, $2)`,
-			cm.ID, CommentOriginPortal); err != nil {
-			return PortalCommentResult{}, fmt.Errorf("github command: insert portal comment ref: %w", err)
+		cm, err := insertPortalCommentRows(ctx, tx, in.WorkItemID, in.RequestedBy, in.Content)
+		if err != nil {
+			return PortalCommentResult{}, err
 		}
 		payload, err := json.Marshal(map[string]string{"body": in.GitHubBody})
 		if err != nil {
@@ -366,6 +393,68 @@ func (r *githubCommandRepo) InsertPortalComment(ctx context.Context, in PortalCo
 		}
 		return PortalCommentResult{Comment: cm, Command: cmd}, nil
 	})
+}
+
+// insertPortalCommentRows writes the comment row and its comment_github_ref
+// (PORTAL, no GitHub id yet).
+func insertPortalCommentRows(ctx context.Context, tx pgx.Tx, workItemID, requestedBy, content string) (PortalComment, error) {
+	var cm PortalComment
+	if err := tx.QueryRow(ctx, `
+		INSERT INTO comment (created_on, created_by, type, work_item_id, content)
+		VALUES (NOW(), $1, `+"'"+githubCommentNoteType+"'"+`, $2::uuid, $3)
+		RETURNING id::TEXT, created_by, COALESCE(content, ''), created_on`,
+		requestedBy, workItemID, content).Scan(&cm.ID, &cm.Author, &cm.Body, &cm.CreatedOn); err != nil {
+		return PortalComment{}, fmt.Errorf("github command: insert portal comment: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO comment_github_ref (comment_id, github_comment_id, origin) VALUES ($1::uuid, NULL, $2)`,
+		cm.ID, CommentOriginPortal); err != nil {
+		return PortalComment{}, fmt.Errorf("github command: insert portal comment ref: %w", err)
+	}
+	return cm, nil
+}
+
+// InsertReopen implements GitHubCommandRepository. The comment command is made due
+// one second after the state command so a worker that claims both re-opens first.
+func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (GitHubCommand, bool, error) {
+	type result struct {
+		cmd     GitHubCommand
+		existed bool
+	}
+	res, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (result, error) {
+		stateCmd, existed, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
+			WorkItemID: in.WorkItemID, Kind: CommandSetState, Payload: in.StatePayload,
+			IdempotencyKey: in.IdempotencyKey, RequestedBy: in.RequestedBy,
+		})
+		if err != nil {
+			return result{}, err
+		}
+		if existed {
+			return result{cmd: stateCmd, existed: true}, nil
+		}
+		cm, err := insertPortalCommentRows(ctx, tx, in.WorkItemID, in.RequestedBy, in.Content)
+		if err != nil {
+			return result{}, err
+		}
+		payload, err := json.Marshal(map[string]string{"body": in.GitHubBody})
+		if err != nil {
+			return result{}, err
+		}
+		cc, _, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
+			WorkItemID: in.WorkItemID, Kind: CommandAddComment, Payload: payload, CommentID: cm.ID, RequestedBy: in.RequestedBy,
+		})
+		if err != nil {
+			return result{}, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE github_command SET next_attempt_on = $2::timestamptz + interval '1 second' WHERE id = $1::uuid`,
+			cc.ID, stateCmd.NextAttemptOn); err != nil {
+			return result{}, fmt.Errorf("github command: order re-open comment: %w", err)
+		}
+		return result{cmd: stateCmd}, nil
+	})
+	if err != nil {
+		return GitHubCommand{}, false, err
+	}
+	return res.cmd, res.existed, nil
 }
 
 // ClaimDue implements GitHubCommandRepository.
@@ -564,6 +653,13 @@ func (c GitHubCommand) Domain() domain.GitHubCommand {
 		if json.Unmarshal(c.Payload, &p) == nil && p.Status != "" {
 			out.TargetStatus = &p.Status
 		}
+	}
+	if c.Kind == CommandSetState {
+		st := "CLOSED"
+		if SetStatePayloadState(c.Payload) == "open" {
+			st = "OPEN"
+		}
+		out.TargetState = &st
 	}
 	return out
 }
