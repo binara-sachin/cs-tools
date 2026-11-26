@@ -138,15 +138,15 @@ export function CaseProductDiscussionsTab({
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, flexWrap: "wrap" }}>
         <Typography variant="subtitle2">{`Discussions (${items.length})`}</Typography>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          {canWrite && <LinkExistingButton onClick={() => setLinkOpen(true)} />}
-          <RefreshButton
-            onRefresh={() => void refetch()}
-            isFetching={isFetching}
-            updatedAt={dataUpdatedAt}
-            label="Refresh discussions"
-          />
-        </Box>
+        {/* No Link button here: the empty state offers Open and Link together, and with
+            discussions present both stay in the case's More menu (Link alone would be
+            inconsistent). */}
+        <RefreshButton
+          onRefresh={() => void refetch()}
+          isFetching={isFetching}
+          updatedAt={dataUpdatedAt}
+          label="Refresh discussions"
+        />
       </Box>
       {items.length === 1 ? (
         <CaseProductDiscussionCard

@@ -231,7 +231,8 @@ describe("CaseProductDiscussionsTab", () => {
       expect(screen.queryByText(/Acknowledgement/)).toBeNull();
       expect(screen.queryByText("Resolution")).toBeNull();
       expect(screen.queryByRole("button", { name: "Open product discussion" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Link existing discussion" })).toBeInTheDocument();
+      // With discussions present, Open and Link live only in the case's More menu.
+      expect(screen.queryByRole("button", { name: "Link existing discussion" })).toBeNull();
       expect(screen.getByRole("button", { name: "Refresh discussions" })).toBeInTheDocument();
       expect(screen.queryByRole("table")).toBeNull();
     });
@@ -319,16 +320,9 @@ describe("CaseProductDiscussionsTab", () => {
         "product-is#2",
         "product-is#1",
       ]);
-      expect(screen.getByRole("button", { name: "Link existing discussion" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Link existing discussion" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Open product discussion" })).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("issue-page")).toBeNull());
-    });
-
-    it("hides Link existing for a read-only user", async () => {
-      mockApi([summary({ id: "wi-1" }), summary({ id: "wi-2", github: { ...summary().github, issueNumber: 2 } })]);
-      renderTab({ canWrite: false, readOnlyReason: "You have read-only access." });
-      await screen.findByRole("table");
-      expect(screen.queryByRole("button", { name: "Link existing discussion" })).toBeNull();
     });
   });
 });
