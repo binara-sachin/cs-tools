@@ -126,7 +126,10 @@ type ProductDiscussionSLATx interface {
 	RewriteClock(ctx context.Context, slaID string, st ProductDiscussionClockState) error
 	// RetireFinishedClocksExcept marks CANCELLED the finished (ACHIEVED or COMPLETED) clocks
 	// of the issue bound to a product-discussion policy not in keepPolicyIDs, so a result of
-	// a priority the discussion no longer has is not served. end_on and the figures stay.
+	// a priority the discussion no longer has is not served. A policy's priority is the
+	// 'priority=Pn' term of its start_condition: a finished clock whose policy has the same
+	// priority as a kept policy (merely deactivated or replaced) is left alone, so only a
+	// priority change, or no priority (empty keep list), retires it. end_on and the figures stay.
 	RetireFinishedClocksExcept(ctx context.Context, keepPolicyIDs []string) (int64, error)
 }
 
@@ -312,7 +315,14 @@ func (q pdQueries) RetireFinishedClocksExcept(ctx context.Context, keepPolicyIDs
 		WHERE sp.id = s.sla_policy_id AND s.work_item_id = $1::uuid
 		  AND sp.applies_to = 'PRODUCT_DISCUSSION'
 		  AND s.stage::TEXT IN ('ACHIEVED','COMPLETED')
-		  AND NOT (s.sla_policy_id::TEXT = ANY($2::text[]))`,
+		  AND NOT (s.sla_policy_id::TEXT = ANY($2::text[]))
+		  AND NOT (
+		        substring(sp.start_condition FROM 'priority=([A-Za-z0-9]+)') IS NOT NULL
+		        AND substring(sp.start_condition FROM 'priority=([A-Za-z0-9]+)') IN (
+		            SELECT substring(kp.start_condition FROM 'priority=([A-Za-z0-9]+)')
+		              FROM sla_policy kp
+		             WHERE kp.id::TEXT = ANY($2::text[]) AND kp.applies_to = 'PRODUCT_DISCUSSION'
+		               AND substring(kp.start_condition FROM 'priority=([A-Za-z0-9]+)') IS NOT NULL))`,
 		q.workItemID, keepPolicyIDs, sqlActorLiteral)
 	if err != nil {
 		return 0, fmt.Errorf("retire finished product discussion clocks: %w", err)

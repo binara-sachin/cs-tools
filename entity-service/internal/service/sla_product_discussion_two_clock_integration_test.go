@@ -541,3 +541,40 @@ func TestProductDiscussionTwoClockIntegration_PriorityRoundTripOnAnAcknowledgedD
 		t.Errorf("a repeated revise changed the row count %d -> %d", n, got)
 	}
 }
+
+// A finished clock whose policy was deactivated and replaced by an active policy for the SAME
+// priority and kind keeps its result on a revise (the daily reconcile included): only a change
+// of priority retires a finished clock.
+func TestProductDiscussionTwoClockIntegration_RetireKeepsAFinishedClockOfAReplacedPolicy(t *testing.T) {
+	e := newPDSLAEnv(t)
+	created := pdAt(6, 10, 0)
+	e.seed(pdP("P2"), created)
+	e.now = created
+	e.register()
+	e.comment(pdAt(6, 12, 0), "alice", "GITHUB", false)
+	e.recalc(pdAt(6, 13, 0))
+	e.rowNamed(pdAckP2).check(t, "acknowledged P2", pdWant{policy: pdAckP2, stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 12, 0)), elapsed: 2 * pdH, remaining: 10 * pdH, pct: 100.0 / 6})
+
+	const replacement = "Product Discussion P2 Acknowledgement (replacement)"
+	t.Cleanup(func() {
+		// Registered after the env's own cleanup, so it runs first: drop the rows that reference
+		// the replacement, then the replacement, then reactivate the original policy.
+		e.cleanup()
+		_, _ = e.pool.Exec(e.ctx, `DELETE FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name = $1`, replacement)
+		_, _ = e.pool.Exec(e.ctx, `UPDATE sla_policy SET is_active = TRUE WHERE applies_to = 'PRODUCT_DISCUSSION' AND name = $1`, pdAckP2)
+	})
+	e.exec(`INSERT INTO sla_policy (id, created_on, updated_on, created_by, updated_by, name, is_active, target, duration,
+	            schedule, retroactive, when_to_cancel, when_to_resume, start_condition, stop_condition, pause_condition, source, applies_to)
+	        SELECT gen_random_uuid(), NOW(), NOW(), 'test', 'test', $2, TRUE, target, duration, schedule, retroactive,
+	               when_to_cancel, when_to_resume, start_condition, stop_condition, pause_condition, source, applies_to
+	          FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name = $1`, pdAckP2, replacement)
+	e.exec(`UPDATE sla_policy SET is_active = FALSE WHERE applies_to = 'PRODUCT_DISCUSSION' AND name = $1`, pdAckP2)
+
+	e.now = pdAt(6, 14, 0)
+	if err := e.svc.ReviseWorkItemClocks(e.ctx, pdSLAWorkItemID, e.now); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.stagesOf(pdAckP2); !reflect.DeepEqual(got, []string{"ACHIEVED"}) {
+		t.Errorf("finished clock of the replaced policy has stages %v, want [ACHIEVED]", got)
+	}
+}
