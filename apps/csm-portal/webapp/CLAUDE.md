@@ -420,6 +420,18 @@ Every attachment (case, incident, change request, deployment, comment image) is 
 - **Inline image limits (comments and descriptions)**: at most 5 images (`MAX_COMMENT_IMAGES`) and `inlineImageMaxBytes()` in total (`CSM_PORTAL_INLINE_IMAGE_MAX_MB`, default 1; also the largest single image). `components/rich-text-editor/inlineImageLimits.ts` totals the sizes of the images already in the draft (`rememberInlineImageSize` is called when the editor hands a file to its uploader) plus the new one and refuses the one that goes over, on both paste and the toolbar button, before anything is uploaded; the refusal reasons are `size`, `type`, `count`, `total` and `disabled`. An editor with no `onImageUpload` shows no image button and refuses a pasted image (`disabled`); **nothing is ever embedded as base64 any more**. Without an `onPasteError` handler the editor says why in a line under itself.
 - **Create forms upload description images before the record exists**: images stay local `blob:` previews while the person writes (`queueInlineImage`); on submit `usePreCreateInlineImages(projectId)` (`uploadImagesBeforeCreate` in `inlineImageUploads.ts`) first uploads them all in parallel as draft images of the project (`uploadEntityAttachment` with `projectId` in place of `parentId`, `type: "comment"`), rewrites each src to `/<attachment id>`, and only then is the single create request sent, followed by the separate attachments (`uploadAttachmentsToCase`). Entity-service links the referenced images to the new record and answers 400 with a message for a bad reference. If an image upload fails nothing is created, the message is shown and the form is kept; a retry re-sends only the images that failed (stored ones are remembered per blob URL and project). The hook returns `onImageUpload: undefined` until a project is chosen, which switches image insertion off. Wired on the case, security report and engagement create pages. Every other rich-text field (problem and change request forms, service request catalog variables, announcements, KB articles, time cards, edit dialogs such as `EditCaseDetailsDialog`, comment editing) has no project to scope to or no description-link support, so it passes no uploader and has image insertion disabled; turn one on by passing `usePreCreateInlineImages(projectId).onImageUpload` and calling `uploadImages` before the create call.
 
+## Product discussion bodies render raw GitHub HTML: never regex over that HTML
+
+`CsmCaseCommentBubble`'s `githubAssets` prop (passed only by `ProductDiscussionTimeline`) switches a body to
+`markdownToHtmlGitHub` (markdown-it with `html: true`) and `sanitizeGitHubHtml` (its own DOMPurify instance), then
+`useGitHubAssetHtml` loads GitHub images through `GET /product-work-items/{id}/github-assets` and turns file links
+into chips (`utils/githubAssets.ts`). On that path the bubble does **not** run `linkifyBareUrls`, `replaceSnLinks`
+or `replaceCallRequestLinks`: they match tags with `<[^>]*>` over the HTML string, so a `>` kept inside an
+attribute value of raw HTML (`alt="a>https://x/onerror=..."`) is rewritten into live markup after sanitizing
+(found in review; `CsmCaseCommentBubble.test.tsx` "never turns a '>' inside an attribute into markup"). Any
+transform added after `sanitizeGitHubHtml` must work on the DOM, not on the string. Without the prop (every case
+comment and description) nothing here runs and the old pipeline is unchanged.
+
 ## The React Compiler memoises reads of the clock
 
 `vite.config.ts` runs `babel-plugin-react-compiler`, which caches any call whose arguments never change. A
