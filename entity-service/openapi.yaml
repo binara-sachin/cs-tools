@@ -9508,6 +9508,110 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /product-work-items/{id}/github-assets:
+    get:
+      summary: Stream a GitHub image or attachment shown in a product discussion (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      description: >-
+        Streams one GitHub asset through the engineering entity. The `url` must be an allowlisted GitHub asset URL
+        (https only, no userinfo or port, at most 2048 characters; `github.com/user-attachments/assets/<uuid>`,
+        `github.com/<owner>/<repo>/assets/<digits>/<uuid>`, `private-user-images.githubusercontent.com/...` or
+        `user-images.githubusercontent.com/...`; `/files/` URLs and everything else are a 400) and must occur verbatim
+        in the discussion's description or in one of its non-deleted comments, else 404. A repo-asset URL of another
+        owner or repository than the discussion's is a 400. The owner, repository and issue number come from the
+        discussion's GitHub link, never from the URL. The body is streamed (no buffering); an asset larger than
+        25 MB (26214400 bytes) is a 413 decided before any body is written. Responses carry
+        `X-Content-Type-Options: nosniff` and `Cache-Control: private, no-store`; `Content-Disposition: attachment`
+        with the filename when GitHub named one. Limited to 60 requests per minute per caller.
+      operationId: getProductWorkItemGitHubAsset
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Product discussion work item UUID.
+        - name: url
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 2048
+          description: The GitHub asset URL, exactly as it appears in the discussion.
+      responses:
+        "200":
+          description: The asset bytes.
+          headers:
+            X-Content-Type-Options:
+              schema:
+                type: string
+              description: Always `nosniff`.
+            Content-Disposition:
+              schema:
+                type: string
+              description: '`attachment; filename=...` when the filename is known.'
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+            image/*:
+              schema:
+                type: string
+                format: binary
+        "400":
+          description: Invalid id, or the url is not a supported GitHub asset URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: Unauthorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Not an internal caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "404":
+          description: Product discussion not found, the url does not occur in it, or GitHub has no such asset.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "413":
+          description: The asset is larger than 25 MB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "429":
+          description: More than 60 asset requests in a minute by this caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "502":
+          description: The asset could not be loaded from GitHub.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "503":
+          description: GitHub is rate limiting requests; `Retry-After` is set when known.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /product-work-items/{id}/comments:
     post:
       summary: Add a comment to a product discussion's GitHub issue.

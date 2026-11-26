@@ -52,6 +52,9 @@ type fakePDRepo struct {
 	activeLink  string                                  // ActiveLinkID's answer: "" = no active link to the case
 	target      *repository.ProductDiscussionLinkTarget // LinkTarget's answer; nil = open, ACTIVE, no labels
 	targetErr   error
+	contains    bool   // ContainsText's answer
+	containsAt  string // when set, ContainsText is true only for exactly this text
+	containsErr error
 	linkCalls   []string // "workItemID->caseID"
 	registerErr error
 	registered  []repository.ManualRegisterParams
@@ -111,6 +114,12 @@ func (f *fakePDRepo) LinkTarget(_ context.Context, wi string) (repository.Produc
 	}
 	return repository.ProductDiscussionLinkTarget{WorkItemID: wi, Number: "PD0000001", Owner: "example-org", Repository: "is",
 		IssueNumber: 42, LinkState: "ACTIVE", Labels: []string{}}, nil
+}
+func (f *fakePDRepo) ContainsText(_ context.Context, _, text string) (bool, error) {
+	if f.containsAt != "" {
+		return text == f.containsAt, f.containsErr
+	}
+	return f.contains, f.containsErr
 }
 func (f *fakePDRepo) RegisterManualProductDiscussion(_ context.Context, p repository.ManualRegisterParams) (string, error) {
 	f.registered = append(f.registered, p)

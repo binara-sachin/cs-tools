@@ -13266,6 +13266,14 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
 - **Never set `work_item.github_*`** on a product discussion or its case: the comment trigger
   (0206) would send the case's comments to that repository. The GitHub side lives in
   `github_issue_link` only.
+- **GitHub assets** `GET /product-work-items/{id}/github-assets?url=` (same gate and `internalOnly`):
+  streams an image or attachment shown in a discussion. The URL must pass `ParseGitHubAssetURL`
+  (https, exact hosts and paths, `/files/` refused) and occur verbatim in the discussion's description or a
+  live comment (`ProductDiscussionRepository.ContainsText`, else 404); owner, repository and issue number
+  come from the discussion's link, never the URL (a repo-asset of another repository is 400). 60 per minute per
+  caller, 25 MB cap (413 from Content-Length before any body), `nosniff`, `Cache-Control: private, no-store`.
+  Never log the `url` or a signed URL. `engineeringentity.Client.GetIssueAsset` uses a separate
+  `streamClient` with no overall Timeout (only a 30s header timeout), so a streamed body is not cut.
 - `product_repo_mapping.board_project_number` / `is_internal` say which board tracks a
   product's issues and whether its repository is internal; rows are maintained by hand.
 - **Create endpoint** `POST /cases/{id}/product-work-items` (`GIT_INTERNALS_ENABLED=true`, an

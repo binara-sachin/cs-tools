@@ -2881,6 +2881,10 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("POST /cases/{id}/product-work-items/links", internalOnly(accessSvc, productDiscussionHandler.LinkProductWorkItem))
 		mux.HandleFunc("DELETE /cases/{id}/product-work-items/{workItemId}/link", internalOnly(accessSvc, productDiscussionHandler.UnlinkProductWorkItem))
 		mux.HandleFunc("GET /product-work-items/{id}", internalOnly(accessSvc, productDiscussionHandler.GetProductWorkItem))
+		// Streams a GitHub image shown in a discussion (internal callers only).
+		productDiscussionAssetHandler := handler.NewProductDiscussionAssetHandler(service.NewProductDiscussionAssetService(
+			engineeringClient, repository.NewProductDiscussionRepository(repository.NewScoped(db)), accessSvc))
+		mux.HandleFunc("GET /product-work-items/{id}/github-assets", internalOnly(accessSvc, productDiscussionAssetHandler.GetGitHubAsset))
 		mux.HandleFunc("POST /product-work-items/search", internalOnly(accessSvc, productDiscussionHandler.SearchProductWorkItems))
 		// Write-back: queued for GitHub (202); the worker started in cmd/api delivers.
 		productDiscussionWriteHandler := handler.NewProductDiscussionWriteHandler(service.NewProductDiscussionWriteService(

@@ -22,6 +22,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -330,5 +331,85 @@ func TestClient_ListProjectItemsWithContent_Errors(t *testing.T) {
 	var ee *Error
 	if !errors.As(err, &ee) || ee.StatusCode != http.StatusTooManyRequests || ee.RetryAfter != 42*time.Second {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestClient_GetIssueAsset_StreamsBodyAndHeaders(t *testing.T) {
+	var gotPath, gotRawQuery, gotAccept string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath, gotRawQuery, gotAccept = r.URL.EscapedPath(), r.URL.RawQuery, r.Header.Get("Accept")
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Disposition", `attachment; filename="a.png"`)
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+	defer api.Close()
+	c := New(api.URL, ClientCredentialsConfig{})
+	assetURL := "https://private-user-images.githubusercontent.com/1/2-x.png?jwt=a b&c=d"
+	a, err := c.GetIssueAsset(context.Background(), "my org", "o/w", "r", 7, assetURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Body.Close()
+	b := new(strings.Builder)
+	buf := make([]byte, 64)
+	for {
+		n, rerr := a.Body.Read(buf)
+		b.Write(buf[:n])
+		if rerr != nil {
+			break
+		}
+	}
+	if b.String() != "PNGDATA" || a.ContentType != "image/png" || a.Size != 7 || a.Filename != "a.png" {
+		t.Fatalf("asset=%+v body=%q", a, b.String())
+	}
+	if gotPath != "/orgs/my%20org/repos/o%2Fw/r/issues/7/assets" || gotAccept != "*/*" {
+		t.Errorf("path=%q accept=%q", gotPath, gotAccept)
+	}
+	if gotRawQuery != "url="+url.QueryEscape(assetURL) {
+		t.Errorf("query=%q", gotRawQuery)
+	}
+}
+
+func TestClient_GetIssueAsset_RefreshesOnceOn401(t *testing.T) {
+	var tokenCalls, calls int32
+	ts := tokenServer(t, &tokenCalls, "old", "new")
+	defer ts.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		if r.Header.Get("Authorization") != "Bearer new" {
+			http.Error(w, "no", http.StatusUnauthorized)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer api.Close()
+	c := New(api.URL, ClientCredentialsConfig{TokenURL: ts.URL, ClientID: "cid", ClientSecret: "csecret"})
+	a, err := c.GetIssueAsset(context.Background(), "o", "o", "r", 1, "https://github.com/user-attachments/assets/x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Body.Close()
+	if calls != 2 || tokenCalls != 2 {
+		t.Fatalf("calls=%d tokenCalls=%d", calls, tokenCalls)
+	}
+}
+
+func TestClient_GetIssueAsset_ErrorMapping(t *testing.T) {
+	for _, status := range []int{404, 413, 429} {
+		api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "12")
+			w.Header().Set("X-GitHub-Status", "403")
+			http.Error(w, "secret-body", status)
+		}))
+		c := New(api.URL, ClientCredentialsConfig{})
+		_, err := c.GetIssueAsset(context.Background(), "o", "o", "r", 1, "https://github.com/user-attachments/assets/x")
+		api.Close()
+		var ee *Error
+		if !errors.As(err, &ee) || ee.StatusCode != status || ee.RetryAfter != 12*time.Second || ee.GitHubStatus != 403 {
+			t.Fatalf("status %d: err=%v", status, err)
+		}
+		if strings.Contains(ee.Message, "secret-body") || strings.Contains(ee.Message, "github.com") {
+			t.Errorf("message leaks: %q", ee.Message)
+		}
 	}
 }

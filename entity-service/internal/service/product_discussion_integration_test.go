@@ -186,6 +186,16 @@ func TestProductDiscussionIntegration(t *testing.T) {
 		d.Conversation[0].AuthorLogin == nil || *d.Conversation[0].AuthorLogin != "octocat" || d.Conversation[1].Origin != nil {
 		t.Errorf("comment refs = %+v", d.Conversation)
 	}
+	// ContainsText: a live comment matches verbatim, a deleted comment and an absent text do not; a case id is a 404.
+	pdRepo := repository.NewProductDiscussionRepository(repository.NewScoped(pool))
+	for text, want := range map[string]bool{"second": true, "first": true, "deleted": false, "absent-text": false} {
+		if got, cerr := pdRepo.ContainsText(c, a.ID, text); cerr != nil || got != want {
+			t.Errorf("ContainsText(%q) = %v, %v; want %v", text, got, cerr, want)
+		}
+	}
+	if _, cerr := pdRepo.ContainsText(c, pwiCaseID, "second"); !errors.As(cerr, &nfe) {
+		t.Errorf("ContainsText of a case: %v", cerr)
+	}
 	if len(d.StatusHistory) != 2 || d.StatusHistory[0].ToStatus != "OPEN" || d.StatusHistory[1].ToStatus != "IN_PROGRESS" || d.StatusHistory[0].FromStatus != nil {
 		t.Errorf("status history = %+v", d.StatusHistory)
 	}

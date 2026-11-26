@@ -181,6 +181,10 @@ type ProductDiscussionRepository interface {
 	// LinkTarget reads what a link to a case checks about a product discussion; 404
 	// unless the work item is a product discussion.
 	LinkTarget(ctx context.Context, workItemID string) (ProductDiscussionLinkTarget, error)
+	// ContainsText reports whether text occurs verbatim in the discussion's
+	// description or in any non-deleted comment; 404 unless the work item is a
+	// product discussion.
+	ContainsText(ctx context.Context, id, text string) (bool, error)
 	// RegisterManualProductDiscussion writes a product discussion, its GitHub link and a MANUAL
 	// case link in one transaction. ErrGitHubIssueAlreadyLinked when the issue got a
 	// link first.
@@ -610,6 +614,27 @@ func (r *productDiscussionRepo) LinkTarget(ctx context.Context, workItemID strin
 		}
 	}
 	return t, nil
+}
+
+func (r *productDiscussionRepo) ContainsText(ctx context.Context, id, text string) (bool, error) {
+	ctx = WithSystemIdentity(ctx)
+	if !validate.IsUUID(id) {
+		return false, &apierror.NotFoundError{Msg: "product discussion not found"}
+	}
+	var found bool
+	err := r.db.QueryRow(ctx, `
+		SELECT strpos(COALESCE(wi.description,''), $2) > 0
+		    OR EXISTS (SELECT 1 FROM comment c LEFT JOIN comment_github_ref ref ON ref.comment_id = c.id
+		               WHERE c.work_item_id = wi.id AND c.deleted_at IS NULL AND ref.deleted_on IS NULL
+		                 AND strpos(COALESCE(c.content,''), $2) > 0)
+		  FROM work_item wi WHERE wi.id = $1::uuid AND wi.type = 'PRODUCT_DISCUSSION'`, id, text).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, &apierror.NotFoundError{Msg: "product discussion not found"}
+	}
+	if err != nil {
+		return false, fmt.Errorf("check product discussion text: %w", err)
+	}
+	return found, nil
 }
 
 func (r *productDiscussionRepo) RegisterManualProductDiscussion(ctx context.Context, p ManualRegisterParams) (string, error) {

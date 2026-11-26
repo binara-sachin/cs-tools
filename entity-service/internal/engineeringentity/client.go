@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -43,6 +44,8 @@ const (
 	defaultTimeout   = 30 * time.Second
 	tokenExpirySlack = 30 * time.Second
 	maxBodyBytes     = 8 << 20
+	// streamHeaderTimeout bounds the wait for a streamed answer's headers.
+	streamHeaderTimeout = 50 * time.Second
 )
 
 // ClientCredentialsConfig holds the OAuth2 client credentials. A zero value
@@ -263,6 +266,9 @@ type Client struct {
 	baseURL    string
 	creds      ClientCredentialsConfig
 	httpClient *http.Client
+	// streamClient has no overall Timeout (it would cut a streamed body); only the
+	// wait for response headers is bounded. Used by GetIssueAsset.
+	streamClient *http.Client
 
 	// mu guards cachedToken and tokenExpiry and is never held across a network
 	// call. refresh serialises token fetches; it is a channel so a caller waiting
@@ -276,11 +282,21 @@ type Client struct {
 // New constructs a Client with a 30-second timeout. Without token settings it
 // sends no Authorization header.
 func New(baseURL string, creds ClientCredentialsConfig) *Client {
+	var streamTransport http.RoundTripper = http.DefaultTransport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		t := dt.Clone()
+		// The engineering entity reads the whole asset from GitHub before it answers,
+		// so its headers can take longer than an ordinary call. The caller's context
+		// deadline still bounds the whole request.
+		t.ResponseHeaderTimeout = streamHeaderTimeout
+		streamTransport = t
+	}
 	return &Client{
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		creds:      creds,
-		httpClient: &http.Client{Timeout: defaultTimeout},
-		refresh:    make(chan struct{}, 1),
+		baseURL:      strings.TrimRight(baseURL, "/"),
+		creds:        creds,
+		httpClient:   &http.Client{Timeout: defaultTimeout},
+		streamClient: &http.Client{Transport: streamTransport},
+		refresh:      make(chan struct{}, 1),
 	}
 }
 
@@ -484,6 +500,80 @@ type projectFieldUpdate struct {
 func (c *Client) UpdateProjectItemStatus(ctx context.Context, org string, projectNumber int, itemID, fieldID int64, optionID string) error {
 	body := map[string][]projectFieldUpdate{"fields": {{ID: fieldID, Value: optionID}}}
 	return c.do(ctx, http.MethodPatch, "/orgs/"+url.PathEscape(org)+"/projects/"+strconv.Itoa(projectNumber)+"/items/"+strconv.FormatInt(itemID, 10), nil, body, nil)
+}
+
+// IssueAsset is a streamed asset; the caller must Close Body.
+type IssueAsset struct {
+	Body        io.ReadCloser
+	ContentType string
+	Size        int64  // -1 when unknown
+	Filename    string // from Content-Disposition filename, may be ""
+}
+
+// GetIssueAsset streams a GitHub asset of an issue through the engineering
+// entity. The asset URL is sent as a query parameter and is never logged or put
+// in an error message. On a 2xx the body is returned unread.
+func (c *Client) GetIssueAsset(ctx context.Context, org, owner, repo string, number int, assetURL string) (IssueAsset, error) {
+	path := issuesBase(org, owner, repo) + "/issues/" + strconv.Itoa(number) + "/assets"
+	query := url.Values{"url": {assetURL}}
+	asset, used, err := c.assetOnce(ctx, path, query)
+	var ee *Error
+	if errors.As(err, &ee) && ee.StatusCode == http.StatusUnauthorized && c.creds.enabled() {
+		c.invalidateToken(used)
+		asset, _, err = c.assetOnce(ctx, path, query)
+	}
+	return asset, err
+}
+
+func (c *Client) assetOnce(ctx context.Context, path string, query url.Values) (IssueAsset, string, error) {
+	token := ""
+	if c.creds.enabled() {
+		var err error
+		if token, err = c.accessToken(ctx); err != nil {
+			return IssueAsset{}, "", err
+		}
+	}
+	asset, err := c.assetSend(ctx, token, path, query)
+	return asset, token, err
+}
+
+func (c *Client) assetSend(ctx context.Context, token, path string, query url.Values) (IssueAsset, error) {
+	full := c.baseURL + path + "?" + query.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, full, nil)
+	if err != nil {
+		return IssueAsset{}, fmt.Errorf("engineeringentity: build request: %w", err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Accept", "*/*")
+	resp, err := c.streamClient.Do(req)
+	if err != nil {
+		return IssueAsset{}, transportError(err)
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		asset := IssueAsset{Body: resp.Body, ContentType: resp.Header.Get("Content-Type"), Size: resp.ContentLength}
+		if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+			if _, params, perr := mime.ParseMediaType(cd); perr == nil {
+				asset.Filename = params["filename"]
+			}
+		}
+		return asset, nil
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	e := &Error{StatusCode: resp.StatusCode, Message: fmt.Sprintf("GET %s returned %d", safePath(path), resp.StatusCode)}
+	if gs := strings.TrimSpace(resp.Header.Get("X-GitHub-Status")); gs != "" {
+		if code, perr := strconv.Atoi(gs); perr == nil && code > 0 {
+			e.GitHubStatus = code
+		}
+	}
+	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
+		if secs, perr := strconv.Atoi(ra); perr == nil && secs > 0 {
+			e.RetryAfter = time.Duration(secs) * time.Second
+		}
+	}
+	return IssueAsset{}, e
 }
 
 // do performs one call, refreshing the token once on a 401.
