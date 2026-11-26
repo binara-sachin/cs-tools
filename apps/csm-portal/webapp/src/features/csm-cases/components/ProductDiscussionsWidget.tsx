@@ -60,11 +60,14 @@ import {
 
 const visuallyHidden = {
   position: "absolute",
-  width: 1,
-  height: 1,
+  width: "1px",
+  height: "1px",
+  m: "-1px",
+  p: 0,
   overflow: "hidden",
   clip: "rect(0 0 0 0)",
   whiteSpace: "nowrap",
+  border: 0,
 } as const;
 
 const PRODUCT_DISCUSSIONS_COLUMNS = ["Discussion", "Status", "Last activity"];
@@ -169,7 +172,7 @@ export function ProductDiscussionsWidget({
   caseNumber,
   productName,
 }: ProductDiscussionsWidgetProps): JSX.Element | null {
-  const { data, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
+  const { data, isPending, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
     useCaseProductWorkItems(caseId);
   // Always the REAL router: inside a case tab the override's navigate only
   // opens a tab and never updates the URL (reload, copied links and browser
@@ -187,6 +190,7 @@ export function ProductDiscussionsWidget({
   const [linkOpen, setLinkOpen] = useState(false);
   const [unlinkTarget, setUnlinkTarget] = useState<ProductDiscussionSummary | null>(null);
 
+  if (isPending) return null;
   if (data === null) return null;
   if (isError && (error as { status?: number } | null)?.status === 403) return null;
 
@@ -250,7 +254,7 @@ export function ProductDiscussionsWidget({
                     {column}
                   </TableCell>
                 ))}
-                <TableCell sx={{ width: 1 }}>
+                <TableCell sx={{ width: "1%" }}>
                   <Box component="span" sx={visuallyHidden}>
                     Actions
                   </Box>

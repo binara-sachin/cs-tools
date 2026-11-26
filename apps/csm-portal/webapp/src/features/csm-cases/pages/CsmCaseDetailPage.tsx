@@ -856,7 +856,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
   // server writes s_dip / patch itself. Only a succeeded query with a list
   // (not the 404 -> null "feature off" answer) counts; loading or any other
   // error falls back to the browser adding them, which is harmless if doubled.
-  const productWorkItems = useCaseProductWorkItems(data?.id);
+  const productWorkItems = useCaseProductWorkItems(isAnnouncement ? undefined : data?.id);
   const serverManagesIssueTags =
     productWorkItems.isSuccess && productWorkItems.data != null;
   // "Link existing Git issue…" is offered only while the feature is on for this case.
@@ -2781,7 +2781,8 @@ export default function CsmCaseDetailPage(): JSX.Element {
             // hand. "related" sums linkedChangeRequests + linkedServiceRequests
             // (both already present on `c`) plus linkedIncidents' own total,
             // fetched unconditionally above (see that hook call's comment) so
-            // its widget's tab mount doesn't refetch. ChildCasesWidget is
+            // its widget's tab mount doesn't refetch, plus the product
+            // discussions, also fetched at page level. ChildCasesWidget is
             // still excluded since nothing above already fetches it.
             const count =
               t.id === "watchers"
@@ -2800,7 +2801,8 @@ export default function CsmCaseDetailPage(): JSX.Element {
                             ? (c.parentCase?.type === "incident" ? 1 : 0) +
                               (c.linkedChangeRequests?.length ?? 0) +
                               (c.linkedServiceRequests?.length ?? 0) +
-                              (linkedIncidents?.total ?? 0)
+                              (linkedIncidents?.total ?? 0) +
+                              (productWorkItems.data?.length ?? 0)
                             : undefined;
             return (
               <Tab
@@ -3706,10 +3708,11 @@ export default function CsmCaseDetailPage(): JSX.Element {
                 onError: (err) => {
                   // Surface the backend's own message on 4xx (invalid state,
                   // product not routable) inline in the dialog; fall back to a
-                  // generic banner for 5xx.
+                  // generic banner for 5xx, except a 503, whose message tells
+                  // the user to retry the same request.
                   if (
                     err instanceof BackendApiError &&
-                    err.status < 500 &&
+                    (err.status < 500 || err.status === 503) &&
                     err.message
                   ) {
                     setGithubIssueError(err.message);

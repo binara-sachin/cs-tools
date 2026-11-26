@@ -19,11 +19,14 @@ import type { JSX } from "react";
 
 const visuallyHidden = {
   position: "absolute",
-  width: 1,
-  height: 1,
+  width: "1px",
+  height: "1px",
+  m: "-1px",
+  p: 0,
   overflow: "hidden",
   clip: "rect(0 0 0 0)",
   whiteSpace: "nowrap",
+  border: 0,
 } as const;
 
 /** A small " +N" after the originating case when the issue is linked to more cases. */

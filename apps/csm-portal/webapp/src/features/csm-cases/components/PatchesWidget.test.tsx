@@ -68,10 +68,10 @@ describe("PatchesWidget", () => {
     expect(await screen.findByText("Patches are not available yet.")).toBeInTheDocument();
   });
 
-  it("shows the placeholder while loading and on other errors", async () => {
+  it("renders nothing while the query is pending", () => {
     getMock.mockReturnValue(new Promise(() => {}));
-    renderWidget();
-    expect(screen.getByText("Patches")).toBeInTheDocument();
+    const { container } = renderWidget();
+    expect(container).toBeEmptyDOMElement();
   });
 
   it("keeps showing on a non-403 error", async () => {

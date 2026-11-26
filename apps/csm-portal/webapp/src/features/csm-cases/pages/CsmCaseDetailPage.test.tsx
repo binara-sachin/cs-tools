@@ -1191,6 +1191,24 @@ describe("CsmCaseDetailPage — tab label counts", () => {
   });
 });
 
+describe("CsmCaseDetailPage — Linked Items tab count and product discussions", () => {
+  afterEach(() => {
+    productWorkItemsResult.value = { data: null, isSuccess: true };
+  });
+
+  it("Linked Items tab count includes linked product discussions", () => {
+    productWorkItemsResult.value = { data: [{ id: "a" }, { id: "b" }], isSuccess: true };
+    renderPage();
+    expect(screen.getByRole("tab", { name: "Linked Items (2)" })).toBeInTheDocument();
+  });
+
+  it("leaves the Linked Items tab count off when the feature is off", () => {
+    productWorkItemsResult.value = { data: null, isSuccess: true };
+    renderPage();
+    expect(screen.getByRole("tab", { name: "Linked Items" })).toBeInTheDocument();
+  });
+});
+
 describe("CsmCaseDetailPage — onboarding chip", () => {
   it("does not render when the project has no onboarding engagement", () => {
     useGetProjectMock.mockImplementation(() => ({
@@ -3081,6 +3099,27 @@ describe("CsmCaseDetailPage — case tags added once a Git issue is filed", () =
       });
       expect(addedTags()).toEqual(["s_dip"]);
     });
+  });
+
+  it("shows the server's 503 message in the Git issue dialog", async () => {
+    const message =
+      "The issue was created on GitHub but could not be recorded yet. Please retry the same request.";
+    const { options } = submitGithubIssue({ reason: "default", title: "t", description: "d" });
+    await act(async () => {
+      options.onError(new BackendApiError(503, message));
+      await Promise.resolve();
+    });
+    expect(githubDialogProps?.error).toBe(message);
+    expect(showErrorMock).not.toHaveBeenCalledWith("Could not raise the Git issue.", expect.anything());
+    cleanup();
+
+    postGithubIssueMutateMock.mockReset();
+    const second = submitGithubIssue({ reason: "default", title: "t", description: "d" });
+    await act(async () => {
+      second.options.onError(new BackendApiError(500, "pq: boom"));
+      await Promise.resolve();
+    });
+    expect(showErrorMock).toHaveBeenCalledWith("Could not raise the Git issue.", expect.anything());
   });
 
   it("adds no tag when the Git issue could not be created", async () => {

@@ -103,11 +103,19 @@ describe("ProductDiscussionsWidget", () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 
-  it("shows a loading state first", () => {
+  it("renders nothing while the query is pending", () => {
     getMock.mockReturnValue(new Promise(() => {}));
     renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
-    expect(screen.getByText("Product discussions")).toBeInTheDocument();
+    expect(screen.queryByText("Product discussions")).not.toBeInTheDocument();
     expect(screen.queryByText("No product discussions linked to this case.")).not.toBeInTheDocument();
+  });
+
+  it("the hidden Actions header is 1px, not 100% of the card", async () => {
+    getMock.mockResolvedValue({ items: [] });
+    renderWithProviders(<ProductDiscussionsWidget caseId="case-1" />);
+    const actions = await screen.findByText("Actions");
+    expect(getComputedStyle(actions).width).toBe("1px");
+    expect(getComputedStyle(actions.closest("th") as HTMLElement).width).toBe("1%");
   });
 
   it("renders an empty state when nothing is linked", async () => {
