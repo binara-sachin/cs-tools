@@ -163,13 +163,14 @@ export function isAwaitingGithub(
 /** True while the item does not yet show the result of a delivered move/close. */
 export function isAwaitingGithubFor(
   item: Pick<ProductDiscussionDetail, "github" | "boardStatus">,
-  command: Pick<ProductGitHubCommand, "kind" | "status" | "deliveredOn">,
+  command: Pick<ProductGitHubCommand, "kind" | "status" | "deliveredOn" | "targetState">,
   now: number,
 ): boolean {
   if (!isAwaitingGithub(command, now)) return false;
-  return command.kind === "SET_STATE"
-    ? item.github.state === "OPEN"
-    : item.boardStatus === "WAITING_ON_CS";
+  if (command.kind === "SET_STATE") {
+    return command.targetState === "OPEN" ? item.github.state === "CLOSED" : item.github.state === "OPEN";
+  }
+  return item.boardStatus === "WAITING_ON_CS";
 }
 
 /** A request id that also works outside a secure context, where
@@ -200,4 +201,58 @@ export function newRequestId(): string {
 export function requestWasRefused(error: unknown): boolean {
   const status = (error as { status?: unknown } | null)?.status;
   return typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+const SLA_STATE_SEVERITY: Record<ProductDiscussionSlaState, number> = {
+  BREACHED: 5,
+  AT_RISK: 4,
+  OK: 3,
+  PAUSED: 2,
+  MET: 1,
+  NONE: 0,
+};
+
+/**
+ * The clock that needs attention most: breached, then at risk, then running,
+ * then paused, then met; a clock with no standing (NONE) or none at all loses
+ * to any other. On a tie the response clock wins. Null when neither exists.
+ */
+export function worstProductDiscussionSla(
+  responseSla: ProductDiscussionSla | null | undefined,
+  sla: ProductDiscussionSla | null | undefined,
+): ProductDiscussionSla | null {
+  if (!responseSla && !sla) return null;
+  if (!responseSla) return sla ?? null;
+  if (!sla) return responseSla;
+  return SLA_STATE_SEVERITY[sla.state] > SLA_STATE_SEVERITY[responseSla.state] ? sla : responseSla;
+}
+
+/** Whether this case is the issue's originating case (older backends send no `linkedCases`). */
+export function isOriginatingHere(item: ProductDiscussionSummary, caseId: string): boolean {
+  if (item.linkedCases) return item.linkedCases.some((c) => c.id === caseId && c.originating);
+  return item.case?.id === caseId && item.linkSource === "CREATION";
+}
+
+function isOpenDiscussion(item: ProductDiscussionSummary): boolean {
+  return item.github.state === "OPEN" && !item.resolvedOrClosed;
+}
+
+function activityTime(item: ProductDiscussionSummary): number | null {
+  if (!item.lastActivityOn) return null;
+  const t = Date.parse(item.lastActivityOn);
+  return Number.isNaN(t) ? null : t;
+}
+
+/** Open discussions first, then the most recent activity first; no activity sorts last. */
+export function sortProductDiscussions(items: ProductDiscussionSummary[]): ProductDiscussionSummary[] {
+  return [...items].sort((a, b) => {
+    const openDiff = Number(isOpenDiscussion(b)) - Number(isOpenDiscussion(a));
+    if (openDiff !== 0) return openDiff;
+    const ta = activityTime(a);
+    const tb = activityTime(b);
+    if (ta === null && tb === null) return 0;
+    if (ta === null) return 1;
+    if (tb === null) return -1;
+    return tb - ta;
+  });
 }

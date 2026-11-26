@@ -148,6 +148,8 @@ interface ProductDiscussionTimelineCardProps {
   onRefresh: () => void;
   /** Extra content under a comment (the page passes delivery chips / Retry for portal comments). */
   commentFooter?: (comment: ProductDiscussionComment) => ReactNode;
+  /** Show only the newest N entries (the entry count in the header stays the total). Default: all. */
+  limit?: number;
 }
 
 /** The discussion's conversation and status changes as one Activity-style timeline. */
@@ -156,6 +158,7 @@ export function ProductDiscussionTimelineCard({
   isFetching,
   onRefresh,
   commentFooter,
+  limit,
 }: ProductDiscussionTimelineCardProps): JSX.Element {
   const [newestFirst, setNewestFirst] = useState(true);
   const [fullscreenImageSrc, setFullscreenImageSrc] = useState<string | null>(null);
@@ -165,12 +168,25 @@ export function ProductDiscussionTimelineCard({
     setFullscreenImageAlt(alt);
   };
   const count = discussionTimelineCount(item);
-  const entries = buildDiscussionTimeline(
-    item.conversation,
-    item.statusHistory,
-    newestFirst ? "newest" : "oldest",
-    hasText(item.description) ? { descriptionAt: item.createdOn ?? null } : undefined,
-  );
+  const descriptionOption = hasText(item.description) ? { descriptionAt: item.createdOn ?? null } : undefined;
+  const entries =
+    limit === undefined
+      ? buildDiscussionTimeline(
+          item.conversation,
+          item.statusHistory,
+          newestFirst ? "newest" : "oldest",
+          descriptionOption,
+        )
+      : (() => {
+          // The newest N, shown in the chosen order.
+          const newest = buildDiscussionTimeline(
+            item.conversation,
+            item.statusHistory,
+            "newest",
+            descriptionOption,
+          ).slice(0, Math.max(0, limit));
+          return newestFirst ? newest : newest.reverse();
+        })();
 
   return (
     <Card sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 2 }}>

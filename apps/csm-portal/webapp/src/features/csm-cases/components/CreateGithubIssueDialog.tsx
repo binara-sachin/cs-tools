@@ -15,10 +15,18 @@
 // under the License.
 
 import {
+  PRIORITY_P0,
+  PRIORITY_P1,
+  PRIORITY_P2,
+  PRIORITY_P3,
+} from "@features/csm-cases/utils/githubIssueOptions";
+import {
   Alert,
+  Autocomplete,
   Box,
   Button,
   Checkbox,
+  Chip,
   CircularProgress,
   Dialog,
   DialogActions,
@@ -38,11 +46,13 @@ import {
 } from "@wso2/oxygen-ui";
 import { CheckCircle, GitHub } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
+import { useDebouncedValue } from "@hooks/useDebouncedValue";
 import type {
   BeCreateCaseGithubIssuePayload,
   BeCreateCaseGithubIssueResponse,
 } from "@api/backend/types";
 import { useGetProductRepoMapping } from "@features/csm-cases/api/useGetProductRepoMapping";
+import { useSearchProductDiscussionsForLink } from "@features/csm-cases/api/useProductDiscussionLinks";
 import githubIssueOptions from "@features/csm-cases/utils/githubIssueOptions.json";
 
 // ---------------------------------------------------------------------------
@@ -68,13 +78,6 @@ const ISSUE_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
   { value: GITHUB_DISCUSSION_ISSUE_TYPE, label: "Discussion" },
   { value: GITHUB_FEATURE_ISSUE_TYPE, label: "Feature Request" },
 ];
-
-// The priorities of the Internal Issue Handling Policy. Each value is the
-// GitHub priority label the backend applies (case_github_issue.go).
-const PRIORITY_P0 = "Priority/Immediate(P0)";
-const PRIORITY_P1 = "Priority/High(P1)";
-const PRIORITY_P2 = "Priority/Medium(P2)";
-const PRIORITY_P3 = "Priority/Low(P3)";
 
 /** The policy's priorities; `short` is the level named in the justification prompt. */
 const PRIORITY_OPTIONS: Array<{ value: string; label: string; short: string }> = [
@@ -121,6 +124,44 @@ const FLAG_LABEL_INSET = 47;
 // Types
 // ---------------------------------------------------------------------------
 
+/** A discussion to start with in Related Internal Issue(s). */
+export interface RelatedInternalIssueSeed {
+  owner: string;
+  repository: string;
+  issueNumber: number;
+  title?: string;
+  htmlUrl?: string;
+}
+
+/** A chip in Related Internal Issue(s): a chosen discussion, or a string typed in. */
+type RelatedIssueValue =
+  | {
+      kind: "discussion";
+      owner: string;
+      repository: string;
+      issueNumber: number;
+      title?: string;
+      htmlUrl?: string;
+      state?: "OPEN" | "CLOSED";
+    }
+  | string;
+
+const discussionRef = (v: { owner: string; repository: string; issueNumber: number }): string =>
+  `${v.owner}/${v.repository}#${v.issueNumber}`;
+
+const relatedIssueLabel = (v: RelatedIssueValue): string =>
+  typeof v === "string"
+    ? v
+    : v.title
+      ? `${discussionRef(v)} — ${v.title}`
+      : discussionRef(v);
+
+/** The line sent for one chip: a discussion's URL, or the text typed. */
+const relatedIssueLine = (v: RelatedIssueValue): string =>
+  typeof v === "string"
+    ? v.trim()
+    : (v.htmlUrl ?? `https://github.com/${v.owner}/${v.repository}/issues/${v.issueNumber}`);
+
 export interface CreateGithubIssueDialogProps {
   open: boolean;
   submitting: boolean;
@@ -156,6 +197,13 @@ export interface CreateGithubIssueDialogProps {
    * clicking "Raise issue…" again re-shows the previous attempt's error on
    * a confirm step for a payload that hasn't been submitted yet. */
   onOpenConfirm?: () => void;
+  /** Values to start with, for a follow-up raised from an earlier discussion. */
+  initialValues?: {
+    issueTypeLabel?: string;
+    title?: string;
+    priorityLevel?: string;
+    relatedInternalIssues?: RelatedInternalIssueSeed[];
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -198,12 +246,23 @@ export function CreateGithubIssueDialog({
   onClose,
   onSubmit,
   onOpenConfirm,
+  initialValues,
 }: CreateGithubIssueDialogProps): JSX.Element {
-  const [issueType, setIssueType] = useState<string>(UNSET);
-  const [title, setTitle] = useState("");
+  // The parent mounts this dialog only while it is open, so the initial values
+  // apply once per opening.
+  const initialIssueType = ISSUE_TYPE_OPTIONS.some((o) => o.value === initialValues?.issueTypeLabel)
+    ? (initialValues?.issueTypeLabel as string)
+    : UNSET;
+  const initialPriority = PRIORITY_OPTIONS.some((o) => o.value === initialValues?.priorityLevel)
+    ? (initialValues?.priorityLevel as string)
+    : UNSET;
+  const initialRelated = (): RelatedIssueValue[] =>
+    (initialValues?.relatedInternalIssues ?? []).map((r) => ({ kind: "discussion", ...r }));
+  const [issueType, setIssueType] = useState<string>(initialIssueType);
+  const [title, setTitle] = useState(initialValues?.title ?? "");
   const [description, setDescription] = useState("");
   const [reproducingSteps, setReproducingSteps] = useState("");
-  const [priorityLevel, setPriorityLevel] = useState<string>(UNSET);
+  const [priorityLevel, setPriorityLevel] = useState<string>(initialPriority);
   const [priorityJustification, setPriorityJustification] = useState("");
   const [leadershipApproved, setLeadershipApproved] = useState(false);
   const [updateLevel, setUpdateLevel] = useState(defaultUpdateLevel ?? "");
@@ -212,7 +271,19 @@ export function CreateGithubIssueDialog({
   const [hotFixReason, setHotFixReason] = useState<string>(UNSET);
   const [regression, setRegression] = useState(false);
   const [migration, setMigration] = useState(defaultMigration ?? false);
-  const [relatedInternalIssues, setRelatedInternalIssues] = useState("");
+  const [relatedInternalIssues, setRelatedInternalIssues] = useState<RelatedIssueValue[]>(initialRelated);
+  const [relatedTerm, setRelatedTerm] = useState("");
+  const relatedDebounced = useDebouncedValue(relatedTerm, 300);
+  const relatedSearch = useSearchProductDiscussionsForLink(relatedDebounced, null, true);
+  const relatedOptions: RelatedIssueValue[] = (relatedSearch.data ?? []).map((d) => ({
+    kind: "discussion",
+    owner: d.github.owner,
+    repository: d.github.repository,
+    issueNumber: d.github.issueNumber,
+    title: d.title,
+    htmlUrl: d.github.htmlUrl ?? undefined,
+    state: d.github.state,
+  }));
   const [businessUseCase, setBusinessUseCase] = useState("");
   const [relatedGitIssues, setRelatedGitIssues] = useState("");
   // Set once the user clicks "Raise issue…" on the form; holds the built
@@ -268,11 +339,11 @@ export function CreateGithubIssueDialog({
 
   /** Returns every field to its initial value (empty, or the case's default) and closes the dialog. */
   const resetAndClose = () => {
-    setIssueType(UNSET);
-    setTitle("");
+    setIssueType(initialIssueType);
+    setTitle(initialValues?.title ?? "");
     setDescription("");
     setReproducingSteps("");
-    setPriorityLevel(UNSET);
+    setPriorityLevel(initialPriority);
     setPriorityJustification("");
     setLeadershipApproved(false);
     setUpdateLevel(defaultUpdateLevel ?? "");
@@ -281,7 +352,8 @@ export function CreateGithubIssueDialog({
     setHotFixReason(UNSET);
     setRegression(false);
     setMigration(defaultMigration ?? false);
-    setRelatedInternalIssues("");
+    setRelatedInternalIssues(initialRelated());
+    setRelatedTerm("");
     setBusinessUseCase("");
     setRelatedGitIssues("");
     setConfirmPayload(null);
@@ -359,8 +431,17 @@ export function CreateGithubIssueDialog({
       payload.hotFixReason = hotFixReason;
     }
     if (regression) payload.regression = true;
-    if (relatedInternalIssues.trim()) {
-      payload.relatedInternalIssues = relatedInternalIssues.trim();
+    const relatedLines = relatedInternalIssues.map(relatedIssueLine).filter((l) => l.length > 0);
+    // Text typed but not committed as a chip still counts as one more free entry.
+    const pendingRelated = relatedTerm.trim();
+    if (
+      pendingRelated &&
+      !relatedInternalIssues.some((v) => typeof v === "string" && v.trim() === pendingRelated)
+    ) {
+      relatedLines.push(pendingRelated);
+    }
+    if (relatedLines.length > 0) {
+      payload.relatedInternalIssues = relatedLines.join("\n");
     }
 
     onOpenConfirm?.();
@@ -621,14 +702,84 @@ export function CreateGithubIssueDialog({
                 />
               </Box>
             )}
-            <TextField
-              {...fieldProps}
-              label="Related Internal Issue(s)"
-              multiline
-              minRows={2}
+            <Autocomplete<RelatedIssueValue, true, false, true>
+              multiple
+              freeSolo
+              options={relatedOptions}
               value={relatedInternalIssues}
-              onChange={(e) => setRelatedInternalIssues(e.target.value)}
-              placeholder="Links or numbers of related internal issues"
+              onChange={(_e, next) => setRelatedInternalIssues(next)}
+              inputValue={relatedTerm}
+              onInputChange={(_e, next) => setRelatedTerm(next)}
+              filterOptions={(all) => all}
+              getOptionLabel={relatedIssueLabel}
+              getOptionKey={(o) => (typeof o === "string" ? `text:${o}` : discussionRef(o))}
+              isOptionEqualToValue={(a, b) =>
+                typeof a !== "string" &&
+                typeof b !== "string" &&
+                a.owner === b.owner &&
+                a.repository === b.repository &&
+                a.issueNumber === b.issueNumber
+              }
+              loading={relatedSearch.isFetching || relatedTerm.trim() !== relatedDebounced.trim()}
+              loadingText="Searching…"
+              disabled={submitting}
+              renderTags={(tags, getTagProps) =>
+                tags.map((tag, index) => {
+                  const { key, ...tagProps } = getTagProps({ index });
+                  return (
+                    <Chip
+                      key={key}
+                      size="small"
+                      label={relatedIssueLabel(tag)}
+                      sx={{ maxWidth: "100%" }}
+                      {...tagProps}
+                    />
+                  );
+                })
+              }
+              renderOption={(props, option) => {
+                const { key, ...rest } = props as typeof props & { key?: string };
+                if (typeof option === "string") {
+                  return (
+                    <li key={key} {...rest}>
+                      <Typography variant="body2">{option}</Typography>
+                    </li>
+                  );
+                }
+                return (
+                  <li key={key} {...rest}>
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1, minWidth: 0, width: "100%" }}>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ fontFamily: "monospace", flexShrink: 0 }}
+                      >
+                        {discussionRef(option)}
+                      </Typography>
+                      <Typography variant="body2" noWrap sx={{ flex: 1, minWidth: 0 }}>
+                        {option.title}
+                      </Typography>
+                      {option.state && (
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={option.state === "CLOSED" ? "Closed" : "Open"}
+                        />
+                      )}
+                    </Box>
+                  </li>
+                );
+              }}
+              renderInput={(params) => (
+                <TextField
+                  {...params}
+                  fullWidth
+                  size="small"
+                  slotProps={{ inputLabel: { shrink: true } }}
+                  label="Related Internal Issue(s)"
+                  placeholder="Search discussions or paste a link or number"
+                />
+              )}
             />
           </>,
         )}

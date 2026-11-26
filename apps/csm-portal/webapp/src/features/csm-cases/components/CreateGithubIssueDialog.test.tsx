@@ -20,6 +20,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { CreateGithubIssueDialog } from "@features/csm-cases/components/CreateGithubIssueDialog";
 import { useGetProductRepoMapping } from "@features/csm-cases/api/useGetProductRepoMapping";
+import { useSearchProductDiscussionsForLink } from "@features/csm-cases/api/useProductDiscussionLinks";
 
 // CreateGithubIssueDialog consumes this hook directly; mock the hook module
 // itself (per this app's testing convention — mock the hook when testing a
@@ -29,7 +30,28 @@ vi.mock("@features/csm-cases/api/useGetProductRepoMapping", () => ({
   useGetProductRepoMapping: vi.fn(),
 }));
 
+vi.mock("@features/csm-cases/api/useProductDiscussionLinks", () => ({
+  useSearchProductDiscussionsForLink: vi.fn(),
+}));
+
 const mockUseGetProductRepoMapping = vi.mocked(useGetProductRepoMapping);
+const mockSearch = vi.mocked(useSearchProductDiscussionsForLink);
+
+function discussion(over: { owner?: string; repository?: string; issueNumber: number; title: string; htmlUrl?: string; state?: "OPEN" | "CLOSED" }) {
+  return {
+    id: `wi-${over.issueNumber}`,
+    number: `PD${over.issueNumber}`,
+    title: over.title,
+    github: {
+      owner: over.owner ?? "wso2",
+      repository: over.repository ?? "product-is",
+      issueNumber: over.issueNumber,
+      htmlUrl: over.htmlUrl,
+      state: over.state ?? "OPEN",
+    },
+    linkState: "ACTIVE",
+  };
+}
 
 const MAPPING_FIXTURE = {
   productName: "Alpha",
@@ -39,6 +61,11 @@ const MAPPING_FIXTURE = {
 };
 
 beforeEach(() => {
+  mockSearch.mockReturnValue({
+    data: [],
+    isFetching: false,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  } as any);
   mockUseGetProductRepoMapping.mockReturnValue({
     data: MAPPING_FIXTURE,
     isLoading: false,
@@ -122,6 +149,23 @@ function renderDialog(
   return result;
 }
 
+/** The Related Internal Issue(s) input. */
+function relatedInput(): HTMLElement {
+  return screen.getByRole("combobox", { name: /related internal issue/i });
+}
+
+/** Types `text` into Related Internal Issue(s) and presses Enter to commit it as a free entry. */
+function addFreeEntry(text: string): void {
+  fireEvent.change(relatedInput(), { target: { value: text } });
+  fireEvent.keyDown(relatedInput(), { key: "Enter" });
+}
+
+/** Types into Related Internal Issue(s) and chooses the search result matching `option`. */
+function pickDiscussion(option: RegExp): void {
+  fireEvent.change(relatedInput(), { target: { value: "login" } });
+  fireEvent.click(screen.getByRole("option", { name: option }));
+}
+
 /** The form's "Raise issue…" button. */
 function createButton(): HTMLElement {
   return screen.getByRole("button", { name: /^raise issue…$/i });
@@ -160,7 +204,7 @@ describe("CreateGithubIssueDialog — fields", () => {
         "Public Git Issue",
         screen.getByRole("textbox", { name: /^public git issue or security internal jira/i }),
       ],
-      ["Related Internal Issue(s)", screen.getByRole("textbox", { name: /^related internal issue\(s\)/i })],
+      ["Related Internal Issue(s)", screen.getByRole("combobox", { name: /^related internal issue\(s\)/i })],
       ["Hotfix Required", screen.getByRole("switch", { name: /^hotfix required/i })],
       ["Hotfix Reason", screen.getByRole("combobox", { name: /^hotfix reason/i })],
       ["Regression", screen.getByRole("switch", { name: /^regression/i })],
@@ -433,9 +477,7 @@ describe("CreateGithubIssueDialog — payload", () => {
     fireEvent.click(screen.getByRole("switch", { name: /hotfix required/i }));
     pick(/hotfix reason/i, "Unable to Upgrade to Latest U2");
     fireEvent.click(screen.getByRole("switch", { name: /regression/i }));
-    fireEvent.change(screen.getByLabelText(/related internal issue/i), {
-      target: { value: "example/internal#12" },
-    });
+    addFreeEntry("example/internal#12");
     submit();
     expect(onSubmit).toHaveBeenCalledWith({
       reason: "default",
@@ -454,6 +496,28 @@ describe("CreateGithubIssueDialog — payload", () => {
       relatedInternalIssues: "example/internal#12",
       repoOverride: { owner: "example-org", repo: "example-repo" },
     });
+  });
+
+  it("sends text typed in Related Internal Issue(s) but not committed, once", () => {
+    const onSubmit = vi.fn();
+    renderDialog({ onSubmit });
+    fillRequiredFields();
+    addFreeEntry("example/internal#12");
+    fireEvent.change(relatedInput(), { target: { value: "  https://github.com/example/internal/issues/9  " } });
+    submit();
+    expect(onSubmit.mock.calls[0][0].relatedInternalIssues).toBe(
+      "example/internal#12\nhttps://github.com/example/internal/issues/9",
+    );
+  });
+
+  it("does not repeat an uncommitted entry equal to an existing free chip", () => {
+    const onSubmit = vi.fn();
+    renderDialog({ onSubmit });
+    fillRequiredFields();
+    addFreeEntry("example/internal#12");
+    fireEvent.change(relatedInput(), { target: { value: "example/internal#12" } });
+    submit();
+    expect(onSubmit.mock.calls[0][0].relatedInternalIssues).toBe("example/internal#12");
   });
 
   it("omits the optional fields when they are left empty", () => {
@@ -1069,5 +1133,91 @@ describe("CreateGithubIssueDialog — success view", () => {
     fireEvent.keyDown(screen.getByText(/raise this git issue\?/i), { key: "Escape", code: "Escape" });
     expect(onClose).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/subject/i)).toHaveValue("Token issuance is slow");
+  });
+});
+
+describe("CreateGithubIssueDialog — Related Internal Issue(s) search", () => {
+  const OPEN_ONE = discussion({ issueNumber: 12, title: "Login fails", htmlUrl: "https://github.com/wso2/product-is/issues/12" });
+  const CLOSED_ONE = discussion({ issueNumber: 7, title: "Old token bug", state: "CLOSED", htmlUrl: "https://github.com/wso2/product-is/issues/7" });
+  const NO_URL = discussion({ owner: "acme", repository: "svc", issueNumber: 3, title: "No url here" });
+
+  function withResults(...items: ReturnType<typeof discussion>[]): void {
+    mockSearch.mockReturnValue({
+      data: items,
+      isFetching: false,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    } as any);
+  }
+
+  function raise(onSubmit: ReturnType<typeof vi.fn>): Record<string, unknown> {
+    fillRequiredFields();
+    submit();
+    return onSubmit.mock.calls[0][0] as Record<string, unknown>;
+  }
+
+  it("sends one line per chip in order, a closed discussion staying selectable", () => {
+    withResults(OPEN_ONE, CLOSED_ONE);
+    const onSubmit = vi.fn();
+    renderDialog({ onSubmit });
+    pickDiscussion(/#12/);
+    pickDiscussion(/#7/);
+    // Text that matches nothing, so Enter commits it rather than a highlighted result.
+    withResults();
+    addFreeEntry("see also PD-99");
+    expect(raise(onSubmit).relatedInternalIssues).toBe(
+      [
+        "https://github.com/wso2/product-is/issues/12",
+        "https://github.com/wso2/product-is/issues/7",
+        "see also PD-99",
+      ].join("\n"),
+    );
+  });
+
+  it("builds the github.com URL for a discussion without htmlUrl", () => {
+    withResults(NO_URL);
+    const onSubmit = vi.fn();
+    renderDialog({ onSubmit });
+    pickDiscussion(/#3/);
+    expect(raise(onSubmit).relatedInternalIssues).toBe("https://github.com/acme/svc/issues/3");
+  });
+
+  it("omits the field when nothing is chosen", () => {
+    const onSubmit = vi.fn();
+    renderDialog({ onSubmit });
+    expect(raise(onSubmit)).not.toHaveProperty("relatedInternalIssues");
+  });
+
+  it("starts from initialValues, and the pre-selected discussion reaches the payload", () => {
+    const onSubmit = vi.fn();
+    renderDialog(
+      {
+        onSubmit,
+        initialValues: {
+          issueTypeLabel: "Type/Discussion",
+          title: "Follow-up: login fails",
+          priorityLevel: "Priority/Low(P3)",
+          relatedInternalIssues: [{ owner: "wso2", repository: "product-is", issueNumber: 12, title: "Login fails" }],
+        },
+      },
+      null,
+    );
+    expect(screen.getByLabelText(/subject/i)).toHaveValue("Follow-up: login fails");
+    expect(screen.getByText("wso2/product-is#12 — Login fails")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^description/i), { target: { value: "More detail." } });
+    submit();
+    expect(onSubmit).toHaveBeenCalledWith({
+      reason: "default",
+      title: "Follow-up: login fails",
+      description: "More detail.",
+      issueTypeLabel: "Type/Discussion",
+      priorityLevel: "Priority/Low(P3)",
+      relatedInternalIssues: "https://github.com/wso2/product-is/issues/12",
+      repoOverride: { owner: "example-org", repo: "example-repo" },
+    });
+  });
+
+  it("ignores a priority that is not an option", () => {
+    renderDialog({ initialValues: { issueTypeLabel: "Type/Discussion", priorityLevel: "Priority/Bogus" } }, null);
+    expect(screen.getByRole("combobox", { name: /^priority$/i })).toHaveTextContent("-- Select --");
   });
 });

@@ -52,6 +52,7 @@ import type {
   CsmCaseDetail,
 } from "@features/csm-cases/types/csmCases";
 import { canRequestCaseUpdate } from "@features/csm-cases/utils/caseUpdateRequests";
+import { raiseProductDiscussionDisabledReason } from "@features/csm-cases/utils/raiseProductDiscussion";
 import type {
   CaseState,
   SeverityOrUnset,
@@ -244,9 +245,9 @@ interface SecondaryItem {
  * Intentionally NOT here (removed as duplicate entry points once their target
  * tab already exposes the same action directly, so there's one way to do each
  * thing rather than two):
- *   - Manage watchers   → the Watchers tab does inline add/remove already; the
- *                          menu item only ever jumped there with no dialog of
- *                          its own (ISSU-018).
+ *   - Manage watchers   → watchers are a card in the Details tab with inline
+ *                          add/remove; the menu item only ever jumped there with
+ *                          no dialog of its own (ISSU-018).
  *   - Link to another case → the Related tab's "Linked service requests" card
  *                          has its own "Link to another case…" button wired to
  *                          the same LinkCaseDialog.
@@ -324,24 +325,8 @@ function buildSecondaryItems(caseDetail: CsmCaseDetail, showLinkGitIssue: boolea
   // attachments, and time tracking (see CsmCaseDetailPage.tsx's isClosed).
   const caseClosed = caseDetail.state === "closed";
 
-  // Git issues may only be raised while the case is in a state SN's own
-  // gate allows — CaseGithubIssueUtils.isCaseActionable's ALLOWED_CASE_STATES
-  // ('1', '10', '1002', '1003', '1006': Open, Work in progress, [a legacy SN
-  // state id with no CSM-side equivalent], Waiting on WSO2, Reopened).
-  // Notably this does NOT include Awaiting info — anything outside this
-  // list (Awaiting info, Solution proposed, Closed) blocks the action.
-  // `caseDetail.state` is the normalized label (see `uiStateFromBe`) — this
-  // must match the real `CaseState` values (there is no "waiting_on_client"
-  // state).
-  const GIT_ISSUE_ALLOWED_STATES: readonly string[] = [
-    "open",
-    "work_in_progress",
-    "waiting_on_wso2",
-    "reopened",
-  ];
-  const gitIssueStateBlocked = !GIT_ISSUE_ALLOWED_STATES.includes(
-    caseDetail.state,
-  );
+  // Why raising a Git issue is blocked (closed, or a state SN's own gate rejects).
+  const gitIssueDisabledReason = raiseProductDiscussionDisabledReason(caseDetail);
 
   // Opposite shape to the git-issue gate above: "Request update" is only
   // meaningful while the ball is meant to be in the customer's court, so it's
@@ -374,12 +359,8 @@ function buildSecondaryItems(caseDetail: CsmCaseDetail, showLinkGitIssue: boolea
       label: "Raise internal Git issue…",
       icon: <GitBranch size={16} />,
       divider: true,
-      disabled: caseClosed || gitIssueStateBlocked,
-      tooltip: caseClosed
-        ? "This case is closed — it's read-only."
-        : gitIssueStateBlocked
-          ? "Git issues can only be raised while the case is Open, Work in progress, Waiting on WSO2, or Reopened."
-          : undefined,
+      disabled: gitIssueDisabledReason !== null,
+      tooltip: gitIssueDisabledReason ?? undefined,
     },
     ...(showLinkGitIssue
       ? [

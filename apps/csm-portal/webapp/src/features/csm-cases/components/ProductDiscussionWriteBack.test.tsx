@@ -53,7 +53,13 @@ vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ get: getMock, post: postMock }),
 }));
 
-import { productDiscussionCommentDisabledReason } from "@features/csm-cases/components/ProductDiscussionWriteBack";
+import {
+  PRODUCT_DISCUSSION_CLOSED_REASON,
+  ProductDiscussionActionsProvider,
+  ProductDiscussionComposer,
+  ProductDiscussionStateMenu,
+  productDiscussionCommentDisabledReason,
+} from "@features/csm-cases/components/ProductDiscussionWriteBack";
 import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
 
@@ -117,6 +123,8 @@ const SEND = "Send to GitHub";
 
 const MOVE = /^Waiting on Product Team/;
 const CLOSE = /^Close\b/;
+const REOPEN = /^Re-open/;
+const CLOSED_GH = { owner: "wso2", repository: "product-is", issueNumber: 12, state: "CLOSED" };
 
 function openMenu() {
   fireEvent.click(screen.getByRole("button", { name: "Change state" }));
@@ -183,13 +191,44 @@ describe("product discussion write-back", () => {
       expect(screen.queryByLabelText("Comment")).toBeNull();
     });
 
-    it("disables Close when the GitHub issue is already closed", async () => {
+    it("offers only Re-open when the GitHub issue is closed", async () => {
+      getMock.mockResolvedValue(detail({ github: CLOSED_GH }));
+      renderDialog();
+      await loaded();
+      expectEnabled(REOPEN);
+      expect(screen.queryByRole("menuitem", { name: CLOSE })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: MOVE })).toBeNull();
+    });
+
+    it("does not offer Re-open on an open issue", async () => {
+      getMock.mockResolvedValue(detail());
+      renderDialog();
+      await loaded();
+      openMenu();
+      expect(screen.queryByRole("menuitem", { name: REOPEN })).toBeNull();
+    });
+
+    it("disables Re-open while a state command is pending", async () => {
       getMock.mockResolvedValue(
-        detail({ github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "CLOSED" } }),
+        detail({ github: CLOSED_GH, commands: [cmd({ id: "c7", kind: "SET_STATE", targetState: "OPEN" })] }),
       );
       renderDialog();
       await loaded();
-      expectDisabled(CLOSE, "Already closed");
+      expect(screen.getByText("Re-open pending")).toBeInTheDocument();
+      expectDisabled(REOPEN, "A state change is already pending");
+    });
+
+    it("disables Re-open while a delivered re-open awaits confirmation", async () => {
+      const deliveredOn = new Date(Date.now() - 5_000).toISOString();
+      getMock.mockResolvedValue(
+        detail({
+          github: CLOSED_GH,
+          commands: [cmd({ id: "c8", kind: "SET_STATE", targetState: "OPEN", status: "DELIVERED", deliveredOn })],
+        }),
+      );
+      renderDialog();
+      await loaded();
+      expectDisabled(REOPEN, "Waiting for GitHub");
     });
 
     it("shows 'Move to WOW pending' and disables the move while a move is pending", async () => {
@@ -206,16 +245,14 @@ describe("product discussion write-back", () => {
       renderDialog();
       await loaded();
       expect(screen.getByText("Close pending")).toBeInTheDocument();
-      expectDisabled(CLOSE, "A close is already pending");
+      expectDisabled(CLOSE, "A state change is already pending");
       expectEnabled(MOVE);
     });
   });
 
   describe("keyboard and busy state", () => {
     it("reaches a disabled item with ArrowDown, and its reason stays readable", async () => {
-      getMock.mockResolvedValue(
-        detail({ github: { owner: "wso2", repository: "product-is", issueNumber: 12, state: "CLOSED" } }),
-      );
+      getMock.mockResolvedValue(detail({ commands: [cmd({ id: "c9", kind: "SET_STATE" })] }));
       renderDialog();
       await loaded();
       openMenu();
@@ -266,6 +303,21 @@ describe("product discussion write-back", () => {
   });
 
   describe("awaiting GitHub after delivery", () => {
+    it("judges only the newest SET_STATE command, so a confirmed re-open frees Close", async () => {
+      getMock.mockResolvedValue(
+        detail({
+          commands: [
+            cmd({ id: "c9", kind: "SET_STATE", status: "DELIVERED", targetState: "OPEN", deliveredOn: new Date(Date.now() - 10_000).toISOString() }),
+            cmd({ id: "c8", kind: "SET_STATE", status: "DELIVERED", targetState: "CLOSED", deliveredOn: new Date(Date.now() - 50_000).toISOString() }),
+          ],
+        }),
+      );
+      renderDialog();
+      await loaded();
+      expect(screen.queryByText("Waiting for GitHub to confirm")).toBeNull();
+      expectEnabled(CLOSE);
+    });
+
     it("disables the move and shows a waiting note for 2 minutes after delivery, then restores it", async () => {
       vi.useFakeTimers({ shouldAdvanceTime: true });
       const deliveredOn = new Date(Date.now() - 60_000).toISOString();
@@ -744,10 +796,19 @@ describe("product discussion write-back", () => {
   });
 
   describe("productDiscussionCommentDisabledReason", () => {
-    const base = { linkState: "ACTIVE" } as ProductDiscussionDetail;
+    const base = { linkState: "ACTIVE", github: { state: "OPEN" } } as ProductDiscussionDetail;
 
-    it("is null for a writer on an active link", () => {
+    it("is null for a writer on an active link to an open issue", () => {
       expect(productDiscussionCommentDisabledReason(base, true)).toBeNull();
+      expect(productDiscussionCommentDisabledReason({ ...base, github: { state: "OPEN" } } as ProductDiscussionDetail, true)).toBeNull();
+    });
+    it("is the closed reason for a closed issue", () => {
+      const closed = { ...base, github: { state: "CLOSED" } } as ProductDiscussionDetail;
+      expect(productDiscussionCommentDisabledReason(closed, true)).toBe(PRODUCT_DISCUSSION_CLOSED_REASON);
+    });
+    it("names a lost link before the closed state", () => {
+      const lost = { ...base, linkState: "DELETED", github: { state: "CLOSED" } } as ProductDiscussionDetail;
+      expect(productDiscussionCommentDisabledReason(lost, true)).toContain("no longer accessible");
     });
     it("names read-only access first", () => {
       expect(productDiscussionCommentDisabledReason({ ...base, linkState: "DELETED" }, false)).toBe(
@@ -762,6 +823,160 @@ describe("product discussion write-back", () => {
       expect(
         productDiscussionCommentDisabledReason({ ...base, linkState: state as ProductDiscussionDetail["linkState"] }, true),
       ).toBe(`The GitHub discussion is no longer accessible (${detailText})`);
+    });
+  });
+
+  describe("closed discussion", () => {
+    const closedDetail = (over: Record<string, unknown> = {}) => detail({ github: CLOSED_GH, ...over });
+
+    it("replaces the composer with the closed reason and a Re-open button", async () => {
+      getMock.mockResolvedValue(closedDetail());
+      renderDialog();
+      await loaded();
+      expect(screen.getByText(PRODUCT_DISCUSSION_CLOSED_REASON)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
+      expect(screen.getByRole("button", { name: "Re-open" })).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "Raise follow-up discussion" })).toBeNull();
+    });
+
+    it("disables the composer's Re-open while a state change is pending", async () => {
+      getMock.mockResolvedValue(closedDetail({ commands: [cmd({ id: "c7", kind: "SET_STATE", targetState: "OPEN" })] }));
+      renderDialog();
+      await loaded();
+      expect(screen.getByRole("button", { name: "Re-open" })).toBeDisabled();
+    });
+
+    it("shows the follow-up button only when offered, with its reason, and calls onRaise", () => {
+      const onRaise = vi.fn();
+      const item = closedDetail() as unknown as ProductDiscussionDetail;
+      const composer = (
+        <ProductDiscussionComposer
+          item={item}
+          open={false}
+          onOpenChange={vi.fn()}
+          draft=""
+          onDraftChange={vi.fn()}
+          sourceMode={false}
+          onSourceModeChange={vi.fn()}
+          composedKey={{ keyFor: () => "k", clear: vi.fn() }}
+        />
+      );
+      const ui = (followUp?: { onRaise: () => void; disabledReason: string | null }) => (
+        <QueryClientProvider client={new QueryClient()}>
+          <ProductDiscussionActionsProvider
+            item={item}
+            ctx={{ setActionError: vi.fn(), retry: vi.fn(), retrying: false, followUp }}
+          >
+            {composer}
+          </ProductDiscussionActionsProvider>
+        </QueryClientProvider>
+      );
+      const first = render(ui());
+      expect(screen.queryByRole("button", { name: "Raise follow-up discussion" })).toBeNull();
+      first.unmount();
+      const second = render(ui({ onRaise, disabledReason: null }));
+      fireEvent.click(screen.getByRole("button", { name: "Raise follow-up discussion" }));
+      expect(onRaise).toHaveBeenCalledTimes(1);
+      second.unmount();
+      render(ui({ onRaise, disabledReason: "No project" }));
+      expect(screen.getByRole("button", { name: "Raise follow-up discussion" })).toBeDisabled();
+    });
+
+    it("shows the closed reason when the server answers discussion_closed", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockRejectedValueOnce(
+        Object.assign(new Error("closed"), { status: 409, payload: { errorCode: "discussion_closed" } }),
+      );
+      renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "hi" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      const inline = await screen.findByText(PRODUCT_DISCUSSION_CLOSED_REASON);
+      expect(screen.getByTestId("markdown-comment-composer")).toContainElement(inline);
+    });
+
+    it("shows follow-up and Re-open, but no Close or Waiting on Product Team, in the menu of a closed issue", () => {
+      const onRaise = vi.fn();
+      const item = closedDetail() as unknown as ProductDiscussionDetail;
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <ProductDiscussionActionsProvider
+            item={item}
+            ctx={{ setActionError: vi.fn(), retry: vi.fn(), retrying: false, followUp: { onRaise, disabledReason: null } }}
+          >
+            <ProductDiscussionStateMenu item={item} />
+          </ProductDiscussionActionsProvider>
+        </QueryClientProvider>,
+      );
+      openMenu();
+      expect(screen.queryByRole("menuitem", { name: CLOSE })).toBeNull();
+      expect(screen.queryByRole("menuitem", { name: MOVE })).toBeNull();
+      expect(screen.getByRole("menuitem", { name: REOPEN })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("menuitem", { name: "Raise follow-up discussion" }));
+      expect(onRaise).toHaveBeenCalledTimes(1);
+    });
+
+    describe("re-open dialog", () => {
+      it("counts code points, not UTF-16 units", async () => {
+        const dlg = await openDialog();
+        fireEvent.change(within(dlg).getByRole("textbox", { name: /Reason/ }), { target: { value: "😀😀" } });
+        expect(within(dlg).getByText("2 / 60000")).toBeInTheDocument();
+      });
+
+      it("shows the server's message on the page when the issue turns out open", async () => {
+        postMock.mockRejectedValueOnce(
+          Object.assign(new Error("The GitHub issue is not closed."), { status: 409, payload: { errorCode: "not_closed" } }),
+        );
+        const dlg = await openDialog();
+        fireEvent.change(within(dlg).getByRole("textbox", { name: /Reason/ }), { target: { value: "because" } });
+        getMock.mockResolvedValue(detail());
+        fireEvent.click(within(dlg).getByRole("button", { name: "Re-open" }));
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Re-open discussion" })).toBeNull());
+        expect(await screen.findByText("The GitHub issue is not closed.")).toBeInTheDocument();
+      });
+
+      async function openDialog() {
+        getMock.mockResolvedValue(closedDetail());
+        renderDialog();
+        await loaded();
+        fireEvent.click(screen.getByRole("button", { name: "Re-open" }));
+        return screen.findByRole("dialog", { name: "Re-open discussion" });
+      }
+
+      it("requires a non-blank reason and counts its characters", async () => {
+        const dlg = await openDialog();
+        expect(within(dlg).getByText("Re-open wso2/product-is#12 on GitHub.")).toBeInTheDocument();
+        const submit = within(dlg).getByRole("button", { name: "Re-open" });
+        expect(submit).toBeDisabled();
+        const field = within(dlg).getByRole("textbox", { name: /Reason/ });
+        fireEvent.change(field, { target: { value: "   " } });
+        expect(submit).toBeDisabled();
+        fireEvent.change(field, { target: { value: " fixed in 1.2 " } });
+        expect(within(dlg).getByText("12 / 60000")).toBeInTheDocument();
+        expect(submit).toBeEnabled();
+      });
+
+      it("posts the trimmed reason with an Idempotency-Key and closes", async () => {
+        postMock.mockResolvedValue({ command: cmd({ id: "c10", kind: "SET_STATE", targetState: "OPEN" }) });
+        const dlg = await openDialog();
+        fireEvent.change(within(dlg).getByRole("textbox", { name: /Reason/ }), { target: { value: " back again " } });
+        fireEvent.click(within(dlg).getByRole("button", { name: "Re-open" }));
+        await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+        expect(postMock.mock.calls[0][0]).toBe("/product-work-items/wi-1/reopen");
+        expect(postMock.mock.calls[0][1]).toEqual({ reason: "back again" });
+        expect(keyOf(postMock.mock.calls[0])).toBeTruthy();
+        await waitFor(() => expect(screen.queryByRole("dialog", { name: "Re-open discussion" })).toBeNull());
+      });
+
+      it("keeps the dialog and the typed reason open with the server's message on error", async () => {
+        postMock.mockRejectedValueOnce(Object.assign(new Error("The GitHub issue is not closed."), { status: 409 }));
+        const dlg = await openDialog();
+        const field = within(dlg).getByRole("textbox", { name: /Reason/ });
+        fireEvent.change(field, { target: { value: "because" } });
+        fireEvent.click(within(dlg).getByRole("button", { name: "Re-open" }));
+        expect(await within(dlg).findByRole("alert")).toHaveTextContent("The GitHub issue is not closed.");
+        expect(field).toHaveValue("because");
+      });
     });
   });
 

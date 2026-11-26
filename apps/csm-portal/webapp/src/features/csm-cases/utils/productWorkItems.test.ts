@@ -17,6 +17,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProductBoardStatus } from "@features/csm-cases/types/productWorkItems";
 import {
+  isAwaitingGithubFor,
   productDiscussionStatusColor,
   productDiscussionStatusLabel,
 } from "@features/csm-cases/utils/productWorkItems";
@@ -41,5 +42,29 @@ describe("productDiscussionStatus", () => {
     expect(productDiscussionStatusLabel(item("OPEN", "OPEN"))).toBe("Open");
     expect(productDiscussionStatusColor(item("OPEN", "OPEN"))).toBe("default");
     expect(productDiscussionStatusLabel(item("OTHER", "OPEN", "Needs triage"))).toBe("Needs triage");
+  });
+});
+
+describe("isAwaitingGithubFor", () => {
+  const now = Date.parse("2026-01-01T00:01:00Z");
+  const delivered = { status: "DELIVERED" as const, deliveredOn: "2026-01-01T00:00:30Z" };
+  const open = item("OPEN", "OPEN");
+  const closed = item("OPEN", "CLOSED");
+
+  it("treats a SET_STATE without a target as a close", () => {
+    expect(isAwaitingGithubFor(open, { kind: "SET_STATE", ...delivered }, now)).toBe(true);
+    expect(isAwaitingGithubFor(closed, { kind: "SET_STATE", ...delivered }, now)).toBe(false);
+  });
+
+  it("waits for a close while the issue is still open", () => {
+    const c = { kind: "SET_STATE" as const, targetState: "CLOSED" as const, ...delivered };
+    expect(isAwaitingGithubFor(open, c, now)).toBe(true);
+    expect(isAwaitingGithubFor(closed, c, now)).toBe(false);
+  });
+
+  it("waits for a re-open while the issue is still closed", () => {
+    const c = { kind: "SET_STATE" as const, targetState: "OPEN" as const, ...delivered };
+    expect(isAwaitingGithubFor(closed, c, now)).toBe(true);
+    expect(isAwaitingGithubFor(open, c, now)).toBe(false);
   });
 });

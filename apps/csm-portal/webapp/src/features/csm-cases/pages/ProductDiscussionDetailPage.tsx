@@ -50,6 +50,12 @@ import {
   productResponseSlaName,
 } from "@features/csm-cases/utils/productDiscussionInfo";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
+import { useGetCsmCaseDetail } from "@features/csm-cases/api/useGetCsmCaseDetail";
+import { RaiseProductDiscussionDialog } from "@features/csm-cases/components/RaiseProductDiscussionDialog";
+import {
+  followUpInitialValues,
+  raiseProductDiscussionDisabledReason,
+} from "@features/csm-cases/utils/raiseProductDiscussion";
 import { useRetryProductDiscussionCommand } from "@features/csm-cases/api/useProductDiscussionActions";
 import {
   productDiscussionStatusColor,
@@ -64,6 +70,26 @@ import { useNavTransition } from "@hooks/useNavTransition";
 import { useNormalizedIdParam } from "@hooks/useNormalizedIdParam";
 
 const DEFAULT_BACK_PATH = "/cases";
+
+const UUID_IN_PATH = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+/** The case a follow-up discussion is raised on: the case the user came from when it is linked
+ * to this discussion (or is its originating case), else the originating case. */
+function followUpTargetCaseId(
+  item: { case?: { id: string } | null; linkedCases?: { id: string }[] },
+  from: string | undefined,
+): string | undefined {
+  const origin = item.case?.id;
+  const pathname = (from ?? "").split(/[?#]/)[0];
+  const fromCaseId = UUID_IN_PATH.exec(pathname)?.[0];
+  if (fromCaseId) {
+    const linked = (item.linkedCases ?? []).some((c) => c.id.toLowerCase() === fromCaseId.toLowerCase());
+    if (linked || origin?.toLowerCase() === fromCaseId.toLowerCase()) {
+      return (item.linkedCases ?? []).find((c) => c.id.toLowerCase() === fromCaseId.toLowerCase())?.id ?? origin;
+    }
+  }
+  return origin;
+}
 
 type ProductDiscussionTabId = "activities" | "sla";
 const TAB_DEFS: Array<{ id: ProductDiscussionTabId; label: string; icon: JSX.Element }> = [
@@ -115,10 +141,23 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   // The composer is offered only to a writer on an ACTIVE link; once it is
   // replaced by the reason its draft is not sendable, so it must not keep the
   // tab's close-confirm armed.
-  const canComment = canWrite && item?.linkState === "ACTIVE";
+  const canComment = canWrite && item?.linkState === "ACTIVE" && item?.github.state !== "CLOSED";
   useReportCaseTabDraft(id, canComment && (composerOpen || draft.trim().length > 0));
   const retry = useRetryProductDiscussionCommand(id ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
+  // A closed discussion offers "Raise follow-up discussion": on the case the user came from
+  // when it is linked to this discussion, else on the originating case.
+  const [followUpOpen, setFollowUpOpen] = useState(false);
+  const followUpCaseId =
+    item && item.github.state === "CLOSED" ? followUpTargetCaseId(item, backState?.from) : undefined;
+  const { data: followUpCase, isPending: followUpCasePending } = useGetCsmCaseDetail(followUpCaseId);
+  const followUpDisabledReason = !canWrite
+    ? "You have read-only access."
+    : followUpCase
+      ? raiseProductDiscussionDisabledReason(followUpCase)
+      : followUpCasePending
+        ? "Loading the case…"
+        : "The case could not be loaded.";
   const ctx: ProductDiscussionActionContext = {
     setActionError,
     retrying: retry.isPending,
@@ -126,6 +165,9 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
       setActionError(null);
       retry.mutate({ commandId }, { onError: (e) => setActionError(e.message) });
     },
+    followUp: followUpCaseId
+      ? { onRaise: () => setFollowUpOpen(true), disabledReason: followUpDisabledReason }
+      : undefined,
   };
   const commands = item?.commands ?? [];
 
@@ -436,6 +478,14 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
           </Box>
         )}
       </Box>
+      {followUpCaseId && (
+        <RaiseProductDiscussionDialog
+          caseId={followUpCaseId}
+          open={followUpOpen}
+          onClose={() => setFollowUpOpen(false)}
+          initialValues={followUpInitialValues(item)}
+        />
+      )}
     </ProductDiscussionActionsProvider>
   );
 }

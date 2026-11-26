@@ -159,6 +159,8 @@ export interface ProductGitHubCommand {
   deliveredOn?: string | null;
   commentId?: string | null;
   targetStatus?: string | null;
+  /** SET_STATE only: the state the command asks GitHub for; absent means close. */
+  targetState?: "OPEN" | "CLOSED" | null;
 }
 
 export interface ProductAddCommentResponse {

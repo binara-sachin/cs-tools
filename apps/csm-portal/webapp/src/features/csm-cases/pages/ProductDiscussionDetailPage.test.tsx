@@ -66,6 +66,19 @@ vi.mock("@features/csm-cases/utils/permalinkScroll", () => ({
   scrollToFragmentWithRetry: (...args: unknown[]) => scrollMock(...args),
 }));
 
+const caseDetailMock = vi.fn();
+vi.mock("@features/csm-cases/api/useGetCsmCaseDetail", () => ({
+  useGetCsmCaseDetail: (id: string | undefined) => caseDetailMock(id),
+}));
+vi.mock("@features/csm-cases/components/RaiseProductDiscussionDialog", () => ({
+  RaiseProductDiscussionDialog: (props: { caseId: string; open: boolean; initialValues?: unknown }) =>
+    props.open ? (
+      <div data-testid="raise-probe" data-case-id={props.caseId}>
+        {JSON.stringify(props.initialValues)}
+      </div>
+    ) : null,
+}));
+
 import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
 
 function detail(over: Record<string, unknown> = {}) {
@@ -144,6 +157,8 @@ describe("ProductDiscussionDetailPage", () => {
     accessMock.mockReset();
     accessMock.mockReturnValue({ canWrite: true });
     postMock.mockResolvedValue({ slas: [], total: 0 });
+    caseDetailMock.mockReset();
+    caseDetailMock.mockReturnValue({ data: { state: "open" }, isPending: false });
   });
 
   it("shows a loading skeleton first", () => {
@@ -863,6 +878,16 @@ describe("ProductDiscussionDetailPage", () => {
       expect(button.compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     });
 
+    it("shows the blocked composer for a closed discussion", async () => {
+      getMock.mockResolvedValue(detail({ github: { ...detail().github, state: "CLOSED" } }));
+      renderPage();
+      await screen.findByText("Login fails");
+      expect(
+        screen.getByText("This discussion is closed. Re-open it to continue the conversation."),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
+    });
+
     it("opens the card on click, and Cancel collapses it and clears the draft", async () => {
       getMock.mockResolvedValue(detail());
       renderPage();
@@ -1008,6 +1033,81 @@ describe("ProductDiscussionDetailPage", () => {
       });
       renderPage(undefined, "", "#gone");
       expect(await screen.findByText(/Could not find the linked entry/)).toBeInTheDocument();
+    });
+  });
+
+  describe("follow-up discussion", () => {
+    const ORIGIN = "11111111-1111-4111-8111-111111111111";
+    const OTHER = "22222222-2222-4222-8222-222222222222";
+    const STRANGER = "33333333-3333-4333-8333-333333333333";
+    const closed = (over: Record<string, unknown> = {}) =>
+      detail({
+        priority: "P2",
+        github: { ...detail().github, state: "CLOSED" },
+        case: { id: ORIGIN, number: "CS1" },
+        linkedCases: [
+          { id: ORIGIN, number: "CS1", linkSource: "CREATION", originating: true },
+          { id: OTHER, number: "CS2", linkSource: "MANUAL", originating: false },
+        ],
+        ...over,
+      });
+
+    it("does not offer a follow-up on an open discussion", async () => {
+      getMock.mockResolvedValue(detail({ case: { id: ORIGIN, number: "CS1" } }));
+      renderPage({ from: `/cases/${ORIGIN}` });
+      await screen.findByText("Login fails");
+      expect(screen.queryByRole("button", { name: /Raise follow-up discussion/ })).toBeNull();
+    });
+
+    it("raises it on the linked case the user came from, with the prefilled values", async () => {
+      getMock.mockResolvedValue(closed());
+      renderPage({ from: `/cases/${OTHER}?tab=product-discussions` });
+      fireEvent.click(await screen.findByRole("button", { name: /Raise follow-up discussion/ }));
+      const probe = await screen.findByTestId("raise-probe");
+      expect(probe).toHaveAttribute("data-case-id", OTHER);
+      expect(JSON.parse(probe.textContent ?? "")).toMatchObject({
+        issueTypeLabel: "Type/Discussion",
+        title: "Follow-up: Login fails",
+        priorityLevel: "Priority/Medium(P2)",
+        relatedInternalIssues: [{ owner: "wso2", repository: "product-is", issueNumber: 12 }],
+      });
+      expect(caseDetailMock).toHaveBeenCalledWith(OTHER);
+    });
+
+    it("falls back to the originating case when the case in Back is not linked", async () => {
+      getMock.mockResolvedValue(closed());
+      renderPage({ from: `/cases/${STRANGER}` });
+      fireEvent.click(await screen.findByRole("button", { name: /Raise follow-up discussion/ }));
+      expect(await screen.findByTestId("raise-probe")).toHaveAttribute("data-case-id", ORIGIN);
+    });
+
+    it("falls back to the originating case without a case in Back", async () => {
+      getMock.mockResolvedValue(closed());
+      renderPage({ from: "/dashboard/product-discussions" });
+      fireEvent.click(await screen.findByRole("button", { name: /Raise follow-up discussion/ }));
+      expect(await screen.findByTestId("raise-probe")).toHaveAttribute("data-case-id", ORIGIN);
+    });
+
+    it("offers no follow-up when there is no target case", async () => {
+      getMock.mockResolvedValue(closed({ case: null, linkedCases: [] }));
+      renderPage({ from: "/dashboard/product-discussions" });
+      await screen.findByText("Login fails");
+      expect(screen.queryByRole("button", { name: /Raise follow-up discussion/ })).toBeNull();
+    });
+
+    it("is disabled while the case is in a state that blocks raising", async () => {
+      getMock.mockResolvedValue(closed());
+      caseDetailMock.mockReturnValue({ data: { state: "closed" }, isPending: false });
+      renderPage({ from: `/cases/${OTHER}` });
+      expect(await screen.findByRole("button", { name: /Raise follow-up discussion/ })).toBeDisabled();
+    });
+
+    it("is not offered to a read-only user", async () => {
+      accessMock.mockReturnValue({ canWrite: false });
+      getMock.mockResolvedValue(closed());
+      renderPage({ from: `/cases/${OTHER}` });
+      await screen.findByText("Login fails");
+      expect(screen.queryByRole("button", { name: /Raise follow-up discussion/ })).toBeNull();
     });
   });
 });

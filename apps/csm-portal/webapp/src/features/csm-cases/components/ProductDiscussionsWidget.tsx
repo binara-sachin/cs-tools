@@ -15,10 +15,16 @@
 // under the License.
 
 import {
+  Alert,
   Box,
-  Card,
+  Button,
   Chip,
-  Skeleton,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  IconButton,
+  Link,
   Table,
   TableBody,
   TableCell,
@@ -27,35 +33,35 @@ import {
   TableRow,
   Tooltip,
   Typography,
-  Button,
-  Alert,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  IconButton,
-  Link,
 } from "@wso2/oxygen-ui";
-import { GitBranch, Link as LinkIcon, RefreshCw, Unlink } from "@wso2/oxygen-ui-icons-react";
+import { ExternalLink, Link as LinkIcon, Unlink } from "@wso2/oxygen-ui-icons-react";
 import { useRef, useState, type JSX } from "react";
 import { useLocation } from "react-router";
-import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
-import { useCaseProductWorkItems } from "@features/csm-cases/api/useCaseProductWorkItems";
-import LinkProductDiscussionDialog from "@features/csm-cases/components/LinkProductDiscussionDialog";
+import SemanticChip from "@components/SemanticChip";
 import OriginatingCaseIcon from "@features/csm-cases/components/OriginatingCaseIcon";
 import {
   productDiscussionLinkErrorMessage,
   useUnlinkProductDiscussion,
 } from "@features/csm-cases/api/useProductDiscussionLinks";
 import type { ProductDiscussionSummary } from "@features/csm-cases/types/productWorkItems";
-import { NonStandardColumnHint } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
+import {
+  NonStandardColumnHint,
+  ProductDiscussionSlaChip,
+} from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
 import { useNavTransition } from "@hooks/useNavTransition";
 import {
+  productPriorityLabel,
+  productPriorityRole,
+} from "@features/csm-cases/utils/productDiscussionInfo";
+import {
+  isOriginatingHere,
   productDiscussionStatusColor,
   productDiscussionStatusLabel,
   productLinkStateLabel,
+  sortProductDiscussions,
+  worstProductDiscussionSla,
 } from "@features/csm-cases/utils/productWorkItems";
 
 const visuallyHidden = {
@@ -70,11 +76,17 @@ const visuallyHidden = {
   border: 0,
 } as const;
 
-const PRODUCT_DISCUSSIONS_COLUMNS = ["Discussion", "Status", "Last activity"];
-const COLUMN_COUNT = PRODUCT_DISCUSSIONS_COLUMNS.length + 1;
+const PRODUCT_DISCUSSIONS_COLUMNS = [
+  "Discussion",
+  "Status",
+  "Priority",
+  "SLA",
+  "Last activity",
+  "Linked on",
+];
 
 /** Confirm dialog; its own component so the mutation exists only while it is open. */
-function UnlinkProductDiscussionDialog({
+export function UnlinkProductDiscussionDialog({
   caseId,
   item,
   onClose,
@@ -128,7 +140,7 @@ function UnlinkProductDiscussionDialog({
   );
 }
 
-function LinkExistingButton({ onClick }: { onClick: () => void }): JSX.Element {
+export function LinkExistingButton({ onClick }: { onClick: () => void }): JSX.Element {
   return (
     <Button
       size="small"
@@ -142,43 +154,34 @@ function LinkExistingButton({ onClick }: { onClick: () => void }): JSX.Element {
   );
 }
 
-interface ProductDiscussionsWidgetProps {
-  /** UUID of the case whose linked product discussions are listed. */
-  caseId: string;
-  /** Show the link / unlink controls (caller: write permission and case not closed). */
-  canWrite?: boolean;
-  caseNumber?: string;
-  productName?: string;
+/** When this case was linked to the discussion (this case's own link, else the item's). */
+function linkedOnFor(item: ProductDiscussionSummary, caseId: string): string | null | undefined {
+  return item.linkedCases?.find((c) => c.id === caseId)?.linkedOn ?? item.linkedOn;
 }
 
-/** Whether this case is the issue's originating case (older backends send no `linkedCases`). */
-function isOriginatingHere(item: ProductDiscussionSummary, caseId: string): boolean {
-  if (item.linkedCases) return item.linkedCases.some((c) => c.id === caseId && c.originating);
-  return item.case?.id === caseId && item.linkSource === "CREATION";
+interface ProductDiscussionsTableProps {
+  items: ProductDiscussionSummary[];
+  /** UUID of the case whose linked product discussions are listed. */
+  caseId: string;
+  /** Show the unlink control (caller: write permission and case not closed). */
+  canWrite?: boolean;
 }
 
 /**
- * Read-only list of the product discussions (GitHub issues raised from the case,
- * tracked as work items) linked to this case; a row opens the
- * product discussion's own page (a tab inside a case tab). The backing routes exist only when the
- * backend's `GIT_INTERNALS_ENABLED` is on. With it off they answer 404 (the
- * hook yields `null`), and this widget renders nothing at all — no frame, no
- * error — so the case page is unchanged. A 403 (not an internal caller) is
- * treated the same way; any other failure shows an error state.
+ * The product discussions linked to a case, as a table; a row opens the product
+ * discussion's own page (a tab inside a case tab). Open discussions come first,
+ * then the most recent activity.
  */
-export function ProductDiscussionsWidget({
+export function ProductDiscussionsTable({
+  items,
   caseId,
   canWrite = false,
-  caseNumber,
-  productName,
-}: ProductDiscussionsWidgetProps): JSX.Element | null {
-  const { data, isPending, isLoading, isError, error, refetch, isFetching, dataUpdatedAt } =
-    useCaseProductWorkItems(caseId);
+}: ProductDiscussionsTableProps): JSX.Element {
   // Always the REAL router: inside a case tab the override's navigate only
   // opens a tab and never updates the URL (reload, copied links and browser
   // Back would stay on the case). The real route goes through
   // `CaseDetailRouteSync`, which opens the tab while the case tab stays alive.
-  // The override is read only for where this widget is "now" (from/parentState).
+  // The override is read only for where this table is "now" (from/parentState).
   const navigate = useNavTransition();
   const routedLocation = useLocation();
   const routeOverride = useCaseRouteOverride();
@@ -187,68 +190,16 @@ export function ProductDiscussionsWidget({
   const openIssue = (id: string): void =>
     navigate(`/product-discussions/${encodeURIComponent(id)}`, { state: { from, parentState } });
 
-  const [linkOpen, setLinkOpen] = useState(false);
   const [unlinkTarget, setUnlinkTarget] = useState<ProductDiscussionSummary | null>(null);
-
-  if (isPending) return null;
-  if (data === null) return null;
-  if (isError && (error as { status?: number } | null)?.status === 403) return null;
-
-  const items = data ?? [];
+  const sorted = sortProductDiscussions(items);
 
   return (
-    <Card sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 1.5 }}>
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 1,
-          flexWrap: "wrap",
-        }}
-      >
-        <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-          <GitBranch size={16} />
-          <Typography variant="subtitle2">
-            Product discussions{items.length > 0 ? ` (${items.length})` : ""}
-          </Typography>
-        </Box>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-          {canWrite && <LinkExistingButton onClick={() => setLinkOpen(true)} />}
-          <RefreshButton
-            onRefresh={() => void refetch()}
-            isFetching={isFetching}
-            updatedAt={dataUpdatedAt}
-            label="Refresh product discussions"
-          />
-        </Box>
-      </Box>
-
-      {isLoading ? (
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-          <Skeleton variant="text" width="60%" />
-          <Skeleton variant="rounded" height={48} />
-        </Box>
-      ) : isError ? (
-        <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1, py: 2 }}>
-          <Typography variant="body2" color="error">
-            Could not load product discussions.
-          </Typography>
-          <Button
-            size="small"
-            variant="outlined"
-            startIcon={<RefreshCw size={14} />}
-            onClick={() => void refetch()}
-            sx={{ textTransform: "none" }}
-          >
-            Retry
-          </Button>
-        </Box>
-      ) : (
+    <>
+      <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}>
         <TableContainer>
-          <Table size="small" sx={{ width: "100%" }}>
+          <Table size="small" sx={{ width: "100%", "& .MuiTableCell-root": { borderColor: "divider" } }}>
             <TableHead>
-              <TableRow>
+              <TableRow sx={{ bgcolor: "action.hover" }}>
                 {PRODUCT_DISCUSSIONS_COLUMNS.map((column) => (
                   <TableCell key={column} sx={{ whiteSpace: "nowrap" }}>
                     {column}
@@ -262,27 +213,22 @@ export function ProductDiscussionsWidget({
               </TableRow>
             </TableHead>
             <TableBody>
-              {items.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={COLUMN_COUNT} align="center">
-                    <Typography variant="body2" color="text.secondary">
-                      No product discussions linked to this case.
-                    </Typography>
-                  </TableCell>
-                </TableRow>
-              ) : (
-                items.map((item) => {
-                  const linkNote = productLinkStateLabel(item.linkState);
-                  const { owner, repository, issueNumber } = item.github;
-                  const originatingHere = isOriginatingHere(item, caseId);
-                  return (
-                    <TableRow
-                      key={item.id}
-                      hover
-                      onClick={() => openIssue(item.id)}
-                      sx={{ cursor: "pointer" }}
-                    >
-                      <TableCell sx={{ whiteSpace: "nowrap" }}>
+              {sorted.map((item) => {
+                const linkNote = productLinkStateLabel(item.linkState);
+                const { owner, repository, issueNumber } = item.github;
+                const originatingHere = isOriginatingHere(item, caseId);
+                const priority = productPriorityLabel(item.priority);
+                const worstSla = worstProductDiscussionSla(item.responseSla, item.sla);
+                const linkedOn = linkedOnFor(item, caseId);
+                return (
+                  <TableRow
+                    key={item.id}
+                    hover
+                    onClick={() => openIssue(item.id)}
+                    sx={{ cursor: "pointer" }}
+                  >
+                    <TableCell sx={{ maxWidth: 360 }}>
+                      <Box sx={{ display: "flex", flexDirection: "column", minWidth: 0, maxWidth: 360 }}>
                         <Tooltip title={`${owner}/${repository}#${issueNumber} · ${item.number} · ${item.title}`}>
                           <Link
                             component="button"
@@ -293,67 +239,85 @@ export function ProductDiscussionsWidget({
                               e.stopPropagation();
                               openIssue(item.id);
                             }}
+                            sx={{ alignSelf: "flex-start" }}
                           >
                             {repository}#{issueNumber}
                           </Link>
                         </Tooltip>
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: "nowrap" }}>
-                        <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, alignItems: "flex-start" }}>
-                          <Chip
-                            size="small"
-                            variant="outlined"
-                            color={productDiscussionStatusColor(item)}
-                            label={productDiscussionStatusLabel(item)}
-                          />
-                          {linkNote && (
-                            <Typography variant="caption" color="text.secondary">
-                              {linkNote}
-                            </Typography>
-                          )}
-                          <NonStandardColumnHint item={item} />
-                        </Box>
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: "nowrap" }}>
-                        {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
-                      </TableCell>
-                      <TableCell sx={{ whiteSpace: "nowrap" }} align="right">
-                        {originatingHere ? (
-                          <OriginatingCaseIcon />
-                        ) : (
-                          canWrite && (
-                            <Tooltip title="Unlink from this case">
-                              <IconButton
-                                size="small"
-                                aria-label="Unlink from this case"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setUnlinkTarget(item);
-                                }}
-                                onKeyDown={(e) => e.stopPropagation()}
-                              >
-                                <Unlink size={14} />
-                              </IconButton>
-                            </Tooltip>
-                          )
+                        <Typography variant="caption" color="text.secondary" noWrap sx={{ maxWidth: 360 }}>
+                          {item.title}
+                        </Typography>
+                      </Box>
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25, alignItems: "flex-start" }}>
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          color={productDiscussionStatusColor(item)}
+                          label={productDiscussionStatusLabel(item)}
+                        />
+                        {linkNote && (
+                          <Typography variant="caption" color="text.secondary">
+                            {linkNote}
+                          </Typography>
                         )}
-                      </TableCell>
-                    </TableRow>
-                  );
-                })
-              )}
+                        <NonStandardColumnHint item={item} />
+                      </Box>
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      {priority ? <SemanticChip role={productPriorityRole(item.priority)} label={priority} /> : "—"}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      {worstSla ? <ProductDiscussionSlaChip sla={worstSla} /> : "—"}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }}>
+                      {linkedOn ? <RelativeTime iso={linkedOn} /> : "—"}
+                    </TableCell>
+                    <TableCell sx={{ whiteSpace: "nowrap" }} align="right">
+                      <Tooltip title="Open discussion">
+                        <IconButton
+                          size="small"
+                          aria-label="Open discussion"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openIssue(item.id);
+                          }}
+                          onKeyDown={(e) => e.stopPropagation()}
+                        >
+                          <ExternalLink size={14} />
+                        </IconButton>
+                      </Tooltip>
+                      {originatingHere ? (
+                        <OriginatingCaseIcon />
+                      ) : (
+                        canWrite && (
+                          <Tooltip title="Unlink from this case">
+                            <IconButton
+                              size="small"
+                              aria-label="Unlink from this case"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setUnlinkTarget(item);
+                              }}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
+                              <Unlink size={14} />
+                            </IconButton>
+                          </Tooltip>
+                        )
+                      )}
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         </TableContainer>
-      )}
-      {linkOpen && (
-        <LinkProductDiscussionDialog
-          caseId={caseId}
-          caseNumber={caseNumber}
-          productName={productName}
-          onClose={() => setLinkOpen(false)}
-        />
-      )}
+      </Box>
 
       {unlinkTarget && (
         <UnlinkProductDiscussionDialog
@@ -362,8 +326,8 @@ export function ProductDiscussionsWidget({
           onClose={() => setUnlinkTarget(null)}
         />
       )}
-    </Card>
+    </>
   );
 }
 
-export default ProductDiscussionsWidget;
+export default ProductDiscussionsTable;

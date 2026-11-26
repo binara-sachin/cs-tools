@@ -37,12 +37,19 @@ export function useProductWorkItem(
     // The conversation changes on GitHub; always refetch when the dialog opens.
     staleTime: 0,
     refetchOnMount: "always",
-    // While GitHub has not confirmed a queued write, poll until it does.
+    // While GitHub has not confirmed a queued write, poll until it does. Only the newest
+    // move and the newest state change count (commands are newest first): an older close
+    // still inside its grace window must not keep polling after a re-open is confirmed.
     refetchInterval: (query) => {
       const d = query.state.data;
-      return d?.commands?.some((c) => c.status === "PENDING" || isAwaitingGithubFor(d, c, Date.now()))
-        ? PENDING_POLL_MS
-        : false;
+      if (!d?.commands) return false;
+      const now = Date.now();
+      const newest = (["SET_STATE", "SET_BOARD_STATUS"] as const)
+        .map((kind) => d.commands?.find((c) => c.kind === kind))
+        .filter((c) => c !== undefined);
+      const waiting =
+        d.commands.some((c) => c.status === "PENDING") || newest.some((c) => isAwaitingGithubFor(d, c, now));
+      return waiting ? PENDING_POLL_MS : false;
     },
   });
 }

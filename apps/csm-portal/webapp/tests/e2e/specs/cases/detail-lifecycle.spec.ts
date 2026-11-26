@@ -191,7 +191,6 @@ test.describe("case detail — tabs render", () => {
     await detail.openTab("details");
     await expect(page.getByRole("button", { name: "Tag" })).toBeVisible();
 
-    await detail.openTab("related");
     await expect(page.getByRole("button", { name: "Add watcher" })).toBeVisible();
 
     await detail.openTab("sla");
@@ -327,10 +326,9 @@ test.describe("case detail — manage watchers", () => {
     // The case creator is auto-added as a watcher (see `WatchersWidget`), so
     // "No one is watching this case." never renders here — asserting the new
     // watcher's own chip appears is the reliable signal instead. There is no
-    // separate "Manage watchers" dialog anymore: watchers are added inline on
-    // the Related tab (the "Manage watchers…" item in the "More" menu now
-    // just jumps to this tab).
-    await detail.openTab("related");
+    // separate "Manage watchers" dialog anymore: watchers are added inline in
+    // the Watchers card of the Details tab.
+    await detail.openTab("details");
     await detail.addWatcherButton().click();
     await detail.watcherSearchField().fill(watcherQuery);
     const hasCandidate = await detail
