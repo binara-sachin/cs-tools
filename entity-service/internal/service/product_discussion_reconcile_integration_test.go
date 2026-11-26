@@ -251,8 +251,12 @@ func TestProductDiscussionReconcileIntegration(t *testing.T) {
 	if e.link(c).LinkState != "INACCESSIBLE" {
 		t.Errorf("C link = %+v", e.link(c))
 	}
-	if n := e.count(`SELECT count(*) FROM work_item_status_event WHERE work_item_id = ANY($1::uuid[])`, []string{b, c, d}); n != 0 {
-		t.Errorf("B, C and D got %d status events", n)
+	if n := e.count(`SELECT count(*) FROM work_item_status_event WHERE work_item_id = ANY($1::uuid[])`, []string{c, d}); n != 0 {
+		t.Errorf("C and D got %d status events", n)
+	}
+	// B's close was found by the refresh: recorded once, as a state event (no raw status).
+	if ev := e.events(b); len(ev) != 1 || ev[0].To != "CLOSED" || ev[0].Raw != "" || ev[0].Source != "RECONCILE" {
+		t.Errorf("B events = %+v, want one RECONCILE CLOSED event", ev)
 	}
 
 	// Second run, nothing changed upstream: writes nothing.

@@ -288,18 +288,19 @@ func (r *productDiscussionReconcileRepo) ReconcileLink(ctx context.Context, p Re
 			return out, nil
 		}
 		if p.Issue != nil {
-			changed, stale, err := reconcileIssueInTx(ctx, tx, p.WorkItemID, *p.Issue)
+			changed, stale, stateEvents, err := reconcileIssueInTx(ctx, tx, p.WorkItemID, *p.Issue)
 			if err != nil {
 				return out, err
 			}
 			out.Changed, out.Stale = changed, stale
+			out.EventsWritten += stateEvents
 		}
 		if p.Board != nil {
 			events, changed, err := applyBoardSync(ctx, tx, p.WorkItemID, *p.Board)
 			if err != nil {
 				return out, err
 			}
-			out.EventsWritten = events
+			out.EventsWritten += events
 			out.Changed = out.Changed || changed || events > 0
 		}
 		// Seen by this pass, changed or not: what ListLinksNotSeen leaves out.
@@ -312,29 +313,30 @@ func (r *productDiscussionReconcileRepo) ReconcileLink(ctx context.Context, p Re
 
 // reconcileIssueInTx brings the issue fields of a locked link up to s, writing
 // only what differs. An issue read older than the stored update time is stale.
-func reconcileIssueInTx(ctx context.Context, tx pgx.Tx, workItemID string, s IssueSnapshot) (changed, stale bool, err error) {
+func reconcileIssueInTx(ctx context.Context, tx pgx.Tx, workItemID string, s IssueSnapshot) (changed, stale bool, stateEvents int, err error) {
 	var prevState string
+	var prevBoard *string
 	var storedUpdated *time.Time
-	if err = tx.QueryRow(ctx, `SELECT github_state, github_updated_on FROM github_issue_link WHERE work_item_id = $1::uuid`, workItemID).
-		Scan(&prevState, &storedUpdated); err != nil {
-		return false, false, fmt.Errorf("read github issue link: %w", err)
+	if err = tx.QueryRow(ctx, `SELECT github_state, github_updated_on, board_status FROM github_issue_link WHERE work_item_id = $1::uuid`, workItemID).
+		Scan(&prevState, &storedUpdated, &prevBoard); err != nil {
+		return false, false, 0, fmt.Errorf("read github issue link: %w", err)
 	}
 	if s.UpdatedOn != nil && storedUpdated != nil && s.UpdatedOn.Before(*storedUpdated) {
-		return false, true, nil
+		return false, true, 0, nil
 	}
 	if s.Title != "" {
 		tag, err := tx.Exec(ctx, `
 			UPDATE work_item SET subject = $2, updated_on = NOW(), updated_by = $3
 			 WHERE id = $1::uuid AND subject IS DISTINCT FROM $2`, workItemID, s.Title, githubSyncActor)
 		if err != nil {
-			return false, false, fmt.Errorf("update product discussion subject: %w", err)
+			return false, false, 0, fmt.Errorf("update product discussion subject: %w", err)
 		}
 		changed = changed || tag.RowsAffected() > 0
 	}
 	if s.SetDescription {
 		descChanged, err := setDescriptionChanged(ctx, tx, workItemID, s.Description)
 		if err != nil {
-			return false, false, err
+			return false, false, 0, err
 		}
 		changed = changed || descChanged
 	}
@@ -344,7 +346,7 @@ func reconcileIssueInTx(ctx context.Context, tx pgx.Tx, workItemID string, s Iss
 	}
 	labelsJSON, err := marshalLabels(labels)
 	if err != nil {
-		return false, false, err
+		return false, false, 0, err
 	}
 	state := s.State
 	if state != "OPEN" && state != "CLOSED" {
@@ -364,17 +366,30 @@ func reconcileIssueInTx(ctx context.Context, tx pgx.Tx, workItemID string, s Iss
 		        OR l.github_updated_on IS DISTINCT FROM n.updated)`,
 		workItemID, labelsJSON, state, s.StateReason, s.ClosedOn, s.UpdatedOn)
 	if err != nil {
-		return false, false, fmt.Errorf("update github issue link: %w", err)
+		return false, false, 0, fmt.Errorf("update github issue link: %w", err)
 	}
 	changed = changed || tag.RowsAffected() > 0
+	if state != prevState {
+		// The flip was found by this pass, not carried by a closed/reopened delivery:
+		// record it once, at a fixed instant (same key shape as a webhook snapshot, so
+		// the two never record it twice).
+		written, _, err := recordStateFlipInTx(ctx, tx, workItemID, state, prevBoard, s.ClosedOn, s.UpdatedOn, githubSyncActor, StatusSourceReconcile)
+		if err != nil {
+			return false, false, 0, err
+		}
+		if written {
+			changed = true
+			stateEvents = 1
+		}
+	}
 	tag, err = tx.Exec(ctx, `
 		UPDATE product_discussion SET priority = NULLIF($2, ''), category = NULLIF($3, '')
 		 WHERE id = $1::uuid AND (priority IS DISTINCT FROM NULLIF($2, '') OR category IS DISTINCT FROM NULLIF($3, ''))`,
 		workItemID, truncateColumn(s.Priority, 50), truncateColumn(s.Category, 100))
 	if err != nil {
-		return false, false, fmt.Errorf("update product discussion labels: %w", err)
+		return false, false, 0, fmt.Errorf("update product discussion labels: %w", err)
 	}
-	return changed || tag.RowsAffected() > 0, false, nil
+	return changed || tag.RowsAffected() > 0, false, stateEvents, nil
 }
 
 // boardEventRecorded reports whether the issue already has an event for the
@@ -601,7 +616,7 @@ func (r *productDiscussionReconcileRepo) BackfillCreate(ctx context.Context, p B
 			if err != nil {
 				return out, err
 			}
-			out.EventsWritten = events
+			out.EventsWritten += events
 		}
 		return out, nil
 	})
@@ -683,7 +698,7 @@ func (r *productDiscussionReconcileRepo) BackfillFill(ctx context.Context, workI
 			if err != nil {
 				return out, err
 			}
-			out.EventsWritten = events
+			out.EventsWritten += events
 		}
 		// Only a missing description is filled, and only by a read not older than the
 		// link: a NULL after a webhook cleared it must stay NULL.

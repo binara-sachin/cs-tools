@@ -164,8 +164,6 @@ type GitHubCommentInput struct {
 	CreatedOn time.Time
 	UpdatedOn *time.Time
 	Origin    string // COMMENT_ORIGIN_*; "" means GITHUB
-	// IssueUpdatedOn moves github_updated_on forward (never back) when set.
-	IssueUpdatedOn *time.Time
 }
 
 // CommentOutcome says what a comment write did.
@@ -326,7 +324,10 @@ func lockLink(ctx context.Context, tx pgx.Tx, workItemID string) (state string, 
 }
 
 // touchLink records that the link was synced now, and moves github_updated_on
-// forward (never back) when updatedOn is set.
+// forward (never back) when updatedOn is set. Only a writer that applied the
+// issue fields may pass updatedOn: github_updated_on is the watermark
+// ApplyIssueSnapshot compares an issues delivery against, so comment deliveries
+// pass nil.
 func touchLink(ctx context.Context, tx pgx.Tx, workItemID string, updatedOn *time.Time) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE github_issue_link
@@ -415,24 +416,24 @@ func (r *productDiscussionSyncRepo) ApplyIssueSnapshot(ctx context.Context, s Is
 		out.PriorityChanged = prev != truncateColumn(s.Priority, 50)
 		out.StateChanged = state != prevState
 		if out.StateChanged && s.RecordStateEvent {
-			ev := StatusEventInput{
-				WorkItemID: s.WorkItemID, OccurredAt: s.OccurredAt, Actor: s.Actor,
-				Source: StatusSourceWebhook, DedupeKey: s.DedupeKey,
-			}
-			if state == "CLOSED" {
-				ev.From, ev.To, ev.WaitsOn = prevBoard, StatusClosed, WaitsOnNobody
-			} else {
-				closed := StatusClosed
-				ev.From, ev.To, ev.WaitsOn = &closed, StatusReopened, WaitsOnProductTeam
-			}
-			if out.EventWritten, err = InsertStatusEvent(ctx, tx, ev); err != nil {
+			if out.EventWritten, err = insertStateEventInTx(ctx, tx, s.WorkItemID, state, prevBoard, s.OccurredAt, s.Actor, StatusSourceWebhook, s.DedupeKey); err != nil {
 				return out, err
 			}
 			if out.EventWritten {
-				if err := tx.QueryRow(ctx, `
-					SELECT NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_at > $2::timestamptz)`,
-					s.WorkItemID, s.OccurredAt).Scan(&out.EventNewest); err != nil {
-					return out, fmt.Errorf("read newest status event: %w", err)
+				if out.EventNewest, err = isNewestStatusEvent(ctx, tx, s.WorkItemID, s.OccurredAt); err != nil {
+					return out, err
+				}
+			}
+		} else if out.StateChanged {
+			// The flip was seen through a delivery that is not closed/reopened: record it
+			// once, at a fixed instant, so the history and the open rule know about it.
+			var at time.Time
+			if out.EventWritten, at, err = recordStateFlipInTx(ctx, tx, s.WorkItemID, state, prevBoard, s.ClosedOn, s.UpdatedOn, s.Actor, StatusSourceWebhook); err != nil {
+				return out, err
+			}
+			if out.EventWritten {
+				if out.EventNewest, err = isNewestStatusEvent(ctx, tx, s.WorkItemID, at); err != nil {
+					return out, err
 				}
 			}
 		}
@@ -499,6 +500,67 @@ func InsertStatusEvent(ctx context.Context, tx pgx.Tx, in StatusEventInput) (boo
 		return false, fmt.Errorf("insert status event: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// insertStateEventInTx writes the GitHub CLOSED (toState "CLOSED") or REOPENED
+// status event. RawStatus stays empty (NULL) so the open rule counts it.
+func insertStateEventInTx(ctx context.Context, tx pgx.Tx, workItemID, toState string, prevBoard *string, at time.Time, actor, source, dedupeKey string) (bool, error) {
+	ev := StatusEventInput{WorkItemID: workItemID, OccurredAt: at, Actor: actor, Source: source, DedupeKey: dedupeKey}
+	if toState == "CLOSED" {
+		ev.From, ev.To, ev.WaitsOn = prevBoard, StatusClosed, WaitsOnNobody
+	} else {
+		closed := StatusClosed
+		ev.From, ev.To, ev.WaitsOn = &closed, StatusReopened, WaitsOnProductTeam
+	}
+	return InsertStatusEvent(ctx, tx, ev)
+}
+
+// recordStateFlipInTx records an open/closed flip that no closed/reopened
+// delivery carried (a snapshot from another delivery, or a reconciliation). The
+// event gets a fixed instant (the close date or the issue's update time, never
+// in the future and never before the work item's latest status event) and a key
+// derived from the work item, state and instant, so seeing the same flip again
+// writes nothing. It returns whether an event was written and its instant.
+func recordStateFlipInTx(ctx context.Context, tx pgx.Tx, workItemID, toState string, prevBoard *string, closedOn, updatedOn *time.Time, actor, source string) (bool, time.Time, error) {
+	now := time.Now().UTC()
+	at := now
+	if toState == "CLOSED" && closedOn != nil {
+		at = *closedOn
+	} else if updatedOn != nil {
+		at = *updatedOn
+	}
+	at = at.UTC().Truncate(time.Second)
+	if at.After(now) {
+		at = now.Truncate(time.Second)
+	}
+	var latest *time.Time
+	if err := tx.QueryRow(ctx, `SELECT MAX(occurred_at) FROM work_item_status_event WHERE work_item_id = $1::uuid`, workItemID).Scan(&latest); err != nil {
+		return false, at, fmt.Errorf("read latest status event: %w", err)
+	}
+	if latest != nil && at.Before(*latest) {
+		at = latest.UTC().Truncate(time.Second)
+		if at.Before(*latest) {
+			at = at.Add(time.Second)
+		}
+	}
+	kind := StatusReopened
+	if toState == "CLOSED" {
+		kind = StatusClosed
+	}
+	key := fmt.Sprintf("state:%s:%s:%s", workItemID, kind, at.Format(time.RFC3339))
+	written, err := insertStateEventInTx(ctx, tx, workItemID, toState, prevBoard, at, actor, source, key)
+	return written, at, err
+}
+
+// isNewestStatusEvent reports whether no status event of the work item is later than at.
+func isNewestStatusEvent(ctx context.Context, tx pgx.Tx, workItemID string, at time.Time) (bool, error) {
+	var newest bool
+	if err := tx.QueryRow(ctx, `
+		SELECT NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_at > $2::timestamptz)`,
+		workItemID, at).Scan(&newest); err != nil {
+		return false, fmt.Errorf("read newest status event: %w", err)
+	}
+	return newest, nil
 }
 
 // ResolveBoardStatus reads a raw board column through board_status_map (case
@@ -571,6 +633,14 @@ func (r *productDiscussionSyncRepo) RecordBoardStatus(ctx context.Context, p Boa
 				err = touchLink(ctx, tx, p.WorkItemID, nil)
 			}
 			return out, err
+		}
+		// The same move may already be recorded from the board's timeline (a
+		// reconciliation or backfill, keyed by the timeline node id): match it by
+		// tolerance instead of recording the move twice.
+		if seen, err := boardEventRecorded(ctx, tx, p.WorkItemID, p.RawStatus, p.OccurredAt); err != nil {
+			return out, err
+		} else if seen {
+			return out, nil
 		}
 		out.Inserted, err = InsertStatusEvent(ctx, tx, StatusEventInput{
 			WorkItemID: p.WorkItemID, From: from, To: mapped.Status, WaitsOn: mapped.WaitsOn,
@@ -733,7 +803,7 @@ func (r *productDiscussionSyncRepo) MirrorGitHubComment(ctx context.Context, in 
 			return CommentOutcome{}, err
 		}
 		if inserted {
-			return CommentOutcome{CommentID: id, Inserted: true}, touchLink(ctx, tx, in.WorkItemID, in.IssueUpdatedOn)
+			return CommentOutcome{CommentID: id, Inserted: true}, touchLink(ctx, tx, in.WorkItemID, nil)
 		}
 		return CommentOutcome{CommentID: id, Skipped: true}, nil
 	})
@@ -764,7 +834,7 @@ func (r *productDiscussionSyncRepo) UpdateGitHubComment(ctx context.Context, in 
 				return CommentOutcome{}, err
 			}
 			out = CommentOutcome{CommentID: id, Inserted: inserted, Skipped: !inserted}
-			return out, touchLink(ctx, tx, in.WorkItemID, in.IssueUpdatedOn)
+			return out, touchLink(ctx, tx, in.WorkItemID, nil)
 		}
 		if err != nil {
 			return out, fmt.Errorf("read github comment: %w", err)
@@ -803,7 +873,7 @@ func (r *productDiscussionSyncRepo) UpdateGitHubComment(ctx context.Context, in 
 			in.GitHubCommentID, editedAt); err != nil {
 			return out, fmt.Errorf("update github comment ref: %w", err)
 		}
-		return out, touchLink(ctx, tx, in.WorkItemID, in.IssueUpdatedOn)
+		return out, touchLink(ctx, tx, in.WorkItemID, nil)
 	})
 }
 
@@ -843,6 +913,6 @@ func (r *productDiscussionSyncRepo) DeleteGitHubComment(ctx context.Context, in 
 			return out, fmt.Errorf("mark github comment ref deleted: %w", err)
 		}
 		out.Updated = !out.Inserted
-		return out, touchLink(ctx, tx, in.WorkItemID, in.IssueUpdatedOn)
+		return out, touchLink(ctx, tx, in.WorkItemID, nil)
 	})
 }

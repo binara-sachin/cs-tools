@@ -837,3 +837,91 @@ func TestProductDiscussionWebhookIntegration_Description(t *testing.T) {
 		t.Errorf("a null body: description=%s issueInfo=%v", strOrNil(d.Description), d.IssueInfo)
 	}
 }
+
+// A comment delivery carries the issue's updated_at but applies none of its fields, so it
+// must not move the watermark an older issues delivery is compared against.
+func TestProductDiscussionWebhookIntegration_CommentDoesNotMakeAnOlderIssueDeliveryStale(t *testing.T) {
+	e := pwhSeed(t)
+	svc := e.front(e.old)
+	later := func(d pwhDelivery, id string, num int, node, issueUpdated string, commentID int64) pwhDelivery {
+		return d.mutate(t, id, func(m map[string]any) {
+			is := m["issue"].(map[string]any)
+			is["updated_at"], is["number"], is["node_id"] = issueUpdated, num, node
+			m["comment"].(map[string]any)["id"] = commentID
+		})
+	}
+
+	// Closed: the issues delivery (updated_at T) arrives after a comment (T+2s).
+	closed := pwhFixture(t, "31")
+	comment := later(pwhFixture(t, "28"), "pwh-cmt-1", 2, pwhNode2, "2026-11-17T05:22:43Z", 7000000001)
+	t0 := time.Date(2026, 11, 17, 5, 0, 0, 0, time.UTC)
+	if _, err := e.pool.Exec(e.ctx, `UPDATE github_issue_link SET github_updated_on = $2 WHERE work_item_id = $1::uuid`, e.wi2, t0); err != nil {
+		t.Fatal(err)
+	}
+	e.ok(svc, comment)
+	if l := e.link(e.wi2); l.Updated == nil || !l.Updated.Equal(t0) {
+		t.Fatalf("a comment moved github_updated_on to %v, want %v", l.Updated, t0)
+	}
+	if out := e.ok(svc, closed); out.Action != "product_discussion_closed" {
+		t.Fatalf("closed after a newer comment = %+v, want product_discussion_closed", out)
+	}
+	tClosed := time.Date(2026, 11, 17, 5, 22, 41, 0, time.UTC)
+	if l := e.link(e.wi2); l.State != "CLOSED" || l.Closed == nil || !l.Closed.Equal(tClosed) {
+		t.Errorf("link after closed = %+v", l)
+	}
+	var n int
+	for _, ev := range e.events(e.wi2) {
+		if ev.To == "CLOSED" && ev.Key == closed.ID && ev.At.Equal(tClosed) {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("CLOSED events keyed by the delivery = %d, want 1 (%+v)", n, e.events(e.wi2))
+	}
+
+	// Labeled: the new priority is applied although a comment came first.
+	labeled := pwhFixture(t, "16").mutate(t, "pwh-labeled-after-comment", func(m map[string]any) {
+		m["issue"].(map[string]any)["updated_at"] = "2026-11-17T05:22:10Z"
+	})
+	cmt1 := later(pwhFixture(t, "28"), "pwh-cmt-2", 1, pwhNode1, "2026-11-17T05:22:12Z", 7000000002)
+	if _, err := e.pool.Exec(e.ctx, `UPDATE github_issue_link SET github_updated_on = $2 WHERE work_item_id = $1::uuid`, e.wi1, t0); err != nil {
+		t.Fatal(err)
+	}
+	e.ok(svc, cmt1)
+	if out := e.ok(svc, labeled); out.Action == "product_discussion_stale" {
+		t.Fatalf("labeled after a newer comment was dropped as stale: %+v", out)
+	}
+	if p, _ := e.product(e.wi1); p != "P1" {
+		t.Errorf("priority = %q, want P1 from the labeled delivery", p)
+	}
+}
+
+// A link already on one board of a shared repository ignores events from another board.
+func TestProductDiscussionWebhookIntegration_BoardEventFromAnotherBoardOfSharedRepository(t *testing.T) {
+	e := pwhSeed(t)
+	svc := e.front(e.old)
+	if _, err := e.pool.Exec(e.ctx, `INSERT INTO product_repo_mapping (created_by, updated_by, product_name, abbreviation, owner, repository, github_label, board_project_number)
+		VALUES ('test', 'test', $1, 'pwh-abbr2', $2, $3, 'product/pwh2', 2)`, pwhProduct+" Two", strings.ToUpper(pwhOwner), pwhRepo); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = e.pool.Exec(context.Background(), `DELETE FROM product_repo_mapping WHERE product_name = $1`, pwhProduct+" Two")
+	})
+	e.ok(svc, pwhFixture(t, "07"))
+	before, nEvents := e.link(e.wi1), len(e.events(e.wi1))
+	if before.Raw != "Open" || before.Board == nil || *before.Board != 1 {
+		t.Fatalf("board A not applied: %+v", before)
+	}
+
+	other := pwhFixture(t, "10").mutate(t, "pwh-other-board", func(m map[string]any) {
+		m["changes"].(map[string]any)["field_value"].(map[string]any)["project_number"] = 2
+		m["projects_v2_item"].(map[string]any)["id"] = 999000111
+	})
+	if out := e.ok(svc, other); out.Skipped == "" || e.claimed(other.ID) {
+		t.Errorf("an event from board B was applied: %+v", out)
+	}
+	after := e.link(e.wi1)
+	if after.Raw != "Open" || after.Item != before.Item || after.Board == nil || *after.Board != 1 || len(e.events(e.wi1)) != nEvents {
+		t.Errorf("link moved by board B: before %+v after %+v events %d->%d", before, after, nEvents, len(e.events(e.wi1)))
+	}
+}

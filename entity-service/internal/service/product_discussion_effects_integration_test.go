@@ -517,14 +517,15 @@ func TestProductDiscussionEffectsIntegration_GitHubReopenOnResolvedCardReAddsTag
 }
 
 // A state flip that arrives without a close or reopen event (a labeled or edited
-// delivery after a missed closed one) still moves the clock and the tag.
+// delivery after a missed closed one) still moves the clock and the tag, and is
+// recorded once as a CLOSED status event.
 func TestProductDiscussionEffectsIntegration_StateFlipWithoutAnEventRebuilds(t *testing.T) {
 	e := pieSeed(t)
 	svc := e.frontWith(e.sla, e.rule)
 	closed := pieIssue(t, "pwh-pie-flip", "closed", 1, pieAtMin(20), pieP3...)
 	flip := closed.mutate(t, "pwh-pie-flip2", func(m map[string]any) { m["action"] = "edited" })
 	e.ok(svc, flip)
-	if l := e.link(e.wi1); l.State != "CLOSED" || len(e.events(e.wi1)) != 0 {
+	if l := e.link(e.wi1); l.State != "CLOSED" || len(e.events(e.wi1)) != 1 || e.events(e.wi1)[0].To != "CLOSED" {
 		t.Fatalf("link %+v, events %+v", l, e.events(e.wi1))
 	}
 	if c := e.last(e.wi1); c.Stage != "ACHIEVED" || c.Active {

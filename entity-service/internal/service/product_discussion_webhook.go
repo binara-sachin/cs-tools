@@ -365,7 +365,7 @@ func (p *ProductDiscussionDeliveries) planComment(d Delivery, wp webhookPayload,
 	}
 	in := repository.GitHubCommentInput{
 		WorkItemID: link.WorkItemID, GitHubCommentID: wp.Comment.ID, Author: author, Body: wp.Comment.Body,
-		UpdatedOn: wp.Comment.UpdatedAt, IssueUpdatedOn: wp.Issue.UpdatedAt, Editor: wp.Sender.Login,
+		UpdatedOn: wp.Comment.UpdatedAt, Editor: wp.Sender.Login,
 	}
 	if wp.Comment.CreatedAt != nil {
 		in.CreatedOn = *wp.Comment.CreatedAt
@@ -483,7 +483,9 @@ func (p *ProductDiscussionDeliveries) planBoardItem(ctx context.Context, d Deliv
 
 // boardGate lets run through only when number is the tracking board of the
 // issue's product: the board number of a product_repo_mapping row for the
-// link's repository, in the link's organisation.
+// link's repository, in the link's organisation. A link already on another board
+// of a shared repository keeps that board (the rule reconciliation applies,
+// onThisBoard in product_discussion_reconcile.go).
 func (p *ProductDiscussionDeliveries) boardGate(ctx context.Context, d Delivery, link *repository.LinkedIssue, wp webhookPayload, number int, run func(ctx context.Context) (Outcome, error)) (func(ctx context.Context) (Outcome, error), string, error) {
 	// A board event is applied only when its organisation is the link's: without the
 	// organisation the check cannot be made, so the event is refused.
@@ -501,6 +503,9 @@ func (p *ProductDiscussionDeliveries) boardGate(ctx context.Context, d Delivery,
 	}
 	if !ok {
 		return nil, "board " + strconv.Itoa(number) + " is not the product's tracking board", nil
+	}
+	if link.BoardProjectNumber != nil && *link.BoardProjectNumber != number {
+		return nil, "the issue is tracked on board " + strconv.Itoa(*link.BoardProjectNumber) + ", not " + strconv.Itoa(number), nil
 	}
 	return run, "", nil
 }
