@@ -300,6 +300,9 @@ func (m *mockProductWorkItemClient) SetProductWorkItemBoardStatus(_ context.Cont
 func (m *mockProductWorkItemClient) CloseProductWorkItem(_ context.Context, id string, b []byte, k string) (int, []byte, error) {
 	return m.act("close", id, "", b, k)
 }
+func (m *mockProductWorkItemClient) ReopenProductWorkItem(_ context.Context, id string, b []byte, k string) (int, []byte, error) {
+	return m.act("reopen", id, "", b, k)
+}
 func (m *mockProductWorkItemClient) RetryProductWorkItemCommand(_ context.Context, id, cmd string, b []byte, k string) (int, []byte, error) {
 	return m.act("retry", id, " "+cmd, b, k)
 }
@@ -506,6 +509,7 @@ func TestProductWorkItemWriteBack(t *testing.T) {
 		{"comments", map[string]string{"id": pwiItemID}, `{"body":"hi"}`, false, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.CommentProductWorkItem }, "comment " + pwiItemID + ` {"body":"hi"} key=k1`},
 		{"board-status", map[string]string{"id": pwiItemID}, `{"status":"WAITING_ON_PRODUCT_TEAM"}`, false, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.SetProductWorkItemBoardStatus }, "board " + pwiItemID + ` {"status":"WAITING_ON_PRODUCT_TEAM"} key=k1`},
 		{"close", map[string]string{"id": pwiItemID}, `{}`, true, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.CloseProductWorkItem }, "close " + pwiItemID + ` {} key=k1`},
+		{"reopen", map[string]string{"id": pwiItemID}, `{"reason":"why"}`, false, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.ReopenProductWorkItem }, "reopen " + pwiItemID + ` {"reason":"why"} key=k1`},
 		{"retry", map[string]string{"id": pwiItemID, "commandId": cmdID}, `{}`, true, func(h *ProductWorkItemHandler) http.HandlerFunc { return h.RetryProductWorkItemCommand }, "retry " + pwiItemID + " " + cmdID + ` {} key=k1`},
 	}
 	do := func(rt route, m *mockProductWorkItemClient, user bool, paths map[string]string, body, key string) *httptest.ResponseRecorder {
@@ -905,4 +909,47 @@ func TestGetProductWorkItemGitHubAsset_AccessGuard(t *testing.T) {
 			t.Errorf("%s: upstream calls = %v", role, m.calls)
 		}
 	}
+}
+
+func TestReopenProductWorkItemChecksTheReasonBeforeForwarding(t *testing.T) {
+	do := func(m *mockProductWorkItemClient, body string) *httptest.ResponseRecorder {
+		r := withUser(httptest.NewRequest("POST", "/x", strings.NewReader(body)))
+		r.Header.Set("Idempotency-Key", "k1")
+		r.SetPathValue("id", pwiItemID)
+		w := httptest.NewRecorder()
+		NewProductWorkItemHandler(m).ReopenProductWorkItem(w, r)
+		return w
+	}
+	for name, body := range map[string]string{
+		"empty reason":      `{"reason":""}`,
+		"blank reason":      `{"reason":" \n\t "}`,
+		"missing reason":    `{}`,
+		"non-string reason": `{"reason":5}`,
+		"too long":          `{"reason":"` + strings.Repeat("a", 60001) + `"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := &mockProductWorkItemClient{}
+			w := do(m, body)
+			assertStatus(t, w, http.StatusBadRequest)
+			assertErrorMessage(t, w, "A reason of 1 to 60000 characters is required.")
+			if len(m.calls) != 0 {
+				t.Errorf("upstream called: %v", m.calls)
+			}
+		})
+	}
+	t.Run("60000 characters is forwarded", func(t *testing.T) {
+		m := &mockProductWorkItemClient{resp: []byte(`{"command":{}}`)}
+		assertStatus(t, do(m, `{"reason":"`+strings.Repeat("é", 60000)+`"}`), http.StatusAccepted)
+		if len(m.calls) != 1 {
+			t.Errorf("calls = %d", len(m.calls))
+		}
+	})
+	t.Run("upstream 409 not_closed keeps its errorCode", func(t *testing.T) {
+		m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: 409, Body: `{"message":"The GitHub issue is not closed.","errorCode":"not_closed"}`}}
+		w := do(m, `{"reason":"why"}`)
+		assertStatus(t, w, 409)
+		if b := decodeJSON[map[string]string](t, w); b["message"] != "The GitHub issue is not closed." || b["errorCode"] != "not_closed" {
+			t.Errorf("409 body = %v", b)
+		}
+	})
 }

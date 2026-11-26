@@ -239,6 +239,7 @@ type productWorkItemClient interface {
 	CommentProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	SetProductWorkItemBoardStatus(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	CloseProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
+	ReopenProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	RetryProductWorkItemCommand(ctx context.Context, id, commandID string, body []byte, idempotencyKey string) (int, []byte, error)
 	GetProductWorkItemGitHubAsset(ctx context.Context, id, assetURL string) (entity.StreamedAsset, error)
 }
@@ -539,8 +540,9 @@ func (h *ProductWorkItemHandler) UnlinkCaseProductWorkItem(w http.ResponseWriter
 // path ids, read the body (one JSON object; an empty body counts as {} when
 // emptyOK), validate the optional Idempotency-Key, call the entity service and
 // answer with its success status (202, or 200 for a replay) and body. Refusals
-// reach the caller with their reason (mapUpstreamErrorEnvelope).
-func (h *ProductWorkItemHandler) writeBackAction(w http.ResponseWriter, r *http.Request, op string, emptyOK bool, ids []string, call func(ctx context.Context, body []byte, key string) (int, []byte, error), fallbackMsg string) {
+// reach the caller with their reason (mapUpstreamErrorEnvelope). A non-nil validate
+// checks the body first; a non-empty answer is the 400 message and nothing is sent upstream.
+func (h *ProductWorkItemHandler) writeBackAction(w http.ResponseWriter, r *http.Request, op string, emptyOK bool, ids []string, validate func(body []byte) string, call func(ctx context.Context, body []byte, key string) (int, []byte, error), fallbackMsg string) {
 	user := middleware.UserInfoFromContext(r.Context())
 	if user == nil {
 		writeError(w, http.StatusUnauthorized, ErrMsgUnauthorized)
@@ -580,6 +582,12 @@ func (h *ProductWorkItemHandler) writeBackAction(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, "Idempotency-Key must be 1 to 200 printable characters.")
 		return
 	}
+	if validate != nil {
+		if msg := validate(body); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
+			return
+		}
+	}
 	status, result, err := call(r.Context(), body, key)
 	if err != nil {
 		slog.ErrorContext(r.Context(), "entity "+op+" failed", "userID", user.UserID, "ids", ids, "err", err)
@@ -595,7 +603,7 @@ func (h *ProductWorkItemHandler) writeBackAction(w http.ResponseWriter, r *http.
 // CommentProductWorkItem handles POST /product-work-items/{id}/comments.
 func (h *ProductWorkItemHandler) CommentProductWorkItem(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	h.writeBackAction(w, r, "CommentProductWorkItem", false, []string{id}, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
+	h.writeBackAction(w, r, "CommentProductWorkItem", false, []string{id}, nil, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.CommentProductWorkItem(ctx, id, b, k)
 	}, "Failed to add comment.")
 }
@@ -603,7 +611,7 @@ func (h *ProductWorkItemHandler) CommentProductWorkItem(w http.ResponseWriter, r
 // SetProductWorkItemBoardStatus handles POST /product-work-items/{id}/board-status.
 func (h *ProductWorkItemHandler) SetProductWorkItemBoardStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	h.writeBackAction(w, r, "SetProductWorkItemBoardStatus", false, []string{id}, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
+	h.writeBackAction(w, r, "SetProductWorkItemBoardStatus", false, []string{id}, nil, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.SetProductWorkItemBoardStatus(ctx, id, b, k)
 	}, "Failed to move product discussion.")
 }
@@ -611,15 +619,43 @@ func (h *ProductWorkItemHandler) SetProductWorkItemBoardStatus(w http.ResponseWr
 // CloseProductWorkItem handles POST /product-work-items/{id}/close.
 func (h *ProductWorkItemHandler) CloseProductWorkItem(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	h.writeBackAction(w, r, "CloseProductWorkItem", true, []string{id}, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
+	h.writeBackAction(w, r, "CloseProductWorkItem", true, []string{id}, nil, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.CloseProductWorkItem(ctx, id, b, k)
 	}, "Failed to close product discussion.")
+}
+
+// maxReopenReasonChars is the longest re-open reason the entity service accepts.
+const maxReopenReasonChars = 60000
+
+const errMsgReopenReason = "A reason of 1 to 60000 characters is required."
+
+// validateReopenReason checks the re-open body before it is forwarded.
+func validateReopenReason(body []byte) string {
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return errMsgReopenReason
+	}
+	if n := utf8.RuneCountInString(strings.TrimSpace(req.Reason)); n < 1 || n > maxReopenReasonChars {
+		return errMsgReopenReason
+	}
+	return ""
+}
+
+// ReopenProductWorkItem handles POST /product-work-items/{id}/reopen. The reason is
+// checked here (1 to 60000 characters) before the entity service is called.
+func (h *ProductWorkItemHandler) ReopenProductWorkItem(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	h.writeBackAction(w, r, "ReopenProductWorkItem", false, []string{id}, validateReopenReason, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
+		return h.entity.ReopenProductWorkItem(ctx, id, b, k)
+	}, "Failed to re-open product discussion.")
 }
 
 // RetryProductWorkItemCommand handles POST /product-work-items/{id}/commands/{commandId}/retry.
 func (h *ProductWorkItemHandler) RetryProductWorkItemCommand(w http.ResponseWriter, r *http.Request) {
 	id, commandID := r.PathValue("id"), r.PathValue("commandId")
-	h.writeBackAction(w, r, "RetryProductWorkItemCommand", true, []string{id, commandID}, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
+	h.writeBackAction(w, r, "RetryProductWorkItemCommand", true, []string{id, commandID}, nil, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.RetryProductWorkItemCommand(ctx, id, commandID, b, k)
 	}, "Failed to retry command.")
 }
