@@ -209,6 +209,18 @@ func WithProductWorkItemSLA(svc ProductWorkItemService, sla WorkItemSLAEngine) P
 	return svc
 }
 
+// WithProductDiscussionSLA attaches the SLA engine that registers a clock when the
+// manual link route registers a new discussion. Nil leaves it off.
+func WithProductDiscussionSLA(svc ProductDiscussionService, sla WorkItemSLAEngine) ProductDiscussionService {
+	if sla == nil {
+		return svc
+	}
+	if s, ok := svc.(*productDiscussionService); ok {
+		s.sla = sla
+	}
+	return svc
+}
+
 // WithProductDiscussionCaseTagRule attaches the case tag rule to a product discussion service
 // (manual link and unlink) and returns it.
 func WithProductDiscussionCaseTagRule(svc ProductDiscussionService, rule ProductDiscussionCaseTagRule) ProductDiscussionService {

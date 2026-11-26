@@ -167,8 +167,10 @@ type ProductDiscussionRepository interface {
 	MappedRepository(ctx context.Context, owner, repository string) (owner2, repository2 string, ok bool, err error)
 	// IssueBeingCreated reports whether a case's create request (PENDING or
 	// GITHUB_CREATED, not yet COMPLETED or FAILED) claims the GitHub issue: it is
-	// mid-registration, and a manual link must not register it first.
-	IssueBeingCreated(ctx context.Context, owner, repository string, number int) (bool, error)
+	// mid-registration, and a manual link must not register it first. A request
+	// claims the issue only while it is recent (updated within window); an older
+	// one is treated as abandoned.
+	IssueBeingCreated(ctx context.Context, owner, repository string, number int, window time.Duration) (bool, error)
 	// LinkExisting links a product discussion to a case with source MANUAL and returns
 	// the id of the active link to that case; created is false when the case
 	// already had one (nothing is written). 404 when the work item is not a
@@ -504,14 +506,15 @@ func (r *productDiscussionRepo) MappedRepository(ctx context.Context, owner, rep
 	return strings.TrimSpace(o), strings.TrimSpace(rp), true, nil
 }
 
-func (r *productDiscussionRepo) IssueBeingCreated(ctx context.Context, owner, repository string, number int) (bool, error) {
+func (r *productDiscussionRepo) IssueBeingCreated(ctx context.Context, owner, repository string, number int, window time.Duration) (bool, error) {
 	ctx = WithSystemIdentity(ctx)
 	var claimed bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM work_item_creation_request
 		                WHERE status IN ('PENDING', 'GITHUB_CREATED')
-		                  AND lower(github_owner) = lower($1) AND lower(github_repository) = lower($2) AND github_issue_number = $3)`,
-		owner, repository, number).Scan(&claimed)
+		                  AND lower(github_owner) = lower($1) AND lower(github_repository) = lower($2) AND github_issue_number = $3
+		                  AND updated_on > NOW() - make_interval(secs => $4))`,
+		owner, repository, number, window.Seconds()).Scan(&claimed)
 	if err != nil {
 		return false, fmt.Errorf("check issue being created: %w", err)
 	}

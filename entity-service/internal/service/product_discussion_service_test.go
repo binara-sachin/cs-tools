@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
@@ -44,8 +45,9 @@ type fakePDRepo struct {
 	mappedErr  error
 	mappedArgs [][2]string
 
-	beingCreated    bool
-	beingCreatedErr error
+	beingCreated        bool
+	beingCreatedErr     error
+	beingCreatedWindows []time.Duration
 
 	linkCreated bool
 	linkErr     error
@@ -95,7 +97,8 @@ func (f *fakePDRepo) MappedRepository(_ context.Context, o, r string) (string, s
 	f.mappedArgs = append(f.mappedArgs, [2]string{o, r})
 	return "example-org", "is", f.mappedOK, f.mappedErr
 }
-func (f *fakePDRepo) IssueBeingCreated(context.Context, string, string, int) (bool, error) {
+func (f *fakePDRepo) IssueBeingCreated(_ context.Context, _, _ string, _ int, window time.Duration) (bool, error) {
+	f.beingCreatedWindows = append(f.beingCreatedWindows, window)
 	return f.beingCreated, f.beingCreatedErr
 }
 func (f *fakePDRepo) LinkExisting(_ context.Context, wi, caseID, _ string) (string, bool, error) {
@@ -504,6 +507,22 @@ func TestProductDiscussionLink_RefusesAnIssueBeingCreatedFromACase(t *testing.T)
 	e.repo.beingCreatedErr = errors.New("db down")
 	if _, _, err := e.link(byIssue()); err == nil || len(e.repo.registered) != 0 {
 		t.Fatalf("err = %v registered=%d", err, len(e.repo.registered))
+	}
+}
+
+// Both link paths bound the create-request claim by productCreationClaimWindow.
+func TestProductDiscussionLink_PassesTheCreationClaimWindow(t *testing.T) {
+	e := newPDEnv()
+	if _, _, err := e.link(byIssue()); err != nil {
+		t.Fatal(err)
+	}
+	if len(e.repo.beingCreatedWindows) == 0 {
+		t.Fatal("IssueBeingCreated not consulted")
+	}
+	for _, w := range e.repo.beingCreatedWindows {
+		if w != productCreationClaimWindow {
+			t.Errorf("window = %v, want %v", w, productCreationClaimWindow)
+		}
 	}
 }
 

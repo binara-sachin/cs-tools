@@ -49,6 +49,10 @@ const (
 	maxWorkItemSubjectChars      = 255
 	// productLinkDetailTimeout bounds the GitHub read made to register an issue.
 	productLinkDetailTimeout = 30 * time.Second
+	// productCreationClaimWindow is how long a create request's claim on an issue
+	// lasts without progress. It stays well above one Create attempt's post-GitHub
+	// work and the request leases, so a live create or an immediate retry is protected.
+	productCreationClaimWindow = 10 * time.Minute
 	// productLinkEffectsTimeout bounds the work note and GitHub comment a link or
 	// unlink writes after it commits.
 	productLinkEffectsTimeout = 30 * time.Second
@@ -94,6 +98,7 @@ type productDiscussionService struct {
 	tagRule  ProductDiscussionCaseTagRule  // nil: s_dip is not maintained (WithProductDiscussionCaseTagRule)
 	cases    productDiscussionLinkCases    // nil: no work notes (WithProductDiscussionLinkEffects)
 	commands productDiscussionLinkCommands // nil: no GitHub comment (WithProductDiscussionLinkEffects)
+	sla      WorkItemSLAEngine             // nil: no SLA clock at manual registration (WithProductDiscussionSLA)
 	now      func() time.Time              // the SLA standing's "now"; time.Now when nil
 }
 
@@ -345,7 +350,7 @@ func (s *productDiscussionService) validateLinkTarget(ctx context.Context, t rep
 	if t.LinkState != "ACTIVE" {
 		return &apierror.ConflictError{Msg: msgLinkInactiveIssue, Code: apierror.CodeLinkInactive}
 	}
-	if inFlight, err := s.repo.IssueBeingCreated(ctx, t.Owner, t.Repository, t.IssueNumber); err != nil {
+	if inFlight, err := s.repo.IssueBeingCreated(ctx, t.Owner, t.Repository, t.IssueNumber, productCreationClaimWindow); err != nil {
 		return err
 	} else if inFlight {
 		return &apierror.ConflictError{Msg: msgLinkBeingCreated, Code: apierror.CodeRequestInProgress}
@@ -416,6 +421,13 @@ func (s *productDiscussionService) Link(ctx context.Context, req domain.LinkProd
 				s.linkEffects(ctx, kase, issueFromSummary(sum), linkID, email)
 			}
 		}
+		if s.sla != nil {
+			slaCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productCaseTagRuleTimeout)
+			if regErr := s.sla.RegisterWorkItemClocks(slaCtx, workItemID); regErr != nil {
+				slog.ErrorContext(ctx, "product discussion link: SLA clock not registered at manual registration; the next status event or reconciliation registers it", "workItemId", workItemID, "err", regErr)
+			}
+			cancel()
+		}
 		applyCaseTagRule(ctx, s.tagRule, req.CaseID)
 		return s.withStanding(sum), true, err
 	}
@@ -477,7 +489,7 @@ func (s *productDiscussionService) registerFromGitHub(ctx context.Context, req d
 	}
 	// A case's create request that has recorded this issue but not finished
 	// registering it owns it: registering it here first would steal it.
-	if inFlight, err := s.repo.IssueBeingCreated(ctx, owner, repoName, req.IssueNumber); err != nil {
+	if inFlight, err := s.repo.IssueBeingCreated(ctx, owner, repoName, req.IssueNumber, productCreationClaimWindow); err != nil {
 		return "", err
 	} else if inFlight {
 		return "", &apierror.ConflictError{Msg: msgLinkBeingCreated, Code: apierror.CodeRequestInProgress}

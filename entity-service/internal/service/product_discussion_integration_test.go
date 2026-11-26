@@ -439,17 +439,38 @@ func TestProductDiscussionIntegration_IssueBeingCreated(t *testing.T) {
 		VALUES ('ibc-1', $1::uuid, 'h', 'PRODUCT_DISCUSSION', 'GITHUB_CREATED', 'PWI-Org', 'pwi-repo', 555, 'test', 'test')`, pwiCaseID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := repo.IssueBeingCreated(ctx, "pwi-org", "PWI-REPO", 555); err != nil || !got {
+	if got, err := repo.IssueBeingCreated(ctx, "pwi-org", "PWI-REPO", 555, 10*time.Minute); err != nil || !got {
 		t.Fatalf("GITHUB_CREATED: got=%v err=%v", got, err)
 	}
-	if got, _ := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 556); got {
+	if got, _ := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 556, 10*time.Minute); got {
 		t.Error("another number must not match")
 	}
 	if _, err := pool.Exec(ctx, `UPDATE work_item_creation_request SET status = 'COMPLETED' WHERE idempotency_key = 'ibc-1' AND case_id = $1::uuid`, pwiCaseID); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 555); got {
+	if got, _ := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 555, 10*time.Minute); got {
 		t.Error("a COMPLETED request no longer owns the issue (its link row does)")
+	}
+}
+
+// A request that made no progress for longer than the window is abandoned.
+func TestProductDiscussionIntegration_IssueBeingCreated_StaleRequestReleasesTheIssue(t *testing.T) {
+	pool := pwiPool(t)
+	pwiSeed(t, pool)
+	ctx := context.Background()
+	repo := repository.NewProductDiscussionRepository(repository.NewScoped(pool))
+	if _, err := pool.Exec(ctx, `INSERT INTO work_item_creation_request (idempotency_key, case_id, request_hash, kind, status, github_owner, github_repository, github_issue_number, created_by, updated_by)
+		VALUES ('ibc-stale', $1::uuid, 'h', 'PRODUCT_DISCUSSION', 'GITHUB_CREATED', 'PWI-Org', 'pwi-repo', 557, 'test', 'test')`, pwiCaseID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 557, 10*time.Minute); err != nil || !got {
+		t.Fatalf("fresh request: got=%v err=%v", got, err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE work_item_creation_request SET updated_on = NOW() - INTERVAL '11 minutes' WHERE idempotency_key = 'ibc-stale' AND case_id = $1::uuid`, pwiCaseID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := repo.IssueBeingCreated(ctx, "pwi-org", "pwi-repo", 557, 10*time.Minute); err != nil || got {
+		t.Errorf("stale request: got=%v err=%v, want false", got, err)
 	}
 }
 
