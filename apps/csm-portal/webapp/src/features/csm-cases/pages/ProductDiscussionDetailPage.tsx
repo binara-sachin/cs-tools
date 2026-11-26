@@ -145,7 +145,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   useReportCaseTabDraft(id, canComment && (composerOpen || draft.trim().length > 0));
   const retry = useRetryProductDiscussionCommand(id ?? "");
   const [actionError, setActionError] = useState<string | null>(null);
-  // A closed discussion offers "Raise follow-up discussion": on the case the user came from
+  // A closed discussion offers "Open follow-up discussion": on the case the user came from
   // when it is linked to this discussion, else on the originating case.
   const [followUpOpen, setFollowUpOpen] = useState(false);
   const followUpCaseId =

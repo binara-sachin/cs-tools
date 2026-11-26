@@ -1220,7 +1220,7 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
     productWorkItemsResult.value = { data: [{ id: "a" }], isSuccess: true };
     renderPage();
     const names = tabNames();
-    const order = ["Activities", "Details", "Product discussions", "Linked Items", "SLAs"];
+    const order = ["Activities", "Details", "Discussions", "Linked Items", "SLAs"];
     const positions = order.map((label) => names.findIndex((n) => n.startsWith(label)));
     expect(positions.every((i) => i >= 0)).toBe(true);
     expect([...positions].sort((x, y) => x - y)).toEqual(positions);
@@ -1230,20 +1230,20 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
   it("shows the count with two discussions, and the Linked Items count excludes them", () => {
     productWorkItemsResult.value = { data: [{ id: "a" }, { id: "b" }], isSuccess: true };
     renderPage();
-    expect(screen.getByRole("tab", { name: "Product discussions (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Discussions (2)" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Linked Items" })).toBeInTheDocument();
   });
 
   it("shows no count for an empty list", () => {
     productWorkItemsResult.value = { data: [], isSuccess: true };
     renderPage();
-    expect(screen.getByRole("tab", { name: "Product discussions" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Discussions" })).toBeInTheDocument();
   });
 
   it("is hidden when the feature is off (the list answers null)", () => {
     productWorkItemsResult.value = { data: null, isSuccess: true };
     renderPage();
-    expect(screen.queryByRole("tab", { name: /product discussions/i })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /^discussions/i })).toBeNull();
   });
 
   it("is hidden for a 403", () => {
@@ -1253,7 +1253,7 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
       error: Object.assign(new Error("forbidden"), { status: 403 }),
     } as never;
     renderPage();
-    expect(screen.queryByRole("tab", { name: /product discussions/i })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /^discussions/i })).toBeNull();
   });
 
   it("stays visible for another error", () => {
@@ -1263,13 +1263,13 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
       error: Object.assign(new Error("boom"), { status: 500 }),
     } as never;
     renderPage();
-    expect(screen.getByRole("tab", { name: "Product discussions" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Discussions" })).toBeInTheDocument();
   });
 
   it("is shown without a count while the list loads, and a deep link survives loading", () => {
     productWorkItemsResult.value = { data: undefined, isSuccess: false };
     renderPageAt("/cases/case-1?tab=product-discussions");
-    expect(screen.getByRole("tab", { name: "Product discussions" })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: "Discussions" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -1280,7 +1280,7 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
   it("opens from ?tab=product-discussions and hands the case's write state to the tab", () => {
     productWorkItemsResult.value = { data: [{ id: "a" }], isSuccess: true };
     renderPageAt("/cases/case-1?tab=product-discussions");
-    expect(screen.getByRole("tab", { name: /product discussions/i })).toHaveAttribute(
+    expect(screen.getByRole("tab", { name: /^discussions/i })).toHaveAttribute(
       "aria-selected",
       "true",
     );
@@ -1317,7 +1317,7 @@ describe("CsmCaseDetailPage — Product discussions tab", () => {
       dataUpdatedAt: 0,
     }));
     renderPageAt("/announcements/case-1", "/announcements/:caseId");
-    expect(screen.queryByRole("tab", { name: /product discussions/i })).toBeNull();
+    expect(screen.queryByRole("tab", { name: /^discussions/i })).toBeNull();
     // Announcements had no Watchers tab, so Details shows no Watchers card either.
     fireEvent.click(screen.getByRole("tab", { name: /^details/i }));
     expect(screen.queryByTestId("watchers-widget")).toBeNull();

@@ -1056,13 +1056,13 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail({ case: { id: ORIGIN, number: "CS1" } }));
       renderPage({ from: `/cases/${ORIGIN}` });
       await screen.findByText("Login fails");
-      expect(screen.queryByRole("button", { name: /Raise follow-up discussion/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Open follow-up discussion/ })).toBeNull();
     });
 
     it("raises it on the linked case the user came from, with the prefilled values", async () => {
       getMock.mockResolvedValue(closed());
       renderPage({ from: `/cases/${OTHER}?tab=product-discussions` });
-      fireEvent.click(await screen.findByRole("button", { name: /Raise follow-up discussion/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /Open follow-up discussion/ }));
       const probe = await screen.findByTestId("raise-probe");
       expect(probe).toHaveAttribute("data-case-id", OTHER);
       expect(JSON.parse(probe.textContent ?? "")).toMatchObject({
@@ -1077,14 +1077,14 @@ describe("ProductDiscussionDetailPage", () => {
     it("falls back to the originating case when the case in Back is not linked", async () => {
       getMock.mockResolvedValue(closed());
       renderPage({ from: `/cases/${STRANGER}` });
-      fireEvent.click(await screen.findByRole("button", { name: /Raise follow-up discussion/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /Open follow-up discussion/ }));
       expect(await screen.findByTestId("raise-probe")).toHaveAttribute("data-case-id", ORIGIN);
     });
 
     it("falls back to the originating case without a case in Back", async () => {
       getMock.mockResolvedValue(closed());
       renderPage({ from: "/dashboard/product-discussions" });
-      fireEvent.click(await screen.findByRole("button", { name: /Raise follow-up discussion/ }));
+      fireEvent.click(await screen.findByRole("button", { name: /Open follow-up discussion/ }));
       expect(await screen.findByTestId("raise-probe")).toHaveAttribute("data-case-id", ORIGIN);
     });
 
@@ -1092,14 +1092,14 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(closed({ case: null, linkedCases: [] }));
       renderPage({ from: "/dashboard/product-discussions" });
       await screen.findByText("Login fails");
-      expect(screen.queryByRole("button", { name: /Raise follow-up discussion/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Open follow-up discussion/ })).toBeNull();
     });
 
     it("is disabled while the case is in a state that blocks raising", async () => {
       getMock.mockResolvedValue(closed());
       caseDetailMock.mockReturnValue({ data: { state: "closed" }, isPending: false });
       renderPage({ from: `/cases/${OTHER}` });
-      expect(await screen.findByRole("button", { name: /Raise follow-up discussion/ })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: /Open follow-up discussion/ })).toBeDisabled();
     });
 
     it("is not offered to a read-only user", async () => {
@@ -1107,7 +1107,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(closed());
       renderPage({ from: `/cases/${OTHER}` });
       await screen.findByText("Login fails");
-      expect(screen.queryByRole("button", { name: /Raise follow-up discussion/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /Open follow-up discussion/ })).toBeNull();
     });
   });
 });

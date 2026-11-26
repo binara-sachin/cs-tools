@@ -191,10 +191,10 @@ export interface CreateGithubIssueDialogProps {
   onClose: () => void;
   /** Body for `POST /cases/{id}/github-issues` (caseId is added by the caller). */
   onSubmit: (payload: BeCreateCaseGithubIssuePayload) => void;
-  /** Fired when the confirm step is (re-)entered from "Raise issue…", before
+  /** Fired when the confirm step is (re-)entered from "Open discussion…", before
    * any submission happens. The parent should clear a stale `error` here —
    * otherwise going Back from a failed confirm, editing the form, and
-   * clicking "Raise issue…" again re-shows the previous attempt's error on
+   * clicking "Open discussion…" again re-shows the previous attempt's error on
    * a confirm step for a payload that hasn't been submitted yet. */
   onOpenConfirm?: () => void;
   /** Values to start with, for a follow-up raised from an earlier discussion. */
@@ -286,7 +286,7 @@ export function CreateGithubIssueDialog({
   }));
   const [businessUseCase, setBusinessUseCase] = useState("");
   const [relatedGitIssues, setRelatedGitIssues] = useState("");
-  // Set once the user clicks "Raise issue…" on the form; holds the built
+  // Set once the user clicks "Open discussion…" on the form; holds the built
   // payload until they confirm on the follow-up step below. Filing this issue
   // is a real write to an external GitHub repo, so it gets an explicit
   // confirm step like the case's other hard-to-undo actions (see
@@ -535,7 +535,7 @@ export function CreateGithubIssueDialog({
         <GitHub size={16} aria-hidden />
       </Box>
       <Typography variant="body2">
-        {`This issue will be raised in: ${selectedRepoOption.owner}/${selectedRepoOption.repo} (${selectedRepoOption.displayLabel})`}
+        {`This discussion will be opened in: ${selectedRepoOption.owner}/${selectedRepoOption.repo} (${selectedRepoOption.displayLabel})`}
       </Typography>
     </Box>
   ) : (
@@ -544,7 +544,7 @@ export function CreateGithubIssueDialog({
 
   return (
     <Dialog open={open} onClose={resetAndClose} maxWidth="sm" fullWidth>
-      <DialogTitle>Raise internal Git issue</DialogTitle>
+      <DialogTitle>Open product discussion</DialogTitle>
       <DialogContent dividers sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           {destination}
@@ -868,7 +868,7 @@ export function CreateGithubIssueDialog({
           disabled={!canSubmit || submitting}
           loading={submitting}
         >
-          Raise issue…
+          Open discussion…
         </Button>
       </DialogActions>
 
@@ -880,7 +880,7 @@ export function CreateGithubIssueDialog({
         open={!!confirmPayload}
         // Before the issue is raised, Escape or an outside click goes back to
         // the form. Once it is raised they act as Done: going back would leave
-        // a filled form whose next "Raise issue…" shows this result again.
+        // a filled form whose next "Open discussion…" shows this result again.
         onClose={() => (createdIssue ? resetAndClose() : setConfirmPayload(null))}
         maxWidth="xs"
         fullWidth
@@ -891,14 +891,14 @@ export function CreateGithubIssueDialog({
               <Box sx={{ display: "flex", alignItems: "center", gap: 1, color: "success.main" }}>
                 <CheckCircle size={20} />
                 <Box component="span" sx={{ color: "text.primary" }}>
-                  Issue raised
+                  Product discussion opened
                 </Box>
               </Box>
             </DialogTitle>
             <DialogContent>
               {createdIssue.issue?.url ? (
                 <Typography variant="body2">
-                  Raised as{" "}
+                  Opened as{" "}
                   <Link href={createdIssue.issue.url} target="_blank" rel="noopener noreferrer">
                     {createdIssue.issue.repo && createdIssue.issue.number
                       ? `${createdIssue.issue.repo}#${createdIssue.issue.number}`
@@ -908,7 +908,7 @@ export function CreateGithubIssueDialog({
                 </Typography>
               ) : (
                 <Typography variant="body2">
-                  {createdIssue.message ?? "The issue was raised."}
+                  {createdIssue.message ?? "The product discussion was opened."}
                 </Typography>
               )}
             </DialogContent>
@@ -920,10 +920,10 @@ export function CreateGithubIssueDialog({
           </>
         ) : (
           <>
-            <DialogTitle>Raise this Git issue?</DialogTitle>
+            <DialogTitle>Open this product discussion?</DialogTitle>
             <DialogContent>
               <Typography variant="body2">
-                This raises a real issue in{" "}
+                This opens a real GitHub issue in{" "}
                 {selectedRepoOption
                   ? `${selectedRepoOption.owner}/${selectedRepoOption.repo} (${selectedRepoOption.displayLabel})`
                   : "a WSO2 product repository, routed automatically by the case's product"}
@@ -952,7 +952,7 @@ export function CreateGithubIssueDialog({
                   if (confirmPayload) onSubmit(confirmPayload);
                 }}
               >
-                Raise issue
+                Open discussion
               </Button>
             </DialogActions>
           </>

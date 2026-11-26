@@ -146,7 +146,7 @@ export const CASES = {
     activities: "Activities",
     details: "Details",
     related: "Linked Items",
-    productDiscussions: "Product discussions",
+    productDiscussions: "Discussions",
     sla: "SLAs",
     attachments: "Attachments",
     time: "Time tracking",

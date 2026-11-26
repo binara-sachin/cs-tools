@@ -15,7 +15,8 @@
 // under the License.
 
 import { Box, Button, FormControlLabel, IconButton, Switch, TextField, Tooltip, Typography } from "@wso2/oxygen-ui";
-import { Code, Maximize2, Minimize2, Send } from "@wso2/oxygen-ui-icons-react";
+import { Maximize2, Minimize2, Send } from "@wso2/oxygen-ui-icons-react";
+import MarkdownIcon from "@components/icons/MarkdownIcon";
 import { useState, type JSX, type KeyboardEvent } from "react";
 import Editor from "@components/rich-text-editor/Editor";
 
@@ -108,7 +109,7 @@ export function MarkdownCommentInput({
             }
             label={
               <Box sx={{ display: "flex", alignItems: "center", gap: 0.5, fontSize: "0.8rem" }}>
-                <Code size={14} />
+                <MarkdownIcon size={16} />
                 Markdown source
               </Box>
             }

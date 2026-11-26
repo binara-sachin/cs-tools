@@ -36,12 +36,12 @@ export interface CaseProductDiscussionsTabProps {
   readOnlyReason: string | null;
   /** Why raising a product discussion is not possible on this case, or null. */
   raiseDisabledReason: string | null;
-  /** Opens the raise dialog (the same one the action bar's "Raise product discussion" opens). */
+  /** Opens the raise dialog (the same one the action bar's "Open product discussion" opens). */
   onRaise: () => void;
 }
 
 /**
- * The case page's Product discussions tab: an empty state with the two ways to
+ * The case page's Discussions tab: an empty state with the two ways to
  * get one, a single discussion as a full card, or several as a table. The tab
  * is shown only when the list is available (the page hides it on 404 / 403).
  */
@@ -72,7 +72,7 @@ export function CaseProductDiscussionsTab({
       <Card sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 1.5 }} aria-busy="true">
         <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
           <GitBranch size={16} />
-          <Typography variant="subtitle2">Product discussions</Typography>
+          <Typography variant="subtitle2">Discussions</Typography>
         </Box>
         <Skeleton variant="text" width="60%" />
         <Skeleton variant="rounded" height={48} />
@@ -122,7 +122,7 @@ export function CaseProductDiscussionsTab({
                   onClick={onRaise}
                   sx={{ textTransform: "none" }}
                 >
-                  Raise product discussion
+                  Open product discussion
                 </Button>
               </Box>
             </Tooltip>
@@ -137,14 +137,14 @@ export function CaseProductDiscussionsTab({
   return (
     <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
       <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, flexWrap: "wrap" }}>
-        <Typography variant="subtitle2">{`Product discussions (${items.length})`}</Typography>
+        <Typography variant="subtitle2">{`Discussions (${items.length})`}</Typography>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           {canWrite && <LinkExistingButton onClick={() => setLinkOpen(true)} />}
           <RefreshButton
             onRefresh={() => void refetch()}
             isFetching={isFetching}
             updatedAt={dataUpdatedAt}
-            label="Refresh product discussions"
+            label="Refresh discussions"
           />
         </Box>
       </Box>

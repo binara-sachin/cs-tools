@@ -225,7 +225,7 @@ interface SecondaryItem {
  *                                       request…" below.
  *   - Link to incident               → ISSU-021 (PATCH /cases/{id} { parentId }, see
  *                                       LinkIncidentDialog.tsx)
- *   - Raise Git issue                → ISSU-020
+ *   - Open product discussion        → ISSU-020
  *   - Request update…                → nudge the customer for a response using a fixed
  *                                       reminder template or a custom message. Only offered
  *                                       while the case is Awaiting info or Solution proposed
@@ -356,9 +356,9 @@ function buildSecondaryItems(caseDetail: CsmCaseDetail, showLinkGitIssue: boolea
   items.push(
     {
       key: "raise_git_issue",
-      label: "Raise internal Git issue…",
+      label: "Open product discussion…",
       icon: <GitBranch size={16} />,
-      divider: true,
+      divider: !showLinkGitIssue,
       disabled: gitIssueDisabledReason !== null,
       tooltip: gitIssueDisabledReason ?? undefined,
     },
@@ -368,6 +368,7 @@ function buildSecondaryItems(caseDetail: CsmCaseDetail, showLinkGitIssue: boolea
             key: "link_git_issue",
             label: "Link existing discussion…",
             icon: <LinkIcon size={16} />,
+            divider: true,
             disabled: caseClosed,
             tooltip: caseClosed ? "This case is closed — it's read-only." : undefined,
           } satisfies SecondaryItem,

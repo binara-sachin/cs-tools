@@ -352,7 +352,7 @@ const TAB_DEFS: Array<{
 }> = [
   { id: "activities", label: "Activities", icon: <Activity size={16} /> },
   { id: "details", label: "Details", icon: <ListChecks size={16} /> },
-  { id: "product-discussions", label: "Product discussions", icon: <GitBranch size={16} /> },
+  { id: "product-discussions", label: "Discussions", icon: <GitBranch size={16} /> },
   // Label is "Linked Items", not "Related" — "related" is also a distinct
   // link type (LinkCaseDialog's CaseLinkType) shown inside this same tab,
   // and reusing the word for the tab name too was confusing the two. Same
@@ -386,7 +386,7 @@ const CASE_TAB_IDS: readonly CaseTabId[] = TAB_DEFS.filter(
  * list the case was opened from, with that list's own state), else to the
  * record type's list; a case reached on another type's route is redirected to
  * its own route with that state kept. It shows the header, its action bar
- * (including Raise internal Git issue), tabs and side widgets, and owns the
+ * (including Open product discussion), tabs and side widgets, and owns the
  * dialogs those actions open and the follow-up writes they trigger, such as
  * the case tags added after a Git issue is filed.
  */

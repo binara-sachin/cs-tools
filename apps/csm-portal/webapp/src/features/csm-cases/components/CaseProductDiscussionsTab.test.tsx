@@ -167,7 +167,7 @@ describe("CaseProductDiscussionsTab", () => {
   it("shows a skeleton while loading", () => {
     getMock.mockReturnValue(new Promise(() => {}));
     renderTab();
-    expect(screen.getByText("Product discussions")).toBeInTheDocument();
+    expect(screen.getByText("Discussions")).toBeInTheDocument();
     expect(screen.queryByText(/No product discussion is linked/)).toBeNull();
   });
 
@@ -188,7 +188,7 @@ describe("CaseProductDiscussionsTab", () => {
       const onRaise = vi.fn();
       renderTab({ onRaise });
       expect(await screen.findByText("No product discussion is linked to this case yet.")).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("button", { name: "Raise product discussion" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open product discussion" }));
       expect(onRaise).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole("button", { name: "Link existing discussion" }));
       expect(screen.getByTestId("link-probe")).toHaveTextContent("case-1|CS0000001|WSO2 IS");
@@ -198,7 +198,7 @@ describe("CaseProductDiscussionsTab", () => {
       mockApi([]);
       const onRaise = vi.fn();
       renderTab({ onRaise, raiseDisabledReason: "Git issues can only be raised while the case is Open." });
-      const raise = await screen.findByRole("button", { name: "Raise product discussion" });
+      const raise = await screen.findByRole("button", { name: "Open product discussion" });
       expect(raise).toBeDisabled();
       fireEvent.mouseOver(raise.parentElement as HTMLElement);
       expect(await screen.findByRole("tooltip")).toHaveTextContent("Git issues can only be raised while the case is Open.");
@@ -209,23 +209,30 @@ describe("CaseProductDiscussionsTab", () => {
       mockApi([]);
       renderTab({ canWrite: false, readOnlyReason: "You have read-only access." });
       expect(await screen.findByText("You have read-only access.")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Raise product discussion" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open product discussion" })).toBeNull();
       expect(screen.queryByRole("button", { name: "Link existing discussion" })).toBeNull();
     });
   });
 
   describe("one discussion", () => {
-    it("shows the single card with the title, repo link, count header and no Raise button", async () => {
+    it("shows the single card with the identifier, title, count header and no Raise button", async () => {
       mockApi([summary()]);
       renderTab();
-      expect(await screen.findByText("Product discussions (1)")).toBeInTheDocument();
-      expect(await screen.findByText("Login fails")).toBeInTheDocument();
-      const link = screen.getAllByRole("link", { name: /Git issue wso2\/product-is#12 on GitHub/ })[0];
-      expect(link).toHaveAttribute("href", "https://github.com/wso2/product-is/issues/12");
-      expect(link).toHaveAttribute("target", "_blank");
-      expect(screen.queryByRole("button", { name: "Raise product discussion" })).toBeNull();
+      expect(await screen.findByText("Discussions (1)")).toBeInTheDocument();
+      // The title shows from the summary first; wait for the loaded body (its header owns Change state).
+      await screen.findByRole("button", { name: /Change state/ });
+      expect(screen.getByText("Login fails")).toBeInTheDocument();
+      const header = screen.getByTestId("product-discussion-card-header");
+      expect(header).toHaveTextContent("PD0000001/product-is#12");
+      // The Change state menu sits in the same header row as the identifier.
+      expect(within(header).getByRole("button", { name: /Change state/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Open on GitHub/ })).toBeNull();
+      expect(screen.queryByRole("link", { name: /Open on GitHub/ })).toBeNull();
+      expect(screen.queryByText(/Acknowledgement/)).toBeNull();
+      expect(screen.queryByText("Resolution")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open product discussion" })).toBeNull();
       expect(screen.getByRole("button", { name: "Link existing discussion" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "Refresh product discussions" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Refresh discussions" })).toBeInTheDocument();
       expect(screen.queryByRole("table")).toBeNull();
     });
 
@@ -274,7 +281,7 @@ describe("CaseProductDiscussionsTab", () => {
       const closedGithub = { ...summary().github, state: "CLOSED" };
       mockApi([summary({ github: closedGithub })], { github: closedGithub });
       renderTab();
-      const raise = await screen.findByRole("button", { name: /Raise follow-up discussion/ });
+      const raise = await screen.findByRole("button", { name: /Open follow-up discussion/ });
       expect(screen.getByRole("button", { name: /Re-open/ })).toBeInTheDocument();
       fireEvent.click(raise);
       const probe = await screen.findByTestId("raise-probe");
@@ -289,7 +296,7 @@ describe("CaseProductDiscussionsTab", () => {
       const closedGithub = { ...summary().github, state: "CLOSED" };
       mockApi([summary({ github: closedGithub })], { github: closedGithub });
       renderTab({ raiseDisabledReason: "Not now." });
-      expect(await screen.findByRole("button", { name: /Raise follow-up discussion/ })).toBeDisabled();
+      expect(await screen.findByRole("button", { name: /Open follow-up discussion/ })).toBeDisabled();
     });
   });
 
@@ -301,7 +308,7 @@ describe("CaseProductDiscussionsTab", () => {
         summary({ id: "wi-3", github: { ...summary().github, issueNumber: 3 }, lastActivityOn: "2026-03-01T00:00:00Z" }),
       ]);
       renderTab();
-      expect(await screen.findByText("Product discussions (3)")).toBeInTheDocument();
+      expect(await screen.findByText("Discussions (3)")).toBeInTheDocument();
       const rows = within(await screen.findByRole("table")).getAllByRole("row").slice(1);
       expect(rows.map((r) => within(r).getByRole("button", { name: /^Open product discussion/ }).textContent)).toEqual([
         "product-is#3",
@@ -309,7 +316,7 @@ describe("CaseProductDiscussionsTab", () => {
         "product-is#1",
       ]);
       expect(screen.getByRole("button", { name: "Link existing discussion" })).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Raise product discussion" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open product discussion" })).toBeNull();
       await waitFor(() => expect(screen.queryByTestId("issue-page")).toBeNull());
     });
 

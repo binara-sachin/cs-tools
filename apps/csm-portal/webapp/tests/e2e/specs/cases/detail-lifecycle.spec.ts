@@ -28,7 +28,7 @@
 // the case actively in progress; the watcher/severity/GitHub-issue dialogs
 // need real staging data or a real GitHub write); those tests self-skip on
 // the specific gate rather than failing, per the suite's authz/data-gated
-// convention. "Raise internal Git issue…" is opened and cancelled ONLY —
+// convention. "Open product discussion…" is opened and cancelled ONLY —
 // never submitted, since submitting files a real issue in an external repo.
 //
 
@@ -468,7 +468,7 @@ test.describe("case detail — attachment upload + delete", () => {
 });
 
 test.describe("case detail — GitHub issue dialog opens (not submitted)", () => {
-  test("opens the Raise internal Git issue dialog and cancels without filing", async ({ page }) => {
+  test("opens the Open product discussion dialog and cancels without filing", async ({ page }) => {
     test.setTimeout(60_000);
 
     const provisioned = await provisionCase(page, "e2e case github issue dialog");
@@ -478,11 +478,11 @@ test.describe("case detail — GitHub issue dialog opens (not submitted)", () =>
     const detail = new CaseDetailPage(page);
     await detail.goto(id);
 
-    await detail.moreAction("Raise internal Git issue…");
-    const dialog = page.getByRole("dialog").filter({ hasText: "Raise internal Git issue" });
+    await detail.moreAction("Open product discussion…");
+    const dialog = page.getByRole("dialog").filter({ hasText: "Open product discussion" });
     await expect(dialog).toBeVisible();
 
-    // MUST NOT submit — Cancel only, since "Raise issue…" raises a real issue
+    // MUST NOT submit — Cancel only, since "Open discussion…" raises a real issue
     // in an external GitHub repo with no delete endpoint of its own.
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(dialog).toHaveCount(0);

@@ -836,7 +836,7 @@ describe("product discussion write-back", () => {
       expect(screen.getByText(PRODUCT_DISCUSSION_CLOSED_REASON)).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
       expect(screen.getByRole("button", { name: "Re-open" })).toBeEnabled();
-      expect(screen.queryByRole("button", { name: "Raise follow-up discussion" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open follow-up discussion" })).toBeNull();
     });
 
     it("disables the composer's Re-open while a state change is pending", async () => {
@@ -872,14 +872,14 @@ describe("product discussion write-back", () => {
         </QueryClientProvider>
       );
       const first = render(ui());
-      expect(screen.queryByRole("button", { name: "Raise follow-up discussion" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Open follow-up discussion" })).toBeNull();
       first.unmount();
       const second = render(ui({ onRaise, disabledReason: null }));
-      fireEvent.click(screen.getByRole("button", { name: "Raise follow-up discussion" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open follow-up discussion" }));
       expect(onRaise).toHaveBeenCalledTimes(1);
       second.unmount();
       render(ui({ onRaise, disabledReason: "No project" }));
-      expect(screen.getByRole("button", { name: "Raise follow-up discussion" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Open follow-up discussion" })).toBeDisabled();
     });
 
     it("shows the closed reason when the server answers discussion_closed", async () => {
@@ -912,7 +912,7 @@ describe("product discussion write-back", () => {
       expect(screen.queryByRole("menuitem", { name: CLOSE })).toBeNull();
       expect(screen.queryByRole("menuitem", { name: MOVE })).toBeNull();
       expect(screen.getByRole("menuitem", { name: REOPEN })).toBeInTheDocument();
-      fireEvent.click(screen.getByRole("menuitem", { name: "Raise follow-up discussion" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Open follow-up discussion" }));
       expect(onRaise).toHaveBeenCalledTimes(1);
     });
 

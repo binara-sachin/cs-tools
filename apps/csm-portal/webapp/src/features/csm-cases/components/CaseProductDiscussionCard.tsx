@@ -14,9 +14,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Alert, Box, Button, Card, Chip, Link, Skeleton, Typography } from "@wso2/oxygen-ui";
-import { ExternalLink } from "@wso2/oxygen-ui-icons-react";
-import { useState, type JSX } from "react";
+import { Alert, Box, Button, Card, Chip, Skeleton, Typography } from "@wso2/oxygen-ui";
+import { useState, type JSX, type ReactNode } from "react";
 import { useLocation } from "react-router";
 import SemanticChip from "@components/SemanticChip";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
@@ -27,7 +26,6 @@ import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
 import { UnlinkProductDiscussionDialog } from "@features/csm-cases/components/ProductDiscussionsWidget";
 import OriginatingCaseIcon from "@features/csm-cases/components/OriginatingCaseIcon";
 import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
-import { ProductDiscussionSlaChip } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { ProductDiscussionTimelineCard } from "@features/csm-cases/components/ProductDiscussionTimeline";
 import {
   ProductDiscussionActionsProvider,
@@ -47,7 +45,6 @@ import type {
 import {
   productPriorityLabel,
   productPriorityRole,
-  productResponseSlaName,
 } from "@features/csm-cases/utils/productDiscussionInfo";
 import { followUpInitialValues } from "@features/csm-cases/utils/raiseProductDiscussion";
 import {
@@ -55,7 +52,6 @@ import {
   productDiscussionStatusColor,
   productDiscussionStatusLabel,
 } from "@features/csm-cases/utils/productWorkItems";
-import { isHttpUrl } from "@utils/isHttpUrl";
 
 /** How many of the newest timeline entries the card shows. */
 const LATEST_ACTIVITY_LIMIT = 3;
@@ -75,71 +71,50 @@ export interface CaseProductDiscussionCardProps {
 function TitleRow({
   item,
   originatingHere,
+  stateMenu,
 }: {
   item: ProductDiscussionSummary;
   originatingHere: boolean;
+  /** The "Change state" menu, once the detail (and its action provider) has loaded. */
+  stateMenu?: ReactNode;
 }): JSX.Element {
-  const { owner, repository, issueNumber, htmlUrl } = item.github;
-  const issueName = `${owner}/${repository}#${issueNumber}`;
+  const { repository, issueNumber } = item.github;
   const priority = productPriorityLabel(item.priority);
   return (
-    <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-      <Typography variant="subtitle2" sx={{ fontFamily: "monospace", color: "text.secondary" }}>
-        {item.number}
-      </Typography>
-      <Typography variant="subtitle1" noWrap sx={{ maxWidth: 480, fontWeight: 600 }} title={item.title}>
+    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+      <Box
+        data-testid="product-discussion-card-header"
+        sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 2, flexWrap: "wrap" }}
+      >
+        <Typography
+          variant="h6"
+          sx={{ fontFamily: "monospace", fontWeight: 700, letterSpacing: 0.2, lineHeight: 1.2, minWidth: 0 }}
+        >
+          <Box component="span" sx={{ color: "text.secondary" }}>
+            {item.number}
+          </Box>
+          <Box component="span" sx={{ color: "text.disabled", mx: 0.25 }}>
+            /
+          </Box>
+          <Box component="span" sx={{ color: "text.primary" }}>
+            {repository}#{issueNumber}
+          </Box>
+        </Typography>
+        {stateMenu && <Box sx={{ flexShrink: 0, marginLeft: "auto" }}>{stateMenu}</Box>}
+      </Box>
+      <Typography variant="h5" component="h2" sx={{ overflowWrap: "anywhere" }}>
         {item.title}
       </Typography>
-      {htmlUrl && isHttpUrl(htmlUrl) ? (
-        <Link
-          href={htmlUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          variant="body2"
-          aria-label={`Git issue ${issueName} on GitHub`}
-        >
-          {issueName}
-        </Link>
-      ) : (
-        <Typography variant="body2" color="text.secondary">
-          {issueName}
-        </Typography>
-      )}
-      <Chip
-        size="small"
-        variant="outlined"
-        color={productDiscussionStatusColor(item)}
-        label={productDiscussionStatusLabel(item)}
-      />
-      {priority && <SemanticChip role={productPriorityRole(item.priority)} label={priority} />}
-      {item.category && <Chip size="small" variant="outlined" label={item.category} />}
-      {originatingHere && <OriginatingCaseIcon />}
-    </Box>
-  );
-}
-
-function SlaSummary({ item }: { item: ProductDiscussionDetail }): JSX.Element {
-  const priorityText = item.priority?.trim() ?? "";
-  if (!/^P[0-3]$/i.test(priorityText)) {
-    return (
-      <Typography variant="body2" color="text.secondary">
-        {priorityText === "" ? "No SLA (no priority)" : `No SLA (unrecognised priority: ${priorityText})`}
-      </Typography>
-    );
-  }
-  return (
-    <Box sx={{ display: "flex", alignItems: "center", gap: 2, flexWrap: "wrap" }}>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-        <Typography variant="caption" color="text.secondary">
-          {productResponseSlaName(item.priority)}
-        </Typography>
-        <ProductDiscussionSlaChip sla={item.responseSla} />
-      </Box>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 0.75 }}>
-        <Typography variant="caption" color="text.secondary">
-          Resolution
-        </Typography>
-        <ProductDiscussionSlaChip sla={item.sla} />
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+        <Chip
+          size="small"
+          variant="outlined"
+          color={productDiscussionStatusColor(item)}
+          label={productDiscussionStatusLabel(item)}
+        />
+        {priority && <SemanticChip role={productPriorityRole(item.priority)} label={priority} />}
+        {item.category && <Chip size="small" variant="outlined" label={item.category} />}
+        {originatingHere && <OriginatingCaseIcon />}
       </Box>
     </Box>
   );
@@ -191,30 +166,18 @@ function LoadedBody({
       disabledReason: readOnlyReason ?? raiseDisabledReason,
     },
   };
-  const githubUrl = item.github.htmlUrl && isHttpUrl(item.github.htmlUrl) ? item.github.htmlUrl : null;
 
   return (
     <ProductDiscussionActionsProvider item={item} ctx={ctx}>
       <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+        <TitleRow
+          item={item}
+          originatingHere={originatingHere}
+          stateMenu={<ProductDiscussionStateMenu item={item} />}
+        />
         <ProductDiscussionOverview item={item} caseLinkState={caseLinkState} />
-        <SlaSummary item={item} />
 
         <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-          <ProductDiscussionStateMenu item={item} />
-          {githubUrl && (
-            <Button
-              size="small"
-              variant="outlined"
-              component="a"
-              href={githubUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              startIcon={<ExternalLink size={14} />}
-              sx={{ textTransform: "none" }}
-            >
-              Open on GitHub
-            </Button>
-          )}
           {canWrite && !originatingHere && (
             <Button
               size="small"
@@ -251,7 +214,7 @@ function LoadedBody({
           onRefresh={onRefresh}
           limit={LATEST_ACTIVITY_LIMIT}
         />
-        <Box>
+        <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
           <Button size="small" variant="outlined" onClick={onViewFull} sx={{ textTransform: "none" }}>
             View full discussion
           </Button>
@@ -272,8 +235,8 @@ function LoadedBody({
 }
 
 /**
- * The single product discussion linked to a case, in one card: title and chips,
- * key facts, SLA clocks, the three newest activity entries, the write-back
+ * The single product discussion linked to a case, in one card: identifier, title and chips,
+ * key facts, the three newest activity entries, the write-back
  * controls (same gating as the discussion's own page) and a link to the full page.
  */
 export function CaseProductDiscussionCard({
@@ -296,7 +259,7 @@ export function CaseProductDiscussionCard({
 
   return (
     <Card sx={{ p: 2.5, display: "flex", flexDirection: "column", gap: 2 }}>
-      <TitleRow item={detail ?? summary} originatingHere={originatingHere} />
+      {!detail && <TitleRow item={summary} originatingHere={originatingHere} />}
       {detail ? (
         <LoadedBody
           item={detail}

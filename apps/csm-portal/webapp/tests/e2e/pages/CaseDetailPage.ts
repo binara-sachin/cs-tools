@@ -93,7 +93,7 @@ export class CaseDetailPage {
    * reassign engineer…", "Change severity…", "Edit case details…", "Manage
    * watchers…", "Hold auto-closure…", "Link to another case…", "Create
    * task…", "Set fix ETA…", "Request a call…", "Log time…", "Copy case
-   * link", "Pause work"/"Resume work", "Raise internal Git issue…") — see
+   * link", "Pause work"/"Resume work", "Open product discussion…") — see
    * `buildSecondaryItems` in `CaseActionBar.tsx` for the full, state-gated
    * list. */
   async moreAction(label: string): Promise<void> {

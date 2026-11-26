@@ -164,7 +164,7 @@ export function ProductDiscussionComposer({
                     onClick={followUp.onRaise}
                     sx={{ textTransform: "none" }}
                   >
-                    Raise follow-up discussion
+                    Open follow-up discussion
                   </Button>
                 </span>
               </Tooltip>
@@ -440,7 +440,7 @@ export function ProductDiscussionStateMenu({ item }: { item: ProductDiscussionDe
               <MessageSquarePlus size={16} />
             </Box>
             <ListItemText
-              primary="Raise follow-up discussion"
+              primary="Open follow-up discussion"
               secondary={state.followUp.disabledReason ?? undefined}
               slotProps={{
                 primary: state.followUp.disabledReason ? { sx: { color: "text.disabled" } } : undefined,
