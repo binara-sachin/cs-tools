@@ -81,11 +81,14 @@ function TitleRow({
   const { repository, issueNumber } = item.github;
   const priority = productPriorityLabel(item.priority);
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
-      <Box
-        data-testid="product-discussion-card-header"
-        sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 2, flexWrap: "wrap" }}
-      >
+    // Same shape as the discussion page's header: the identifier, subject and chips in one
+    // column, the Change state menu beside the whole column (so the taller button does not
+    // push the subject down).
+    <Box
+      data-testid="product-discussion-card-header"
+      sx={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 2, flexWrap: "wrap" }}
+    >
+      <Box sx={{ display: "flex", flexDirection: "column", gap: 1, flex: 1, minWidth: 0 }}>
         <Typography
           variant="h6"
           sx={{ fontFamily: "monospace", fontWeight: 700, letterSpacing: 0.2, lineHeight: 1.2, minWidth: 0 }}
@@ -100,22 +103,22 @@ function TitleRow({
             {repository}#{issueNumber}
           </Box>
         </Typography>
-        {stateMenu && <Box sx={{ flexShrink: 0, marginLeft: "auto" }}>{stateMenu}</Box>}
+        <Typography variant="h5" component="h2" sx={{ overflowWrap: "anywhere" }}>
+          {item.title}
+        </Typography>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+          <Chip
+            size="small"
+            variant="outlined"
+            color={productDiscussionStatusColor(item)}
+            label={productDiscussionStatusLabel(item)}
+          />
+          {priority && <SemanticChip role={productPriorityRole(item.priority)} label={priority} />}
+          {item.category && <Chip size="small" variant="outlined" label={item.category} />}
+          {originatingHere && <OriginatingCaseIcon />}
+        </Box>
       </Box>
-      <Typography variant="h5" component="h2" sx={{ overflowWrap: "anywhere" }}>
-        {item.title}
-      </Typography>
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-        <Chip
-          size="small"
-          variant="outlined"
-          color={productDiscussionStatusColor(item)}
-          label={productDiscussionStatusLabel(item)}
-        />
-        {priority && <SemanticChip role={productPriorityRole(item.priority)} label={priority} />}
-        {item.category && <Chip size="small" variant="outlined" label={item.category} />}
-        {originatingHere && <OriginatingCaseIcon />}
-      </Box>
+      {stateMenu && <Box sx={{ flexShrink: 0 }}>{stateMenu}</Box>}
     </Box>
   );
 }
