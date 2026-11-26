@@ -45,7 +45,7 @@ func TestRegisterManualProductDiscussion_LongFooterValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close) // registered first, so it runs after the row cleanup below
 	const repoName = "long-footer-test"
 	clean := func() {
 		c := context.Background()
@@ -55,7 +55,7 @@ func TestRegisterManualProductDiscussion_LongFooterValues(t *testing.T) {
 	clean()
 	t.Cleanup(clean)
 	if _, err := pool.Exec(ctx, `INSERT INTO work_item (id, created_on, updated_on, created_by, updated_by, number, wso2_id, subject, type)
-		VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', 'PWI-CASE-1', 'PWI-W-1', 'long footer case', 'CASE')`, pwiLongCaseWI); err != nil {
+		VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', 'PWI-LONGFOOTER-1', 'PWI-LONGFOOTER-W-1', 'long footer case', 'CASE')`, pwiLongCaseWI); err != nil {
 		t.Fatal(err)
 	}
 
