@@ -725,6 +725,27 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	}
 }
 
+func TestGitHubCommandRepo_InsertReopenKeyUsedByClose(t *testing.T) {
+	e := gcSetup(t)
+	wi := e.productDiscussion(t)
+	if _, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetState,
+		Payload: json.RawMessage(`{"state":"closed","stateReason":"completed"}`), IdempotencyKey: "K", RequestedBy: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := e.repo.InsertReopen(e.ctx, repository.ReopenInput{
+		WorkItemID: wi, Content: "r", GitHubBody: "r", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "K", RequestedBy: "a",
+	})
+	if !errors.Is(err, repository.ErrIdempotencyKeyReused) {
+		t.Fatalf("err = %v, want ErrIdempotencyKeyReused", err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
+		t.Errorf("comments = %s, want none", n)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "1" {
+		t.Errorf("commands = %s, want only the close", n)
+	}
+}
+
 func TestGitHubCommandRepo_InsertReopenRefusedByPendingClose(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)

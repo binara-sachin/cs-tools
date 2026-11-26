@@ -334,6 +334,30 @@ func TestProductDiscussionWrite_Close(t *testing.T) {
 	wantPDConflict(t, err, apierror.CodeCommandPending)
 }
 
+// A close that loses a race to a key already used by a re-open is a conflict, not a replay.
+func TestProductDiscussionWrite_CloseKeyUsedByReopenRace(t *testing.T) {
+	ctx := writeCtx("a@wso2.com")
+	f := newFakeCommandRepo()
+	reopen := f.add(repository.CommandSetState, "PENDING", "")
+	reopen.Payload = []byte(`{"state":"open","stateReason":"reopened"}`)
+	// FindCommandByKey misses (the race); InsertCommand then finds the key.
+	race := &raceCommandRepo{fakeCommandRepo: f, hit: *reopen}
+	_, _, err := NewProductDiscussionWriteService(race, internalAccess{}).Close(ctx, pwWI, "k")
+	wantPDConflict(t, err, apierror.CodeIdempotencyKeyReused)
+}
+
+type raceCommandRepo struct {
+	*fakeCommandRepo
+	hit repository.GitHubCommand
+}
+
+func (r *raceCommandRepo) FindCommandByKey(context.Context, string, string) (*repository.GitHubCommand, error) {
+	return nil, nil
+}
+func (r *raceCommandRepo) InsertCommand(context.Context, repository.NewGitHubCommand) (repository.GitHubCommand, bool, error) {
+	return r.hit, true, nil
+}
+
 func TestProductDiscussionWrite_Retry(t *testing.T) {
 	ctx := writeCtx("a@wso2.com")
 	f := newFakeCommandRepo()
@@ -359,6 +383,11 @@ func TestProductDiscussionWrite_Retry(t *testing.T) {
 	f.link.GitHubState = "CLOSED"
 	_, err = svc.Retry(ctx, pwWI, cl.ID)
 	wantPDConflict(t, err, apierror.CodeAlreadyClosed)
+	// A failed comment retried while the issue is closed (GitHub state CLOSED, link ACTIVE) is allowed.
+	cc := f.add(repository.CommandAddComment, "FAILED", "")
+	if _, err = svc.Retry(ctx, pwWI, cc.ID); err != nil {
+		t.Errorf("retry of a comment on a closed issue: %v", err)
+	}
 	// A failed comment retried with the link inactive.
 	cm := f.add(repository.CommandAddComment, "FAILED", "")
 	f.link.LinkState = "DELETED"

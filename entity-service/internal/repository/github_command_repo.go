@@ -429,6 +429,10 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 			return result{}, err
 		}
 		if existed {
+			// A key already used by a close must never replay as a re-open.
+			if SetStatePayloadState(stateCmd.Payload) != "open" {
+				return result{}, ErrIdempotencyKeyReused
+			}
 			return result{cmd: stateCmd, existed: true}, nil
 		}
 		cm, err := insertPortalCommentRows(ctx, tx, in.WorkItemID, in.RequestedBy, in.Content)

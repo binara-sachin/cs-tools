@@ -313,6 +313,9 @@ func (s *productDiscussionWriteService) Close(ctx context.Context, workItemID, k
 	case err != nil:
 		return zero, false, err
 	}
+	if existed && setStatePayloadState(c.Payload) != "closed" {
+		return zero, false, conflict(msgPDKeyReused, apierror.CodeIdempotencyKeyReused)
+	}
 	return c.Domain(), existed, nil
 }
 

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/engineeringentity"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
@@ -254,6 +255,8 @@ func TestProductDiscussionEffectsIntegration_PortalReopenDeliveredThenWebhook(t 
 	// Comments are refused while the issue is closed.
 	if _, _, err := write.AddComment(ctx, e.wi1, "", domain.AddProductDiscussionCommentRequest{Body: "hello"}); err == nil {
 		t.Fatal("a comment on a closed discussion was accepted")
+	} else if ce := (*apierror.ConflictError)(nil); !errors.As(err, &ce) || ce.Code != apierror.CodeDiscussionClosed {
+		t.Fatalf("closed comment err = %v, want 409 %s", err, apierror.CodeDiscussionClosed)
 	}
 	cmd, replay, err := write.Reopen(ctx, e.wi1, "pie-reopen-1", domain.ReopenProductDiscussionRequest{Reason: "regression found"})
 	if err != nil || replay || cmd.TargetState == nil || *cmd.TargetState != "OPEN" {
