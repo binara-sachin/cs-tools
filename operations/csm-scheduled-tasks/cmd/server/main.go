@@ -1804,16 +1804,24 @@ func main() {
 		tasks = append(tasks, acpTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
 			entityServiceScopes, emailClient, emailBaseURL, alertsEnabled, scheduleOverrides, recipientOverrides))
 	}
+	// Redelivery of failed GitHub webhook deliveries (minute 50, ten minutes before the
+	// reconcile). OFF unless PRODUCT_DISCUSSION_WEBHOOK_REDELIVERY_ENABLED=true. One short,
+	// bounded call (at most 2 minutes), so it is registered before the long reconcile.
+	if productDiscussionWebhookRedeliveryEnabled() {
+		tasks = append(tasks, productDiscussionWebhookRedeliveryTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
+			entityServiceScopes, scheduleOverrides, recipientOverrides, driverInterval))
+	}
+
 	// entity-service's hourly reconciliation of linked product discussions with GitHub
 	// (git internals) -- see internal/productdiscussions and this component's CLAUDE.md,
-	// "Product discussion reconcile". OFF unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=true; it
+	// "Product discussion reconcile". ON unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=false; it
 	// needs entity-service with GIT_INTERNALS_ENABLED=true (else the route is a 404
-	// and the run fails and alerts). A run can take most of an hour (it stops before
-	// the next slot), so it is registered last: it does not delay the other tasks of the
+	// and the run logs it and succeeds, with no alert). A run can take most of an hour (it stops before
+	// the next slot), so it is registered last, after the short, bounded redelivery task: it does not delay the other tasks of the
 	// same tick, which run one after another. A run occupies the process until its
 	// deadline, so tasks due in later ticks of the same hour wait when DRIVER_INTERVAL is
 	// shorter than an hour.
-	if envBool("PRODUCT_DISCUSSION_RECONCILE_ENABLED", false) {
+	if productDiscussionReconcileEnabled() {
 		tasks = append(tasks, productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
 			entityServiceScopes, scheduleOverrides, recipientOverrides, driverInterval))
 	}
@@ -1944,13 +1952,26 @@ func acpReopenCheckTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oaut
 	}
 }
 
+// productDiscussionReconcileEnabled: the reconcile is on unless
+// PRODUCT_DISCUSSION_RECONCILE_ENABLED is explicitly false (envBool's usual parsing; an
+// unparseable value keeps the default, on).
+func productDiscussionReconcileEnabled() bool {
+	return envBool("PRODUCT_DISCUSSION_RECONCILE_ENABLED", true)
+}
+
+// productDiscussionWebhookRedeliveryEnabled: off unless
+// PRODUCT_DISCUSSION_WEBHOOK_REDELIVERY_ENABLED is true.
+func productDiscussionWebhookRedeliveryEnabled() bool {
+	return envBool("PRODUCT_DISCUSSION_WEBHOOK_REDELIVERY_ENABLED", false)
+}
+
 // productDiscussionReconcileCallTimeout bounds one call of the reconciliation:
 // entity-service works up to its own request deadline per call (it stops short of
 // it and answers with a cursor), so a call can take most of a minute.
 const productDiscussionReconcileCallTimeout = 2 * time.Minute
 
 // productDiscussionReconcileTask builds the product_discussion_reconcile task. Called only
-// when PRODUCT_DISCUSSION_RECONCILE_ENABLED=true.
+// unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=false.
 func productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret string, entityServiceScopes []string,
 	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients, driverInterval time.Duration) registry.Task {
 	// The shared OAUTH2_* client; its id must be in entity-service's M2M_CLIENT_IDS
@@ -1972,10 +1993,41 @@ func productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthCl
 	return registry.Task{
 		Name:     productdiscussions.TaskName,
 		Schedule: sched,
-		Handler:  productdiscussions.RunReconcile(client, sched, productDiscussionReconcileCallTimeout, engine.StaleClaimAfter(driverInterval)),
+		Handler:  productdiscussions.RunReconcile(client, entityServiceBaseURL, sched, productDiscussionReconcileCallTimeout, engine.StaleClaimAfter(driverInterval)),
 		// No retry: a failed or cut-short run is not retried; the next hourly period's
 		// run starts from the beginning and does the same work (a retry could also
 		// overlap that run).
+		MaxAttempts: 1,
+		To:          to,
+		Cc:          cc,
+	}
+}
+
+// productDiscussionWebhookRedeliveryTask builds the product_discussion_webhook_redelivery
+// task. Called only when PRODUCT_DISCUSSION_WEBHOOK_REDELIVERY_ENABLED=true.
+func productDiscussionWebhookRedeliveryTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret string, entityServiceScopes []string,
+	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients, driverInterval time.Duration) registry.Task {
+	// One call bounds the run: at most 2 minutes, and within the ledger's stale-claim
+	// window less the reconcile's safety margin (see productdiscussions.RedeliveryTimeout).
+	timeout := productdiscussions.RedeliveryTimeout(engine.StaleClaimAfter(driverInterval))
+	client, err := acpentity.NewClient(acpentity.Config{
+		BaseURL:      entityServiceBaseURL,
+		TokenURL:     oauthTokenURL,
+		ClientID:     oauthClientID,
+		ClientSecret: oauthClientSecret,
+		Scopes:       entityServiceScopes,
+		Timeout:      timeout,
+	})
+	if err != nil {
+		slog.Error("invalid entity-service configuration for the product discussion webhook redelivery; refusing to start", "err", err)
+		os.Exit(1)
+	}
+	to, cc := recipientsFor(recipientOverrides, productdiscussions.RedeliveryTaskName)
+	return registry.Task{
+		Name:     productdiscussions.RedeliveryTaskName,
+		Schedule: scheduleFor(scheduleOverrides, productdiscussions.RedeliveryTaskName, productdiscussions.RedeliveryDefaultSchedule),
+		Handler:  productdiscussions.RunWebhookRedelivery(client, entityServiceBaseURL, timeout),
+		// No retry: the next hourly run does the work again.
 		MaxAttempts: 1,
 		To:          to,
 		Cc:          cc,

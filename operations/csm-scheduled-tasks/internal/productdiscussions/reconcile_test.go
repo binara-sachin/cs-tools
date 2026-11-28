@@ -27,12 +27,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/acp/apierror"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/schedule"
 )
 
 const (
 	testSchedule    = "0 * * * *"
 	testCallTimeout = 2 * time.Minute
+	testBaseURL     = "https://user:secret@gateway.example:8443/entity?x=1"
 )
 
 // testPeriod is the period the engine would have claimed: hourly, so the run's
@@ -58,7 +60,7 @@ func handler(r Reconciler, sleep sleepFunc) func(ctx context.Context) error {
 	if sleep == nil {
 		sleep = c.sleep
 	}
-	return runReconcile(r, testSchedule, testCallTimeout, 0, sleep, c.now)
+	return runReconcile(r, testBaseURL, testSchedule, testCallTimeout, 0, sleep, c.now)
 }
 
 type fakeReconciler struct {
@@ -172,7 +174,7 @@ func TestRunReconcile_WaitEndsWithTheContext(t *testing.T) {
 	f := &fakeReconciler{pages: []response{{NextCursor: "c1", More: true, RetryAfterSeconds: 60}}}
 	ctx, cancel := context.WithCancel(periodCtx())
 	cancel()
-	err := runReconcile(f, testSchedule, testCallTimeout, 0, sleepContext, (&fakeClock{t: testPeriod}).now)(ctx)
+	err := runReconcile(f, testBaseURL, testSchedule, testCallTimeout, 0, sleepContext, (&fakeClock{t: testPeriod}).now)(ctx)
 	if err == nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
@@ -265,7 +267,7 @@ func TestRunReconcile_StopsBeforeTheDeadline(t *testing.T) {
 		{ItemsChecked: 30},
 	}}
 	r := &tickingReconciler{inner: f, clock: c, step: 29 * time.Minute}
-	err := runReconcile(r, testSchedule, testCallTimeout, 0, c.sleep, c.now)(periodCtx())
+	err := runReconcile(r, testBaseURL, testSchedule, testCallTimeout, 0, c.sleep, c.now)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "deadline") || !strings.Contains(err.Error(), "example-org/7") || !strings.Contains(err.Error(), "30 items checked") {
 		t.Fatalf("err = %v", err)
 	}
@@ -278,7 +280,7 @@ func TestRunReconcile_RateLimitWaitThatWouldPassTheDeadlineFailsTheRun(t *testin
 	c := &fakeClock{t: testPeriod.Add(52 * time.Minute)} // 10:52, deadline 10:59
 	f := &fakeReconciler{pages: []response{{ItemsChecked: 4, NextCursor: "c1", More: true, RetryAfterSeconds: 600}}}
 	s := &sleeps{}
-	err := runReconcile(f, testSchedule, testCallTimeout, 0, s.sleep, c.now)(periodCtx())
+	err := runReconcile(f, testBaseURL, testSchedule, testCallTimeout, 0, s.sleep, c.now)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "rate limiting") || !strings.Contains(err.Error(), "deadline") || len(s.waited) != 0 {
 		t.Fatalf("err = %v waited = %v", err, s.waited)
 	}
@@ -315,11 +317,117 @@ func TestRunReconcile_StaleClaimWindowCapsTheDeadline(t *testing.T) {
 	}}
 	r := &tickingReconciler{inner: f, clock: c, step: 28*time.Minute + 30*time.Second}
 	// maxRun 30m puts the deadline at 10:29, before the slot's 10:59: 10:28:30 + 2m is past it.
-	err := runReconcile(r, testSchedule, testCallTimeout, 30*time.Minute, c.sleep, c.now)(periodCtx())
+	err := runReconcile(r, testBaseURL, testSchedule, testCallTimeout, 30*time.Minute, c.sleep, c.now)(periodCtx())
 	if err == nil || !strings.Contains(err.Error(), "deadline") {
 		t.Fatalf("err = %v", err)
 	}
 	if f.requests != 1 {
 		t.Errorf("calls = %d, want 1", f.requests)
+	}
+}
+
+func TestRunReconcile_NotFoundOnTheRouteSucceeds(t *testing.T) {
+	f := &fakeReconciler{err: &apierror.Error{StatusCode: 404}}
+	if err := handler(f, nil)(periodCtx()); err != nil {
+		t.Fatalf("a 404 must succeed, got %v", err)
+	}
+	if f.requests != 0 || len(f.cursors) != 1 {
+		t.Errorf("calls = %d", len(f.cursors))
+	}
+	// Any other status keeps failing the run.
+	f = &fakeReconciler{err: &apierror.Error{StatusCode: 403}}
+	if err := handler(f, nil)(periodCtx()); err == nil {
+		t.Error("a 403 must fail the run")
+	}
+	f = &fakeReconciler{err: &apierror.Error{StatusCode: 500}}
+	if err := handler(f, nil)(periodCtx()); err == nil {
+		t.Error("a 500 must fail the run")
+	}
+}
+
+func TestRunReconcile_WriteBackCountsComeFromTheLastResponse(t *testing.T) {
+	f := &fakeReconciler{pages: []response{
+		{ItemsChecked: 5, CommandsFailed: 9, CommandsStuck: 9, LinksNeedingAttention: 9, NextCursor: "c1", More: true},
+		{CommandsFailed: 3, CommandsStuck: 1, LinksNeedingAttention: 2},
+	}}
+	err := handler(f, nil)(periodCtx())
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	for _, want := range []string{
+		"3 portal actions could not be delivered to GitHub",
+		"1 portal action has been waiting for more than 2 hours",
+		"2 linked issues need attention (transferred or inaccessible)",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err %q lacks %q", err, want)
+		}
+	}
+	// Totals from an earlier call are not added up: a clean last response is a clean run.
+	f = &fakeReconciler{pages: []response{
+		{CommandsFailed: 4, NextCursor: "c1", More: true},
+		{},
+	}}
+	if err := handler(f, nil)(periodCtx()); err != nil {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRunReconcile_SingleCountsAndAbsentFields(t *testing.T) {
+	f := &fakeReconciler{pages: []response{{LinksNeedingAttention: 1}}}
+	err := handler(f, nil)(periodCtx())
+	if err == nil || !strings.Contains(err.Error(), "1 linked issue needs attention") {
+		t.Fatalf("err = %v", err)
+	}
+	// A body without the fields (older entity-service) and one with unknown fields decode.
+	r := rawReconciler{`{"more":false,"itemsChecked":3}`}
+	if err := handler(&r, nil)(periodCtx()); err != nil {
+		t.Errorf("absent fields: %v", err)
+	}
+	r = rawReconciler{`{"more":false,"somethingNew":7}`}
+	if err := handler(&r, nil)(periodCtx()); err != nil {
+		t.Errorf("unknown fields: %v", err)
+	}
+}
+
+type rawReconciler struct{ body string }
+
+func (r *rawReconciler) ProductDiscussionReconcile(context.Context, []byte) ([]byte, error) {
+	return []byte(r.body), nil
+}
+
+// A 404 on any call after the first is a failure: only the first call's 404 means the
+// feature is off.
+func TestRunReconcile_NotFoundOnALaterCallFailsTheRun(t *testing.T) {
+	f := &laterNotFound{}
+	err := handler(f, nil)(periodCtx())
+	if err == nil {
+		t.Fatal("a 404 on the second call must fail the run")
+	}
+	if f.calls != 2 {
+		t.Errorf("calls = %d, want 2", f.calls)
+	}
+}
+
+type laterNotFound struct{ calls int }
+
+func (f *laterNotFound) ProductDiscussionReconcile(_ context.Context, _ []byte) ([]byte, error) {
+	f.calls++
+	if f.calls == 1 {
+		return json.Marshal(response{More: true, NextCursor: "c1"})
+	}
+	return nil, &apierror.Error{StatusCode: 404}
+}
+
+func TestNotFoundAttrs_HostAndPathOnly(t *testing.T) {
+	got := strings.Join(func() []string {
+		var out []string
+		for _, a := range notFoundAttrs(testBaseURL, reconcilePath) {
+			out = append(out, a.(string))
+		}
+		return out
+	}(), " ")
+	if got != "path /entity/product-work-items/reconcile host gateway.example:8443" {
+		t.Errorf("attrs = %q", got)
 	}
 }

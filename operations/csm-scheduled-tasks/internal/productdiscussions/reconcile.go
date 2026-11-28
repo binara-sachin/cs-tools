@@ -31,12 +31,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/adhocore/gronx"
 
+	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/acp/apierror"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/schedule"
 )
 
@@ -104,6 +109,32 @@ type response struct {
 	NextCursor          string `json:"nextCursor"`
 	More                bool   `json:"more"`
 	RetryAfterSeconds   int    `json:"retryAfterSeconds"`
+	// The three below are running totals for the whole reconcile, not per-call
+	// increments, so the run reads them from the last response only. Absent means 0.
+	CommandsFailed        int `json:"commandsFailed"`
+	CommandsStuck         int `json:"commandsStuck"`
+	LinksNeedingAttention int `json:"linksNeedingAttention"`
+}
+
+// isNotFound reports a 404 from entity-service: its route is not registered while
+// the product discussions feature is switched off there.
+func isNotFound(err error) bool {
+	var ae *apierror.Error
+	return errors.As(err, &ae) && ae.StatusCode == http.StatusNotFound
+}
+
+// reconcilePath is the entity-service route of the reconcile (see entity.Client).
+const reconcilePath = "/product-work-items/reconcile"
+
+// notFoundAttrs are the log attributes that make a "feature off" 404 diagnosable when a
+// gateway is misrouted: the request path and the host of the base URL. Never the
+// credentials, the scheme or the query of the URL.
+func notFoundAttrs(baseURL, route string) []any {
+	host, prefix := "", ""
+	if u, err := url.Parse(baseURL); err == nil {
+		host, prefix = u.Host, strings.TrimRight(u.Path, "/")
+	}
+	return []any{"path", prefix + route, "host", host}
 }
 
 // RunReconcile returns the product_discussion_reconcile handler: call entity-service
@@ -119,8 +150,8 @@ type response struct {
 // fails the run with the position it reached, so the engine alerts. A run in which
 // boards or issues failed also returns an error (what is already up to date costs
 // the next run little). entity-service's log names each failure.
-func RunReconcile(client Reconciler, expr string, callTimeout, maxRun time.Duration) func(ctx context.Context) error {
-	return runReconcile(client, expr, callTimeout, maxRun, sleepContext, time.Now)
+func RunReconcile(client Reconciler, baseURL, expr string, callTimeout, maxRun time.Duration) func(ctx context.Context) error {
+	return runReconcile(client, baseURL, expr, callTimeout, maxRun, sleepContext, time.Now)
 }
 
 // runDeadline is when a run must be over: the schedule's next firing after the
@@ -148,7 +179,7 @@ func runDeadline(ctx context.Context, expr string, now time.Time, callTimeout ti
 	return next.Add(-deadlineMargin), nil
 }
 
-func runReconcile(client Reconciler, expr string, callTimeout, maxRun time.Duration, sleep sleepFunc, now func() time.Time) func(ctx context.Context) error {
+func runReconcile(client Reconciler, baseURL, expr string, callTimeout, maxRun time.Duration, sleep sleepFunc, now func() time.Time) func(ctx context.Context) error {
 	return func(ctx context.Context) error {
 		start := now()
 		deadline, err := runDeadline(ctx, expr, start, callTimeout)
@@ -162,7 +193,7 @@ func runReconcile(client Reconciler, expr string, callTimeout, maxRun time.Durat
 				deadline = d
 			}
 		}
-		var total response
+		var total, last response
 		cursor := ""
 		waits := 0
 		for page := 0; ; page++ {
@@ -183,12 +214,20 @@ func runReconcile(client Reconciler, expr string, callTimeout, maxRun time.Durat
 			}
 			raw, err := client.ProductDiscussionReconcile(ctx, body)
 			if err != nil {
+				// The very first call answering 404 means the feature is off in
+				// entity-service: nothing to reconcile, not a failure.
+				if page == 0 && isNotFound(err) {
+					slog.WarnContext(ctx, "product discussion reconcile: got 404 from entity-service: product discussions are not enabled there; nothing to reconcile",
+						notFoundAttrs(baseURL, reconcilePath)...)
+					return nil
+				}
 				return fmt.Errorf("product discussion reconcile: call after cursor %q: %w", cursor, err)
 			}
 			var r response
 			if err := json.Unmarshal(raw, &r); err != nil {
 				return fmt.Errorf("product discussion reconcile: parse the answer after cursor %q: %w", cursor, err)
 			}
+			last = r
 			total.Boards += r.Boards
 			total.ItemsChecked += r.ItemsChecked
 			total.LinksUpdated += r.LinksUpdated
@@ -233,8 +272,9 @@ func runReconcile(client Reconciler, expr string, callTimeout, maxRun time.Durat
 			"boards", total.Boards, "itemsChecked", total.ItemsChecked, "linksUpdated", total.LinksUpdated,
 			"statusEventsWritten", total.StatusEventsWritten, "notOnBoard", total.NotOnBoard, "failed", total.Failed,
 			"commentsChecked", total.CommentsChecked, "commentsInserted", total.CommentsInserted,
-			"commentsUpdated", total.CommentsUpdated, "commentsDeleted", total.CommentsDeleted)
-		return failedError(total.Failed)
+			"commentsUpdated", total.CommentsUpdated, "commentsDeleted", total.CommentsDeleted,
+			"commandsFailed", last.CommandsFailed, "commandsStuck", last.CommandsStuck, "linksNeedingAttention", last.LinksNeedingAttention)
+		return failedError(total.Failed, last.CommandsFailed, last.CommandsStuck, last.LinksNeedingAttention)
 	}
 }
 
@@ -256,9 +296,35 @@ func position(cursor string) string {
 	return fmt.Sprintf("cursor %q", cursor)
 }
 
-func failedError(failed int) error {
-	if failed == 0 {
+// plural picks the singular or plural form for n.
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// failedError turns the run's counts into the error the engine alerts on, naming each
+// non-zero count in plain words; nil when all are zero.
+func failedError(failed, commandsFailed, commandsStuck, linksNeedingAttention int) error {
+	var parts []string
+	if failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d board(s) or issue(s) failed", failed))
+	}
+	if commandsFailed > 0 {
+		parts = append(parts, fmt.Sprintf("%d portal %s could not be delivered to GitHub",
+			commandsFailed, plural(commandsFailed, "action", "actions")))
+	}
+	if commandsStuck > 0 {
+		parts = append(parts, fmt.Sprintf("%d portal %s been waiting for more than 2 hours",
+			commandsStuck, plural(commandsStuck, "action has", "actions have")))
+	}
+	if linksNeedingAttention > 0 {
+		parts = append(parts, fmt.Sprintf("%d linked %s (transferred or inaccessible)",
+			linksNeedingAttention, plural(linksNeedingAttention, "issue needs attention", "issues need attention")))
+	}
+	if len(parts) == 0 {
 		return nil
 	}
-	return fmt.Errorf("product discussion reconcile: %d board(s) or issue(s) failed; see entity-service's log for each error", failed)
+	return fmt.Errorf("product discussion reconcile: %s; see entity-service's log for each error", strings.Join(parts, "; "))
 }

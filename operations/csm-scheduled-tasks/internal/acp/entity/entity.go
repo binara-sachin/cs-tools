@@ -123,6 +123,13 @@ func (c *Client) ProductDiscussionReconcile(ctx context.Context, body []byte) ([
 	return c.do(ctx, http.MethodPost, "/product-work-items/reconcile", body)
 }
 
+// ProductDiscussionWebhookRedeliveries calls POST /product-work-items/webhook-redeliveries
+// (no request body): entity-service redelivers the GitHub webhook deliveries that failed.
+// Response is returned as raw JSON.
+func (c *Client) ProductDiscussionWebhookRedeliveries(ctx context.Context) ([]byte, error) {
+	return c.do(ctx, http.MethodPost, "/product-work-items/webhook-redeliveries", nil)
+}
+
 // SearchProjectOpportunityLinks calls POST /project-opportunity-links/search.
 // No by-id fetch exists for this resource — a project can link to more than
 // one opportunity, so the underlying data has no single-record shape.
