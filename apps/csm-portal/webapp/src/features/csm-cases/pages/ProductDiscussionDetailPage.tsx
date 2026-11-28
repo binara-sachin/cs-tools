@@ -50,6 +50,8 @@ import {
   productResponseSlaName,
 } from "@features/csm-cases/utils/productDiscussionInfo";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
+import { useProductWorkItemContent } from "@features/csm-cases/api/useProductWorkItemContent";
+import { useDiscussionComments } from "@features/csm-cases/components/useDiscussionComments";
 import { useGetCsmCaseDetail } from "@features/csm-cases/api/useGetCsmCaseDetail";
 import { RaiseProductDiscussionDialog } from "@features/csm-cases/components/RaiseProductDiscussionDialog";
 import {
@@ -125,6 +127,15 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   const backTarget = backState?.from ?? DEFAULT_BACK_PATH;
 
   const { data: item, isLoading, isError, isFetching, dataUpdatedAt, refetch } = useProductWorkItem(id);
+  // The GitHub content (description, issue facts, comments) is its own query: the detail's
+  // polling never requests it. It is read on mount, on the refresh buttons, and when a queued
+  // write is seen delivered (`useProductWorkItem`).
+  const contentQuery = useProductWorkItemContent(id, !!item);
+  const comments = useDiscussionComments(item, contentQuery.data);
+  const refreshAll = (): void => {
+    void refetch();
+    void contentQuery.refetch();
+  };
   useReportCaseTabMeta(id, {
     label: item ? `${item.github.repository}#${item.github.issueNumber}` : undefined,
     internalId: item?.number,
@@ -207,6 +218,8 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
     const command = commands.find(
       (c) => c.id === comment.commandId || (c.commentId && c.commentId === comment.id),
     );
+    // A comment the content already carries is on GitHub, whatever a lagging command list says.
+    if (comment.delivery === "DELIVERED") return { status: null };
     const status = command?.status ?? comment.delivery;
     return status === "PENDING" || status === "FAILED" || status === "CANCELLED" ? { status, command } : { status: null };
   };
@@ -401,7 +414,12 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
           </Alert>
         )}
 
-        <ProductDiscussionOverview item={item} caseLinkState={caseLinkState} />
+        <ProductDiscussionOverview
+          item={item}
+          caseLinkState={caseLinkState}
+          content={contentQuery.data}
+          contentLoading={contentQuery.isPending}
+        />
 
         <Box sx={{ borderBottom: 1, borderColor: "divider" }}>
           <Tabs
@@ -411,7 +429,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
             scrollButtons="auto"
           >
             {TAB_DEFS.map((t) => {
-              const count = t.id === "activities" ? discussionTimelineCount(item) : slaRows.length;
+              const count = t.id === "activities" ? discussionTimelineCount(item, contentQuery.data, comments) : slaRows.length;
               return (
               <Tab
                 key={t.id}
@@ -445,8 +463,10 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
           />
           <ProductDiscussionTimelineCard
             item={item}
-            isFetching={isFetching}
-            onRefresh={() => void refetch()}
+            content={contentQuery}
+            comments={comments}
+            isFetching={isFetching || contentQuery.isFetching}
+            onRefresh={refreshAll}
             commentFooter={deliveryFooter}
           />
         </Box>
@@ -466,7 +486,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
                 isError={false}
                 isFetching={isFetching}
                 dataUpdatedAt={dataUpdatedAt}
-                onRefresh={() => void refetch()}
+                onRefresh={refreshAll}
                 workItemLabel="product discussion"
               />
             ) : (

@@ -69,6 +69,7 @@ beforeAll(() => {
 });
 
 import { CaseProductDiscussionsTab } from "@features/csm-cases/components/CaseProductDiscussionsTab";
+import { routeProductGet } from "@features/csm-cases/testing/productDiscussionApi";
 
 function summary(over: Record<string, unknown> = {}) {
   return {
@@ -120,7 +121,7 @@ function IssuePage() {
 function mockApi(items: unknown[], detailOver: Record<string, unknown> = {}) {
   getMock.mockImplementation((url: string) => {
     if (url === "/cases/case-1/product-work-items") return Promise.resolve({ items });
-    if (url.startsWith("/product-work-items/")) return Promise.resolve(detail(detailOver));
+    if (url.startsWith("/product-work-items/")) return Promise.resolve(routeProductGet(url, detail(detailOver)));
     return Promise.resolve(null);
   });
 }
@@ -246,6 +247,41 @@ describe("CaseProductDiscussionsTab", () => {
       expect(screen.queryByText("comment-body-1")).toBeNull();
       expect(screen.getByRole("button", { name: /Comment on the GitHub discussion/ })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: /Change state/ })).toBeInTheDocument();
+    });
+
+    it("reads the GitHub content for the single card, and shows the notice with Retry when it fails", async () => {
+      let fail = true;
+      getMock.mockImplementation((url: string) => {
+        if (url === "/cases/case-1/product-work-items") return Promise.resolve({ items: [summary()] });
+        if (url.endsWith("/content")) {
+          return fail ? Promise.reject(Object.assign(new Error("down"), { status: 503 })) : Promise.resolve(routeProductGet(url, detail()));
+        }
+        return Promise.resolve(routeProductGet(url, detail()));
+      });
+      renderTab();
+      expect(await screen.findByText("GitHub content could not be loaded.")).toBeInTheDocument();
+      // title, chips and the controls do not wait for GitHub
+      expect(screen.getByText("Login fails")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Change state/ })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+        "href",
+        "https://github.com/wso2/product-is/issues/12",
+      );
+      fail = false;
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("comment-body-4")).toBeInTheDocument();
+      expect(getMock).toHaveBeenCalledWith("/product-work-items/wi-1/content");
+    });
+
+    it("does not read the content of a discussion that is only listed in the table", async () => {
+      mockApi([
+        summary({ id: "wi-1", github: { ...summary().github, issueNumber: 1 } }),
+        summary({ id: "wi-2", github: { ...summary().github, issueNumber: 2 } }),
+      ]);
+      renderTab();
+      await screen.findByText("Discussions (2)");
+      expect(getMock.mock.calls.filter(([u]) => String(u).includes("/content"))).toHaveLength(0);
+      expect(getMock.mock.calls.filter(([u]) => String(u).startsWith("/product-work-items/"))).toHaveLength(0);
     });
 
     it("reports an open composer as a draft of the case tab", async () => {

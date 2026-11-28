@@ -24,9 +24,11 @@ import { MemoryRouter } from "react-router";
 import {
   ProductDiscussionTimelineCard,
   discussionTimelineCount,
+  type DiscussionContentQuery,
 } from "@features/csm-cases/components/ProductDiscussionTimeline";
 import type {
   ProductDiscussionComment,
+  ProductDiscussionContent,
   ProductDiscussionDetail,
   ProductDiscussionStatusEvent,
 } from "@features/csm-cases/types/productWorkItems";
@@ -97,13 +99,77 @@ const base: ProductDiscussionDetail = {
   linkState: "ACTIVE",
 };
 
+/** The detail's own fields plus what the content query would bring. */
+type TimelineInput = Partial<ProductDiscussionDetail> & {
+  conversation?: ProductDiscussionComment[];
+  description?: string | null;
+  issueInfo?: ProductDiscussionContent["issueInfo"];
+  conversationTruncated?: boolean;
+  stale?: boolean;
+  fetchedOn?: string;
+};
+
+function contentOf(input: TimelineInput): ProductDiscussionContent {
+  const conversation = input.conversation ?? [];
+  return {
+    description: input.description ?? null,
+    descriptionEditedOn: null,
+    issueInfo: input.issueInfo ?? null,
+    conversation: [],
+    conversationTotal: conversation.length + (input.conversationTruncated ? 50 : 0),
+    conversationTruncated: input.conversationTruncated ?? false,
+    fetchedOn: input.fetchedOn ?? "2026-01-02T14:05:00Z",
+    stale: input.stale ?? false,
+  };
+}
+
+function splitInput(input: TimelineInput): {
+  item: ProductDiscussionDetail;
+  content: ProductDiscussionContent;
+  comments: ProductDiscussionComment[];
+} {
+  const { conversation, description, issueInfo, conversationTruncated, stale, fetchedOn, ...detail } = input;
+  void description;
+  void issueInfo;
+  void conversationTruncated;
+  void stale;
+  void fetchedOn;
+  const content = contentOf(input);
+  // The timeline receives the composed comments; their number stands in for the returned ones.
+  content.conversation = (conversation ?? []).map((c, i) => ({
+    githubCommentId: i + 1,
+    body: c.body,
+    createdOn: c.createdOn,
+    lastEditedOn: c.lastEditedOn ?? null,
+    origin: c.origin ?? "GITHUB",
+    authorLogin: c.authorLogin ?? null,
+    author: c.author,
+    commandId: c.commandId ?? null,
+  }));
+  return { item: { ...base, ...detail }, content, comments: conversation ?? [] };
+}
+
 function renderTimeline(
-  item: Partial<ProductDiscussionDetail>,
-  props: { onRefresh?: () => void; commentFooter?: (c: ProductDiscussionComment) => React.ReactNode } = {},
+  input: TimelineInput,
+  props: {
+    onRefresh?: () => void;
+    commentFooter?: (c: ProductDiscussionComment) => React.ReactNode;
+    content?: Partial<DiscussionContentQuery>;
+  } = {},
 ) {
+  const { item, content, comments } = splitInput(input);
   return renderWithProviders(
     <ProductDiscussionTimelineCard
-      item={{ ...base, ...item }}
+      item={item}
+      content={{
+        data: content,
+        isPending: false,
+        isError: false,
+        isFetching: false,
+        refetch: vi.fn() as unknown as DiscussionContentQuery["refetch"],
+        ...props.content,
+      }}
+      comments={comments}
       isFetching={false}
       onRefresh={props.onRefresh ?? (() => undefined)}
       commentFooter={props.commentFooter}
@@ -181,7 +247,7 @@ describe("description as a timeline entry", () => {
   const withDesc = {
     description: "# Title\n\nBody\n\nProduct : undefined",
     createdOn: "2026-01-01T09:00:00Z",
-    issueInfo: { openedBy: "octocat" } as ProductDiscussionDetail["issueInfo"],
+    issueInfo: { openedBy: "octocat" } as ProductDiscussionContent["issueInfo"],
     conversation: [gh("c1", "2026-01-01T10:00:00Z")],
   };
   const DESC = "description-wi-1";
@@ -202,8 +268,10 @@ describe("description as a timeline entry", () => {
   it("is counted in the entries", () => {
     renderTimeline(withDesc);
     expect(screen.getByText("2 entries")).toBeInTheDocument();
-    expect(discussionTimelineCount({ ...base, ...withDesc })).toBe(2);
-    expect(discussionTimelineCount({ ...base, description: " " })).toBe(0);
+    const a = splitInput(withDesc);
+    expect(discussionTimelineCount(a.item, a.content, a.comments)).toBe(2);
+    const b = splitInput({ description: " " });
+    expect(discussionTimelineCount(b.item, b.content, b.comments)).toBe(0);
   });
 
   it("shows no description entry and the empty state without text", () => {
@@ -240,7 +308,8 @@ describe("ProductDiscussionTimelineCard", () => {
     expect(screen.queryAllByRole("button", { name: /filter/i })).toHaveLength(0);
     expect(screen.queryByLabelText(/filter/i)).toBeNull();
     expect(screen.getByText("3 entries")).toBeInTheDocument();
-    expect(discussionTimelineCount({ ...base, ...item })).toBe(3);
+    const a = splitInput(item);
+    expect(discussionTimelineCount(a.item, a.content, a.comments)).toBe(3);
   });
 
   it("describes a status change", () => {
@@ -286,11 +355,65 @@ describe("ProductDiscussionTimelineCard", () => {
     expect(document.getElementById("c1")).toContainElement(screen.getByText("footer-c1"));
   });
 
-  it("shows the truncated note and the empty state", () => {
-    renderTimeline({ conversationTruncated: true });
-    expect(screen.getByText("Older comments are not shown.")).toBeInTheDocument();
+  it("shows the empty state", () => {
+    renderTimeline({});
     expect(screen.getByText("No comments yet.")).toBeInTheDocument();
     expect(screen.getByText("0 entries")).toBeInTheDocument();
+  });
+
+  it("shows the truncated notice with a link to the issue", () => {
+    renderTimeline({
+      conversation: [gh("c1", "2026-01-01T10:00:00Z")],
+      conversationTruncated: true,
+      github: { ...base.github, htmlUrl: "https://github.com/wso2/product-is/issues/1" },
+    });
+    expect(screen.getByText(/Showing the latest 1 of 51 comments\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View all on GitHub." })).toHaveAttribute(
+      "href",
+      "https://github.com/wso2/product-is/issues/1",
+    );
+  });
+
+  it("shows the stale notice with the time the content was fetched", () => {
+    renderTimeline({ stale: true, fetchedOn: "2026-01-02T14:05:00Z" });
+    expect(screen.getByText(/Showing content from \d{2}:\d{2} — GitHub could not be reached\./)).toBeInTheDocument();
+  });
+
+  it("shows no content notice for a fresh, complete copy", () => {
+    renderTimeline({});
+    expect(screen.queryByText(/GitHub could not be reached/)).toBeNull();
+    expect(screen.queryByText(/Showing the latest/)).toBeNull();
+    expect(screen.queryByText("GitHub content could not be loaded.")).toBeNull();
+  });
+
+  it("shows a placeholder, not the empty state, while the content loads", () => {
+    renderTimeline({ statusHistory: [status("s1", "2026-01-01T11:00:00Z")] }, {
+      content: { data: undefined, isPending: true },
+    });
+    expect(screen.getByTestId("discussion-content-loading")).toBeInTheDocument();
+    expect(screen.queryByText("No comments yet.")).toBeNull();
+    // the status history is still there
+    expect(screen.getByTestId("discussion-status-row")).toBeInTheDocument();
+  });
+
+  it("shows the error notice with Retry and Open on GitHub, and keeps the status rows", () => {
+    const refetch = vi.fn();
+    renderTimeline(
+      {
+        statusHistory: [status("s1", "2026-01-01T11:00:00Z")],
+        github: { ...base.github, htmlUrl: "https://github.com/wso2/product-is/issues/1" },
+      },
+      { content: { data: undefined, isPending: false, isError: true, refetch: refetch as never } },
+    );
+    expect(screen.getByText("GitHub content could not be loaded.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute(
+      "href",
+      "https://github.com/wso2/product-is/issues/1",
+    );
+    expect(screen.queryByText("No comments yet.")).toBeNull();
+    expect(screen.getByTestId("discussion-status-row")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(refetch).toHaveBeenCalledTimes(1);
   });
 });
 

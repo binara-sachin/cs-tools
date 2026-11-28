@@ -18,11 +18,16 @@
 import { describe, expect, it } from "vitest";
 import type {
   ProductDiscussionComment,
+  ProductDiscussionContent,
+  ProductDiscussionContentComment,
   ProductDiscussionDetail,
+  ProductDiscussionPendingComment,
   ProductDiscussionStatusEvent,
 } from "@features/csm-cases/types/productWorkItems";
 import {
   buildDiscussionTimeline,
+  composeDiscussionComments,
+  contentCommentToTimeline,
   descriptionToCaseComment,
   discussionCommentToCaseComment,
   displayIssueInfoFooter,
@@ -155,22 +160,21 @@ describe("descriptionToCaseComment", () => {
     github: { owner: "o", repository: "r", issueNumber: 1, state: "OPEN" },
     linkState: "ACTIVE",
     createdOn: "2026-01-01T00:00:00Z",
-    description: "## Hi",
   };
 
   it("is null without text", () => {
-    expect(descriptionToCaseComment({ ...item, description: "  " }, "x")).toBeNull();
-    expect(descriptionToCaseComment({ ...item, description: null }, "x")).toBeNull();
+    expect(descriptionToCaseComment(item, "  ", "x")).toBeNull();
+    expect(descriptionToCaseComment(item, null, "x")).toBeNull();
   });
 
   it("applies the footer display rule", () => {
-    expect(descriptionToCaseComment({ ...item, description: "x\nProduct : undefined" }, "o")?.bodyHtml).toBe(
+    expect(descriptionToCaseComment(item, "x\nProduct : undefined", "o")?.bodyHtml).toBe(
       "x\nProduct : —",
     );
   });
 
   it("builds a synthetic markdown entry", () => {
-    expect(descriptionToCaseComment(item, "octocat")).toMatchObject({
+    expect(descriptionToCaseComment(item, "## Hi", "octocat")).toMatchObject({
       id: "description-wi-1",
       synthetic: true,
       bodyFormat: "markdown",
@@ -179,5 +183,70 @@ describe("descriptionToCaseComment", () => {
       bodyHtml: "## Hi",
       authorName: "octocat",
     });
+  });
+});
+
+describe("composing the comments from the content and the detail", () => {
+  const delivered = (id: number, createdOn: string, extra: Partial<ProductDiscussionContentComment> = {}): ProductDiscussionContentComment => ({
+    githubCommentId: id,
+    body: `body ${id}`,
+    createdOn,
+    lastEditedOn: null,
+    origin: "GITHUB",
+    authorLogin: "octocat",
+    author: null,
+    commandId: null,
+    ...extra,
+  });
+  const contentOf = (conversation: ProductDiscussionContentComment[]): ProductDiscussionContent => ({
+    description: null,
+    descriptionEditedOn: null,
+    issueInfo: null,
+    conversation,
+    conversationTotal: conversation.length,
+    conversationTruncated: false,
+    fetchedOn: "2026-01-01T00:00:00Z",
+    stale: false,
+  });
+  const pending = (commandId: string, status: "PENDING" | "FAILED", createdOn = "2026-01-01T09:00:00Z"): ProductDiscussionPendingComment => ({
+    commandId,
+    body: `mine ${commandId}`,
+    author: "jane@wso2.com",
+    createdOn,
+    status,
+  });
+
+  it("maps a GitHub and a portal comment from the content", () => {
+    expect(contentCommentToTimeline(delivered(7, "2026-01-01T10:00:00Z"))).toMatchObject({
+      id: "7", author: "octocat", origin: "GITHUB", delivery: null, authorLogin: "octocat",
+    });
+    expect(
+      contentCommentToTimeline(delivered(8, "2026-01-01T10:00:00Z", { origin: "PORTAL", author: "jane@wso2.com", authorLogin: null, commandId: "cmd-1" })),
+    ).toMatchObject({ id: "8", author: "jane@wso2.com", origin: "PORTAL", delivery: "DELIVERED", commandId: "cmd-1" });
+  });
+
+  it("lists pending and failed comments after the delivered ones, whatever their time", () => {
+    const out = composeDiscussionComments(
+      contentOf([delivered(1, "2026-01-01T10:00:00Z"), delivered(2, "2026-01-01T12:00:00Z")]),
+      [pending("p1", "PENDING", "2026-01-01T08:00:00Z"), pending("p2", "FAILED")],
+    );
+    expect(out.map((c) => c.id)).toEqual(["1", "2", "p1", "p2"]);
+    expect(out.slice(2).map((c) => c.delivery)).toEqual(["PENDING", "FAILED"]);
+    // the timeline places them after the newest delivered comment too
+    expect(ids(buildDiscussionTimeline(out, undefined, "oldest"))).toEqual(["1", "2", "p1", "p2"]);
+  });
+
+  it("drops a pending entry once the content has a comment with its command id", () => {
+    const out = composeDiscussionComments(
+      contentOf([delivered(5, "2026-01-01T10:00:00Z", { origin: "PORTAL", author: "jane@wso2.com", commandId: "p1" })]),
+      [pending("p1", "PENDING")],
+      [pending("p1", "PENDING")],
+    );
+    expect(out.map((c) => c.id)).toEqual(["5"]);
+  });
+
+  it("works without content", () => {
+    expect(composeDiscussionComments(undefined, [pending("p1", "PENDING")]).map((c) => c.id)).toEqual(["p1"]);
+    expect(composeDiscussionComments(undefined, undefined)).toEqual([]);
   });
 });

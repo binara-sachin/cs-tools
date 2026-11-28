@@ -19,7 +19,7 @@ import { MemoryRouter } from "react-router";
 import { describe, expect, it } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
-import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
+import type { ProductDiscussionContent, ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 
 const base: ProductDiscussionDetail = {
   id: "wi-1",
@@ -29,10 +29,13 @@ const base: ProductDiscussionDetail = {
   linkState: "ACTIVE",
 };
 
-function renderOverview(item: ProductDiscussionDetail) {
+function renderOverview(
+  item: ProductDiscussionDetail,
+  extra: { content?: ProductDiscussionContent; contentLoading?: boolean } = {},
+) {
   return render(
     <MemoryRouter>
-      <ProductDiscussionOverview item={item} caseLinkState={null} />
+      <ProductDiscussionOverview item={item} caseLinkState={null} {...extra} />
     </MemoryRouter>,
   );
 }
@@ -101,5 +104,50 @@ describe("ProductDiscussionOverview removed fields", () => {
     expect(screen.queryByText("ABT team")).not.toBeInTheDocument();
     expect(screen.queryByText("Category")).not.toBeInTheDocument();
     expect(screen.queryByText("Priority")).not.toBeInTheDocument();
+  });
+});
+
+describe("ProductDiscussionOverview issue facts from the GitHub content", () => {
+  const content: ProductDiscussionContent = {
+    description: null,
+    descriptionEditedOn: null,
+    issueInfo: { product: "wso2is-6.1.0", updateLevel: "U12", wso2CaseId: null, caseNumber: null, publicGitIssue: null, abtTeam: null, openedBy: "gh-alice" },
+    conversation: [],
+    conversationTotal: 0,
+    conversationTruncated: false,
+    fetchedOn: "2026-01-02T14:05:00Z",
+    stale: false,
+  };
+
+  it("shows a placeholder for Product, Product version and Update level while the content loads", () => {
+    renderOverview(base, { contentLoading: true });
+    expect(screen.getAllByTestId("overview-content-placeholder")).toHaveLength(4);
+    const product = screen.getByText("Product").parentElement as HTMLElement;
+    expect(within(product).getByTestId("overview-content-placeholder")).toBeInTheDocument();
+    // the facts of the detail do not wait for it
+    expect(screen.getByRole("link", { name: /Git issue wso2\/product-is#12/ })).toBeInTheDocument();
+    expect(screen.getByText("Linked cases (0)")).toBeInTheDocument();
+  });
+
+  it("does not use a placeholder for Created by when the opener's email is known", () => {
+    renderOverview({ ...base, openedByEmail: "alice@example.com" }, { contentLoading: true });
+    expect(screen.getAllByTestId("overview-content-placeholder")).toHaveLength(3);
+    expect(screen.getByText("alice@example.com")).toBeInTheDocument();
+  });
+
+  it("fills the cells from the content once it has loaded", () => {
+    renderOverview(base, { content });
+    expect(screen.queryByTestId("overview-content-placeholder")).toBeNull();
+    expect(screen.getByText("wso2is")).toBeInTheDocument();
+    expect(screen.getByText("6.1.0")).toBeInTheDocument();
+    expect(screen.getByText("U12")).toBeInTheDocument();
+    expect(screen.getByText("gh-alice")).toBeInTheDocument();
+  });
+
+  it("shows dashes, not a placeholder, when the content could not be loaded", () => {
+    renderOverview(base);
+    expect(screen.queryByTestId("overview-content-placeholder")).toBeNull();
+    const update = screen.getByText("Update level").parentElement as HTMLElement;
+    expect(update).toHaveTextContent("—");
   });
 });

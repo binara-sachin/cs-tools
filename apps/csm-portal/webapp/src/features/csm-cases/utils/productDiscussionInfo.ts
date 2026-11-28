@@ -14,6 +14,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { isHttpUrl } from "@utils/isHttpUrl";
+
 /** A product label from the issue body, split into product and version. */
 export interface ProductAndVersion {
   product: string | null;
@@ -92,4 +94,17 @@ export function creatorOf(item: {
 /** True when `value` has visible text. */
 export function hasText(value: string | null | undefined): value is string {
   return typeof value === "string" && value.trim().length > 0;
+}
+
+/** The issue's own GitHub page: `htmlUrl` when it is an http(s) link, else built from
+ * owner/repo/number on github.com; null when neither is usable. */
+export function gitIssueUrl(github: {
+  owner: string;
+  repository: string;
+  issueNumber: number;
+  htmlUrl?: string | null;
+}): string | null {
+  if (github.htmlUrl && isHttpUrl(github.htmlUrl)) return github.htmlUrl;
+  if (!github.owner.trim() || !github.repository.trim() || !github.issueNumber) return null;
+  return `https://github.com/${encodeURIComponent(github.owner)}/${encodeURIComponent(github.repository)}/issues/${github.issueNumber}`;
 }

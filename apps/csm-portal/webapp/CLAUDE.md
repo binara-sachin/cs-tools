@@ -1086,6 +1086,17 @@ box share it; the case tab's single-discussion card (`CaseProductDiscussionCard`
 `targetState`): judging every command let an older delivered close keep the page waiting after a confirmed re-open.
 The Git issue dialog is mounted only through `RaiseProductDiscussionDialog` (case page and follow-ups), never inline.
 
+The page's data comes from two queries. `useProductWorkItem` is the detail (database only, polled while a command is
+pending); `useProductWorkItemContent` is what lives on GitHub (description, issue facts, comments), read live, never
+polled, `staleTime` 30 s with `refetchOnMount: true`, and enabled only once the detail of that id has loaded. Polling or
+invalidating the detail must never fetch the content, and two things guarantee it: the content key has its own root
+(`CSM_PRODUCT_WORK_ITEM_CONTENT`, not under the detail's key) so no prefix invalidation of the detail reaches it, and
+the only code that invalidates the content from the detail side is the one check in the detail's `queryFn`
+(`commandDeliveredBetween`, skipped while a content read that is at least as new is already in flight). Do not add
+another invalidation or an `onSuccess` refetch. `pendingComments` (portal comments GitHub does not have yet:
+PENDING, FAILED or CANCELLED) come from the detail, not the content; `useDiscussionComments` merges them after the
+content's comments and keeps a just-delivered one until the content carries its command id.
+
 ## Testing
 
 - Runner: Vitest (`jsdom` environment), configured inline in `vite.config.ts` — no separate `vitest.config.ts`.

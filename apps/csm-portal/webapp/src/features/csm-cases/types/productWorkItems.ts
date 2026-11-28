@@ -127,9 +127,12 @@ export interface ProductDiscussionSearchResponse {
   offset?: number;
 }
 
+/** One comment as the timeline renders it. Built from `ProductDiscussionContentComment`
+ * (delivered, on GitHub) or `ProductDiscussionPendingComment` (portal comment not on
+ * GitHub yet); the wire shapes carry no such object. */
 export interface ProductDiscussionComment {
+  /** The GitHub comment id as text for a delivered comment; the command id for a pending one. */
   id: string;
-  type?: string | null;
   author: string;
   body: string;
   createdOn: string;
@@ -141,6 +144,20 @@ export interface ProductDiscussionComment {
   commandId?: string | null;
   /** When the comment was last edited on GitHub. */
   lastEditedOn?: string | null;
+  /** True for a portal comment shown from the pending list (or kept after delivery until
+   * the content carries it): it is listed after the delivered comments. */
+  awaitingGithub?: boolean;
+}
+
+/** A portal comment that is not on GitHub yet (`pendingComments` of the detail). */
+export interface ProductDiscussionPendingComment {
+  commandId: string;
+  /** The user's own text. */
+  body: string;
+  author: string;
+  createdOn: string;
+  /** CANCELLED: the comment will not be sent (shown as "Not sent"). */
+  status: "PENDING" | "FAILED" | "CANCELLED";
 }
 
 export type ProductCommandKind = "ADD_COMMENT" | "SET_BOARD_STATUS" | "SET_STATE";
@@ -164,7 +181,8 @@ export interface ProductGitHubCommand {
 }
 
 export interface ProductAddCommentResponse {
-  comment: ProductDiscussionComment;
+  /** What the server echoes of the queued comment; the portal does not rely on it. */
+  comment?: { author?: string | null; body?: string | null } | null;
   command: ProductGitHubCommand;
 }
 
@@ -196,19 +214,47 @@ export interface ProductDiscussionInfo {
   openedBy: string | null;
 }
 
-export interface ProductDiscussionDetail extends ProductDiscussionSummary {
+/** One comment of `GET /product-work-items/{id}/content`, read live from GitHub. */
+export interface ProductDiscussionContentComment {
+  githubCommentId: number;
+  /** GitHub Markdown; untrusted. */
+  body: string;
+  createdOn: string;
+  lastEditedOn: string | null;
+  origin: "PORTAL" | "GITHUB";
+  /** GitHub login (GITHUB origin). */
+  authorLogin: string | null;
+  /** The portal user's e-mail (PORTAL origin). */
+  author: string | null;
+  commandId: string | null;
+}
+
+/** `GET /product-work-items/{id}/content`: what lives on GitHub, read live (about a second,
+ * can fail with 503 `github_unavailable`). */
+export interface ProductDiscussionContent {
   /** The GitHub issue body. Untrusted GitHub Markdown, rendered as sanitized Markdown
    * (markdown-it html:false + sanitizeRichTextHtml), never as raw HTML. */
-  description?: string | null;
-  /** Absent on an older backend. */
-  issueInfo?: ProductDiscussionInfo | null;
+  description: string | null;
+  descriptionEditedOn: string | null;
+  issueInfo: ProductDiscussionInfo | null;
+  /** Oldest first. */
+  conversation: ProductDiscussionContentComment[];
+  conversationTotal: number;
+  /** True when `conversationTotal` is more than `conversation` holds (the newest 100 are returned). */
+  conversationTruncated: boolean;
+  fetchedOn: string;
+  /** True when GitHub could not be reached and this is the last copy the server had. */
+  stale: boolean;
+}
+
+export interface ProductDiscussionDetail extends ProductDiscussionSummary {
   openedByEmail?: string | null;
   abtTeam?: string | null;
   publicIssueUrl?: string | null;
   createdOn?: string;
   lastSyncedOn?: string | null;
-  conversation?: ProductDiscussionComment[];
-  conversationTruncated?: boolean;
+  /** Portal comments GitHub does not have yet. Absent on an older backend. */
+  pendingComments?: ProductDiscussionPendingComment[];
   statusHistory?: ProductDiscussionStatusEvent[];
   /** Every PENDING or FAILED command plus the 10 newest others, newest first. */
   commands?: ProductGitHubCommand[];

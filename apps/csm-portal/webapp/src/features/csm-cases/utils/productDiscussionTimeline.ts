@@ -18,7 +18,10 @@
 import type { CsmCaseComment } from "@features/csm-cases/types/csmCases";
 import type {
   ProductDiscussionComment,
+  ProductDiscussionContent,
+  ProductDiscussionContentComment,
   ProductDiscussionDetail,
+  ProductDiscussionPendingComment,
   ProductDiscussionStatusEvent,
 } from "@features/csm-cases/types/productWorkItems";
 import { hasText } from "@features/csm-cases/utils/productDiscussionInfo";
@@ -61,18 +64,73 @@ export function displayIssueInfoFooter(markdown: string): string {
   );
 }
 
+/** A comment read from GitHub, as the timeline shape. A portal comment is on GitHub, so its delivery is DELIVERED. */
+export function contentCommentToTimeline(c: ProductDiscussionContentComment): ProductDiscussionComment {
+  const portal = c.origin === "PORTAL";
+  return {
+    id: String(c.githubCommentId),
+    author: (portal ? c.author : c.authorLogin) ?? c.authorLogin ?? c.author ?? "",
+    body: c.body,
+    createdOn: c.createdOn,
+    origin: c.origin,
+    githubCommentId: c.githubCommentId,
+    authorLogin: c.authorLogin,
+    delivery: portal ? "DELIVERED" : null,
+    commandId: c.commandId,
+    lastEditedOn: c.lastEditedOn,
+  };
+}
+
+/** A portal comment GitHub does not have yet, as the timeline shape. */
+export function pendingCommentToTimeline(p: ProductDiscussionPendingComment): ProductDiscussionComment {
+  return {
+    id: p.commandId,
+    author: p.author,
+    body: p.body,
+    createdOn: p.createdOn,
+    origin: "PORTAL",
+    delivery: p.status,
+    commandId: p.commandId,
+    awaitingGithub: true,
+  };
+}
+
+/**
+ * The comments to show: the content's comments (oldest first), then the portal comments GitHub
+ * does not have yet. A pending entry is dropped as soon as the content carries a comment with its
+ * command id. `retained` holds entries the detail no longer lists (their command was delivered)
+ * that the content has not caught up with: they stay until it does.
+ */
+export function composeDiscussionComments(
+  content: ProductDiscussionContent | undefined,
+  pending: ProductDiscussionPendingComment[] | undefined,
+  retained: ProductDiscussionPendingComment[] = [],
+): ProductDiscussionComment[] {
+  const delivered = (content?.conversation ?? []).map(contentCommentToTimeline);
+  const onGitHub = new Set(delivered.map((c) => c.commandId).filter((id): id is string => !!id));
+  const seen = new Set<string>();
+  const awaiting: ProductDiscussionComment[] = [];
+  for (const p of [...(pending ?? []), ...retained]) {
+    if (onGitHub.has(p.commandId) || seen.has(p.commandId)) continue;
+    seen.add(p.commandId);
+    awaiting.push(pendingCommentToTimeline(p));
+  }
+  return [...delivered, ...awaiting];
+}
+
 /** The issue description as a synthetic Markdown comment (a timeline entry); null when it has no text. */
 export function descriptionToCaseComment(
-  item: ProductDiscussionDetail,
+  item: Pick<ProductDiscussionDetail, "id" | "createdOn">,
+  description: string | null | undefined,
   authorName: string,
 ): CsmCaseComment | null {
-  if (!hasText(item.description)) return null;
+  if (!hasText(description)) return null;
   return {
     id: `description-${item.id}`,
     caseId: item.id,
     authorName,
     authorRole: "wso2_engineer",
-    bodyHtml: displayIssueInfoFooter(item.description),
+    bodyHtml: displayIssueInfoFooter(description),
     createdAt: item.createdOn ?? "",
     synthetic: true,
     bodyFormat: "markdown",
@@ -112,9 +170,20 @@ export function buildDiscussionTimeline(
   order: "newest" | "oldest",
   opts?: { descriptionAt?: string | null },
 ): DiscussionTimelineEntry[] {
+  // A comment GitHub does not have yet is listed after every delivered one, whatever its clock says.
+  const latestDelivered = Math.max(
+    0,
+    ...(conversation ?? []).filter((c) => !c.awaitingGithub).map((c) => toEpoch(c.createdOn)),
+  );
   const entries: DiscussionTimelineEntry[] = [
     ...(conversation ?? []).map(
-      (comment): DiscussionTimelineEntry => ({ kind: "comment", at: toEpoch(comment.createdOn), comment }),
+      (comment): DiscussionTimelineEntry => ({
+        kind: "comment",
+        at: comment.awaitingGithub
+          ? Math.max(toEpoch(comment.createdOn), latestDelivered + 1)
+          : toEpoch(comment.createdOn),
+        comment,
+      }),
     ),
     ...(statusHistory ?? []).map(
       (event): DiscussionTimelineEntry => ({ kind: "status", at: toEpoch(event.occurredOn), event }),

@@ -52,7 +52,12 @@ vi.mock("@context/current-user/CurrentUserContext", () => ({
   useCurrentUser: () => ({ user: undefined, isLoading: false, isError: false, error: null }),
 }));
 vi.mock("@api/backend/client", () => ({
-  useBackendApi: () => ({ get: getMock, post: postMock }),
+  useBackendApi: () => ({
+    // The detail and the GitHub content are separate endpoints; `getMock` answers both with one
+    // combined object (see `routeProductGet`) or, for the content, a body of its own.
+    get: async (url: string, ...rest: unknown[]) => routeProductGet(url, await getMock(url, ...rest)),
+    post: postMock,
+  }),
 }));
 vi.mock("@features/case-tabs/hooks/useReportCaseTabMeta", () => ({
   useReportCaseTabMeta: (...args: unknown[]) => metaMock(...args),
@@ -80,6 +85,7 @@ vi.mock("@features/csm-cases/components/RaiseProductDiscussionDialog", () => ({
 }));
 
 import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
+import { routeProductGet } from "@features/csm-cases/testing/productDiscussionApi";
 
 function detail(over: Record<string, unknown> = {}) {
   return {
@@ -139,6 +145,11 @@ function descriptionCardOf(body: HTMLElement): HTMLElement {
   return el;
 }
 
+/** The content is requested after the detail has loaded: wait until it has arrived. */
+async function contentLoaded() {
+  await waitFor(() => expect(screen.queryByTestId("discussion-content-loading")).toBeNull());
+}
+
 const OPEN_COMPOSER = /Comment on the GitHub discussion/;
 
 /** Opens the collapsed composer and switches to the Markdown source textarea. */
@@ -185,7 +196,7 @@ describe("ProductDiscussionDetailPage", () => {
     await screen.findByText("Login fails");
     fireEvent.change(await openComposerSource(), { target: { value: "my draft" } });
     getMock.mockRejectedValue(Object.assign(new Error("boom"), { status: 500 }));
-    await qc.invalidateQueries();
+    await qc.invalidateQueries({ queryKey: ["csm-product-work-item", "wi-1"] });
     expect(await screen.findByText(/Could not refresh this product discussion/)).toBeInTheDocument();
     expect(screen.getByText("Login fails")).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("my draft");
@@ -565,6 +576,7 @@ describe("ProductDiscussionDetailPage", () => {
       );
       renderPage();
       await screen.findByText("Login fails");
+      await contentLoaded();
       expect(cell("Product")).toHaveTextContent("wso2is");
       expect(cell("Product version")).toHaveTextContent("6.1.0");
       expect(cell("Update level")).toHaveTextContent("U12");
@@ -588,6 +600,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail({ issueInfo }));
       renderPage();
       await screen.findByText("Login fails");
+      await contentLoaded();
       expect(cell("Created by")).toHaveTextContent("gh-alice");
     });
 
@@ -595,6 +608,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail({ issueInfo: { ...issueInfo, product: "wso2is" } }));
       renderPage();
       await screen.findByText("Login fails");
+      await contentLoaded();
       expect(cell("Product")).toHaveTextContent("wso2is");
       expect(cell("Product version")).toHaveTextContent("—");
     });
@@ -603,6 +617,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail());
       renderPage();
       await screen.findByText("Login fails");
+      await contentLoaded();
       for (const label of [
         "Product",
         "Product version",
@@ -620,6 +635,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail());
       renderPage();
       await screen.findByText("Login fails");
+      await contentLoaded();
       fireEvent.click(screen.getByRole("button", { name: "Hide product discussion details" }));
       expect(screen.queryByText("Update level")).toBeNull();
       fireEvent.click(screen.getByRole("button", { name: "Show product discussion details" }));
@@ -630,6 +646,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail({ case: { id: "case-9", number: "CS0009" } }));
       renderPage({ from: "/dashboard/product-discussions" }, "?tab=sla");
       await screen.findByText("Login fails");
+      await contentLoaded();
       fireEvent.click(screen.getByRole("link", { name: "CS0009" }));
       expect(await screen.findByTestId("back-target")).toHaveTextContent("/cases/case-9");
       expect(JSON.parse(screen.getByTestId("back-state").textContent ?? "")).toEqual({
@@ -680,6 +697,7 @@ describe("ProductDiscussionDetailPage", () => {
       getMock.mockResolvedValue(detail(over));
       renderPage();
       await screen.findByText("Login fails");
+      await contentLoaded();
       expect(screen.queryByText("Discussion description")).toBeNull();
       expect(screen.getByText("No comments yet.")).toBeInTheDocument();
     });

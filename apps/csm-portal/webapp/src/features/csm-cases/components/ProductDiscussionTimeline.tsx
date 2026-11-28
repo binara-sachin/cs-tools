@@ -15,9 +15,10 @@
 // under the License.
 
 
-import { Box, Card, Chip, Typography } from "@wso2/oxygen-ui";
+import { Alert, Box, Button, Card, Chip, Link, Skeleton, Typography } from "@wso2/oxygen-ui";
 import { Activity, ArrowDown, ArrowUp } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import RefreshButton from "@components/RefreshButton";
 import RelativeTime from "@components/RelativeTime";
 import { useGetUserById } from "@features/csm-users/api/useGetUserById";
@@ -26,15 +27,17 @@ import ImageFullscreenModal from "@features/csm-cases/components/ImageFullscreen
 import CsmCaseCommentBubble from "@features/csm-cases/components/CsmCaseCommentBubble";
 import type {
   ProductDiscussionComment,
+  ProductDiscussionContent,
   ProductDiscussionDetail,
   ProductDiscussionStatusEvent,
 } from "@features/csm-cases/types/productWorkItems";
-import { creatorOf, hasText } from "@features/csm-cases/utils/productDiscussionInfo";
+import { creatorOf, gitIssueUrl, hasText } from "@features/csm-cases/utils/productDiscussionInfo";
 import {
   buildDiscussionTimeline,
   descriptionToCaseComment,
   discussionCommentToCaseComment,
 } from "@features/csm-cases/utils/productDiscussionTimeline";
+import { formatBackendTimestampForDisplay } from "@utils/dateTime";
 import {
   productHistorySourceLabel,
   productHistoryStatusLabel,
@@ -63,24 +66,107 @@ export function useDiscussionAuthorName(c: ProductDiscussionComment): string {
   return resolved ?? c.author;
 }
 
-/** Entries in the timeline: comments, status changes and the description (when it has text). */
+/** The slice of the content query the timeline needs. */
+export type DiscussionContentQuery = Pick<
+  UseQueryResult<ProductDiscussionContent, Error>,
+  "data" | "isPending" | "isError" | "isFetching" | "refetch"
+>;
+
+/** Entries in the timeline: comments (`comments` as composed by `useDiscussionComments`), status changes and the description (when it has text). */
 // eslint-disable-next-line react-refresh/only-export-components -- hook/helper colocated with the timeline components it serves (fast-refresh DX only)
-export function discussionTimelineCount(item: ProductDiscussionDetail): number {
+export function discussionTimelineCount(
+  item: ProductDiscussionDetail,
+  content: ProductDiscussionContent | undefined,
+  comments: ProductDiscussionComment[],
+): number {
+  return comments.length + (item.statusHistory?.length ?? 0) + (hasText(content?.description) ? 1 : 0);
+}
+
+/** Notices about the GitHub content in the conversation area: it could not be loaded, it is an
+ * older copy, or only the newest comments are shown. */
+function DiscussionContentNotices({
+  item,
+  content,
+}: {
+  item: ProductDiscussionDetail;
+  content: DiscussionContentQuery;
+}): JSX.Element | null {
+  const data = content.data;
+  const issueUrl = gitIssueUrl(item.github);
+  const issueLink = (label: string): JSX.Element | null =>
+    issueUrl ? (
+      <Link href={issueUrl} target="_blank" rel="noopener noreferrer" variant="inherit">
+        {label}
+      </Link>
+    ) : null;
+  const fetchedAt = data?.stale
+    ? formatBackendTimestampForDisplay(data.fetchedOn, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    : null;
+  if (!content.isError && !data?.stale && !data?.conversationTruncated) return null;
   return (
-    (item.conversation?.length ?? 0) + (item.statusHistory?.length ?? 0) + (hasText(item.description) ? 1 : 0)
+    <>
+      {content.isError && (
+        <Alert
+          severity="warning"
+          action={
+            <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
+              <Button
+                color="inherit"
+                size="small"
+                disabled={content.isFetching}
+                onClick={() => void content.refetch()}
+                sx={{ textTransform: "none" }}
+              >
+                Retry
+              </Button>
+              {issueUrl && (
+                <Button
+                  color="inherit"
+                  size="small"
+                  component="a"
+                  href={issueUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  sx={{ textTransform: "none" }}
+                >
+                  Open on GitHub
+                </Button>
+              )}
+            </Box>
+          }
+        >
+          GitHub content could not be loaded.
+        </Alert>
+      )}
+      {data?.stale && (
+        <Typography variant="caption" color="text.secondary">
+          {`Showing content from ${fetchedAt ?? "an earlier time"} — GitHub could not be reached.`}
+        </Typography>
+      )}
+      {data?.conversationTruncated && (
+        <Typography variant="caption" color="text.secondary">
+          {`Showing the latest ${data.conversation.length} of ${data.conversationTotal} comments. `}
+          {issueLink("View all on GitHub.")}
+        </Typography>
+      )}
+    </>
   );
 }
 
 /** The issue description as a timeline entry, rendered as sanitized Markdown in a comment bubble. */
 function DiscussionDescriptionEntry({
   item,
+  description,
+  issueInfo,
   onImageClick,
 }: {
   item: ProductDiscussionDetail;
+  description: string | null | undefined;
+  issueInfo: ProductDiscussionContent["issueInfo"] | undefined;
   onImageClick: (src: string, alt?: string) => void;
 }): JSX.Element | null {
-  const resolved = useResolvedPersonName(creatorOf(item));
-  const comment = descriptionToCaseComment(item, resolved ?? "Discussion description");
+  const resolved = useResolvedPersonName(creatorOf({ openedByEmail: item.openedByEmail, issueInfo }));
+  const comment = descriptionToCaseComment(item, description, resolved ?? "Discussion description");
   if (!comment) return null;
   return (
     <CsmCaseCommentBubble
@@ -144,6 +230,10 @@ function DiscussionStatusRow({ event }: { event: ProductDiscussionStatusEvent })
 
 interface ProductDiscussionTimelineCardProps {
   item: ProductDiscussionDetail;
+  /** The GitHub content query: description and delivered comments come from it. */
+  content: DiscussionContentQuery;
+  /** The comments to show, from `useDiscussionComments(item, content.data)`. */
+  comments: ProductDiscussionComment[];
   isFetching: boolean;
   onRefresh: () => void;
   /** Extra content under a comment (the page passes delivery chips / Retry for portal comments). */
@@ -155,6 +245,8 @@ interface ProductDiscussionTimelineCardProps {
 /** The discussion's conversation and status changes as one Activity-style timeline. */
 export function ProductDiscussionTimelineCard({
   item,
+  content,
+  comments,
   isFetching,
   onRefresh,
   commentFooter,
@@ -167,12 +259,13 @@ export function ProductDiscussionTimelineCard({
     setFullscreenImageSrc(src);
     setFullscreenImageAlt(alt);
   };
-  const count = discussionTimelineCount(item);
-  const descriptionOption = hasText(item.description) ? { descriptionAt: item.createdOn ?? null } : undefined;
+  const description = content.data?.description;
+  const count = discussionTimelineCount(item, content.data, comments);
+  const descriptionOption = hasText(description) ? { descriptionAt: item.createdOn ?? null } : undefined;
   const entries =
     limit === undefined
       ? buildDiscussionTimeline(
-          item.conversation,
+          comments,
           item.statusHistory,
           newestFirst ? "newest" : "oldest",
           descriptionOption,
@@ -180,7 +273,7 @@ export function ProductDiscussionTimelineCard({
       : (() => {
           // The newest N, shown in the chosen order.
           const newest = buildDiscussionTimeline(
-            item.conversation,
+            comments,
             item.statusHistory,
             "newest",
             descriptionOption,
@@ -204,20 +297,28 @@ export function ProductDiscussionTimelineCard({
         />
         <RefreshButton onRefresh={onRefresh} isFetching={isFetching} label="Refresh activity timeline" />
       </Box>
-      {item.conversationTruncated && (
-        <Typography variant="caption" color="text.secondary">
-          Older comments are not shown.
-        </Typography>
+      <DiscussionContentNotices item={item} content={content} />
+      {content.isPending && (
+        <Box aria-busy="true" data-testid="discussion-content-loading" sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+          <Skeleton variant="rounded" height={72} />
+          <Skeleton variant="rounded" height={48} />
+        </Box>
       )}
-      {count === 0 ? (
+      {count === 0 ? (content.isPending || content.isError ? null : (
         <Typography variant="body2" color="text.secondary">
           No comments yet.
         </Typography>
-      ) : (
+      )) : (
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5 }}>
           {entries.map((e) =>
             e.kind === "description" ? (
-              <DiscussionDescriptionEntry key="description" item={item} onImageClick={openImage} />
+              <DiscussionDescriptionEntry
+                key="description"
+                item={item}
+                description={description}
+                issueInfo={content.data?.issueInfo}
+                onImageClick={openImage}
+              />
             ) : e.kind === "comment" ? (
               <DiscussionCommentEntry
                 key={`c-${e.comment.id}`}

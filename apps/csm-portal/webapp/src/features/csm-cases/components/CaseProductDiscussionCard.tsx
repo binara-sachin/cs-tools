@@ -23,10 +23,15 @@ import { useReportCaseTabDraft } from "@features/case-tabs/hooks/useReportCaseTa
 import { useNavTransition } from "@hooks/useNavTransition";
 import { useRetryProductDiscussionCommand } from "@features/csm-cases/api/useProductDiscussionActions";
 import { useProductWorkItem } from "@features/csm-cases/api/useProductWorkItem";
+import { useProductWorkItemContent } from "@features/csm-cases/api/useProductWorkItemContent";
+import { useDiscussionComments } from "@features/csm-cases/components/useDiscussionComments";
 import { UnlinkProductDiscussionDialog } from "@features/csm-cases/components/ProductDiscussionsWidget";
 import OriginatingCaseIcon from "@features/csm-cases/components/OriginatingCaseIcon";
 import ProductDiscussionOverview from "@features/csm-cases/components/ProductDiscussionOverview";
-import { ProductDiscussionTimelineCard } from "@features/csm-cases/components/ProductDiscussionTimeline";
+import {
+  ProductDiscussionTimelineCard,
+  type DiscussionContentQuery,
+} from "@features/csm-cases/components/ProductDiscussionTimeline";
 import {
   ProductDiscussionActionsProvider,
   ProductDiscussionActionStatus,
@@ -39,6 +44,7 @@ import {
 } from "@features/csm-cases/components/productDiscussionActionState";
 import { RaiseProductDiscussionDialog } from "@features/csm-cases/components/RaiseProductDiscussionDialog";
 import type {
+  ProductDiscussionComment,
   ProductDiscussionDetail,
   ProductDiscussionSummary,
 } from "@features/csm-cases/types/productWorkItems";
@@ -131,6 +137,8 @@ function LoadedBody({
   raiseDisabledReason,
   readOnlyReason,
   originatingHere,
+  content,
+  comments,
   isFetching,
   onRefresh,
   caseLinkState,
@@ -142,6 +150,8 @@ function LoadedBody({
   raiseDisabledReason: string | null;
   readOnlyReason: string | null;
   originatingHere: boolean;
+  content: DiscussionContentQuery;
+  comments: ProductDiscussionComment[];
   isFetching: boolean;
   onRefresh: () => void;
   caseLinkState: unknown;
@@ -193,7 +203,12 @@ function LoadedBody({
             </Box>
           }
         />
-        <ProductDiscussionOverview item={item} caseLinkState={caseLinkState} />
+        <ProductDiscussionOverview
+          item={item}
+          caseLinkState={caseLinkState}
+          content={content.data}
+          contentLoading={content.isPending}
+        />
         <ProductDiscussionActionStatus />
         {actionError && (
           <Alert severity="error" role="alert">
@@ -214,6 +229,8 @@ function LoadedBody({
 
         <ProductDiscussionTimelineCard
           item={item}
+          content={content}
+          comments={comments}
           isFetching={isFetching}
           onRefresh={onRefresh}
           limit={LATEST_ACTIVITY_LIMIT}
@@ -251,6 +268,9 @@ export function CaseProductDiscussionCard({
   readOnlyReason = null,
 }: CaseProductDiscussionCardProps): JSX.Element {
   const { data: detail, isError, isFetching, refetch } = useProductWorkItem(summary.id);
+  // The latest activity shows the GitHub content, so it is read here (not for the title and chips).
+  const content = useProductWorkItemContent(summary.id, !!detail);
+  const comments = useDiscussionComments(detail, content.data);
   // Always the REAL router for the navigation (a case tab's override navigate
   // only opens a tab); the override is read only for where this card is "now".
   const navigate = useNavTransition();
@@ -272,8 +292,13 @@ export function CaseProductDiscussionCard({
           raiseDisabledReason={raiseDisabledReason}
           readOnlyReason={readOnlyReason}
           originatingHere={originatingHere}
-          isFetching={isFetching}
-          onRefresh={() => void refetch()}
+          content={content}
+          comments={comments}
+          isFetching={isFetching || content.isFetching}
+          onRefresh={() => {
+            void refetch();
+            void content.refetch();
+          }}
           caseLinkState={caseLinkState}
           onViewFull={() =>
             navigate(`/product-discussions/${encodeURIComponent(summary.id)}`, { state: caseLinkState })

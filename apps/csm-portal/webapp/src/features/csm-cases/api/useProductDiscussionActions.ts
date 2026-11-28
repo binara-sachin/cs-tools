@@ -22,6 +22,7 @@ import type {
   ProductCommandResponse,
   ProductGitHubCommand,
   ProductDiscussionDetail,
+  ProductDiscussionPendingComment,
 } from "@features/csm-cases/types/productWorkItems";
 
 function path(workItemId: string, suffix: string): string {
@@ -44,23 +45,24 @@ function useRefreshAfterAction(workItemId: string): () => void {
   };
 }
 
-/** Add the 202 response to the cached detail so it shows before the refetch lands. */
+/** Add the 202 response to the cached detail so it shows before the refetch lands: the command,
+ * and a queued comment as an entry of `pendingComments` (never into the GitHub content). */
 function useMergeIntoDetail(workItemId: string) {
   const queryClient = useQueryClient();
-  return (comment: ProductAddCommentResponse["comment"] | null, command: ProductGitHubCommand) => {
+  return (comment: ProductDiscussionPendingComment | null, command: ProductGitHubCommand) => {
     queryClient.setQueryData<ProductDiscussionDetail | null>(
       [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, workItemId],
       (old) => {
         if (!old) return old;
         const commands = [command, ...(old.commands ?? []).filter((c) => c.id !== command.id)];
         if (!comment) return { ...old, commands };
-        const conversation = old.conversation ?? [];
+        const pending = old.pendingComments ?? [];
         return {
           ...old,
           commands,
-          conversation: conversation.some((c) => c.id === comment.id)
-            ? conversation
-            : [...conversation, comment],
+          pendingComments: pending.some((p) => p.commandId === comment.commandId)
+            ? pending
+            : [...pending, comment],
         };
       },
     );
@@ -80,8 +82,17 @@ export function useAddProductDiscussionComment(
         { body },
         keyHeaders(idempotencyKey),
       ),
-    onSuccess: (res) => {
-      merge(res.comment, res.command);
+    onSuccess: (res, { body }) => {
+      merge(
+        {
+          commandId: res.command.id,
+          body,
+          author: res.comment?.author || res.command.requestedBy,
+          createdOn: res.command.createdOn,
+          status: "PENDING",
+        },
+        res.command,
+      );
       refresh();
     },
     // A 409 means the server state moved on; show it and pick up the new state.

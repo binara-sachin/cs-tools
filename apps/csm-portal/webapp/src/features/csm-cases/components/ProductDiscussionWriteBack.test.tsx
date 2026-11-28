@@ -50,7 +50,12 @@ vi.mock("@context/current-user/CurrentUserContext", () => ({
   useCurrentUser: () => ({ user: undefined, isLoading: false, isError: false, error: null }),
 }));
 vi.mock("@api/backend/client", () => ({
-  useBackendApi: () => ({ get: getMock, post: postMock }),
+  useBackendApi: () => ({
+    // The detail and the GitHub content are separate endpoints; `getMock` answers both with one
+    // combined object (see `routeProductGet`) or, for the content, a body of its own.
+    get: async (url: string, ...rest: unknown[]) => routeProductGet(url, await getMock(url, ...rest)),
+    post: postMock,
+  }),
 }));
 
 import {
@@ -62,6 +67,7 @@ import {
 } from "@features/csm-cases/components/ProductDiscussionWriteBack";
 import type { ProductDiscussionDetail } from "@features/csm-cases/types/productWorkItems";
 import ProductDiscussionDetailPage from "@features/csm-cases/pages/ProductDiscussionDetailPage";
+import { routeProductGet } from "@features/csm-cases/testing/productDiscussionApi";
 
 function cmd(over: Record<string, unknown> = {}) {
   return {
@@ -509,13 +515,12 @@ describe("product discussion write-back", () => {
   });
 
   describe("cancelled comments", () => {
-    const comment = (over: Record<string, unknown> = {}) => ({
-      id: "cm-1",
-      author: "Me",
-      body: "never sent",
-      createdOn: "2026-01-02T00:00:00Z",
-      origin: "PORTAL",
+    const pendingEntry = (over: Record<string, unknown> = {}) => ({
       commandId: "cmd-c",
+      body: "never sent",
+      author: "Me",
+      createdOn: "2026-01-02T00:00:00Z",
+      status: "CANCELLED",
       ...over,
     });
     const cancelled = cmd({
@@ -526,20 +531,19 @@ describe("product discussion write-back", () => {
     });
 
     it("shows Not sent with the reason and no Retry", async () => {
-      getMock.mockResolvedValue(
-        detail({ conversation: [comment({ delivery: "CANCELLED" })], commands: [cancelled] }),
-      );
+      getMock.mockResolvedValue(detail({ pendingComments: [pendingEntry()], commands: [cancelled] }));
       renderDialog();
       await loaded();
+      expect(screen.getByText("never sent")).toBeInTheDocument();
       expect(screen.getByText("Not sent")).toBeInTheDocument();
       expect(screen.getByText("the GitHub issue is no longer linked")).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
       expect(screen.queryByText("Failed")).toBeNull();
     });
 
-    it("derives Not sent from the command when delivery is absent", async () => {
+    it("derives Not sent from the command when the entry's own status lags", async () => {
       getMock.mockResolvedValue(
-        detail({ conversation: [comment({ delivery: null })], commands: [cancelled] }),
+        detail({ pendingComments: [pendingEntry({ status: "PENDING" })], commands: [cancelled] }),
       );
       renderDialog();
       await loaded();
@@ -547,8 +551,8 @@ describe("product discussion write-back", () => {
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     });
 
-    it("shows Not sent from the comment alone when its command is not listed", async () => {
-      getMock.mockResolvedValue(detail({ conversation: [comment({ delivery: "CANCELLED" })] }));
+    it("shows Not sent from the entry alone when its command is not listed", async () => {
+      getMock.mockResolvedValue(detail({ pendingComments: [pendingEntry()] }));
       renderDialog();
       await loaded();
       expect(screen.getByText("Not sent")).toBeInTheDocument();
@@ -617,6 +621,35 @@ describe("product discussion write-back", () => {
       fireEvent.click(screen.getByRole("button", { name: OPEN_COMPOSER }));
       fireEvent.click(screen.getByRole("switch", { name: "Markdown source" }));
       expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue("");
+    });
+
+    it("adds a sent comment to the cached detail's pendingComments, never to the GitHub content", async () => {
+      let postDone = false;
+      getMock.mockImplementation((url: string) => {
+        if (String(url).endsWith("/content")) return Promise.resolve({ description: null, conversation: [], fetchedOn: "2026-01-02T14:05:00Z" });
+        // after the send the refetch is held back so only the optimistic merge is visible
+        return postDone ? new Promise(() => {}) : Promise.resolve(detail());
+      });
+      postMock.mockImplementation(async () => {
+        postDone = true;
+        return {
+          comment: { author: "Me" },
+          command: cmd({ id: "cmd-c", kind: "ADD_COMMENT", requestedBy: "me@wso2.com" }),
+        };
+      });
+      const { qc } = renderDialog();
+      await loaded();
+      fireEvent.change(await openComposerSource(), { target: { value: "hello team" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      expect(await screen.findByText("hello team", { selector: "p" })).toBeInTheDocument();
+      const cached = qc.getQueryData<ProductDiscussionDetail>(["csm-product-work-item", "wi-1"]);
+      expect(cached?.pendingComments).toEqual([
+        expect.objectContaining({ commandId: "cmd-c", body: "hello team", status: "PENDING" }),
+      ]);
+      expect(cached).not.toHaveProperty("conversation");
+      const content = qc.getQueryData<{ conversation: unknown[] }>(["csm-product-work-item-content", "wi-1"]);
+      expect(content?.conversation).toEqual([]);
+      expect(screen.getByText("Pending")).toBeInTheDocument();
     });
 
     it("shows a failed comment with its error and retries its command", async () => {

@@ -69,7 +69,7 @@ export function useGitHubAssetHtml(
 
   const queries = useQueries({
     queries: urls.map((url) => ({
-      queryKey: [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, "github-asset", workItemId, url],
+      queryKey: [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM_ASSET, workItemId, url],
       queryFn: async (): Promise<string> => {
         const blob = await api.getBlob(githubAssetProxyPath(workItemId as string, url));
         const type = (blob.type || "").split(";")[0].trim().toLowerCase();
