@@ -889,8 +889,8 @@ override via `SUB_CRON_SCHEDULES`), drives entity-service's reconciliation of th
 GitHub (git internals): `POST /product-work-items/reconcile`, `{cursor, limit: 200}`, call after call from the
 start while the answer says `more`, following `nextCursor`. entity-service reads each product's tracking
 board, corrects the linked issues' title, labels, state and board status (writing the missed status
-changes as events), refreshes the linked issues a board no longer lists, and also makes a comment pass (new
-comments and edits; deletions only on a daily full pass); see its CLAUDE.md, "Product discussions". This
+changes as events), refreshes the linked issues a board no longer lists, recovers missed board moves and inaccessible links,
+and records the first reply; see its CLAUDE.md, "Product discussions". This
 task decides nothing itself. **On unless `PRODUCT_DISCUSSION_RECONCILE_ENABLED=false`** (parsed by
 `envBool`; an unparseable value keeps the default, on), and it needs entity-service with
 `GIT_INTERNALS_ENABLED=true` and an engineering entity URL, and this client's id in `M2M_CLIENT_IDS`. When
@@ -925,8 +925,8 @@ no alert. Only a 404 on the first call is treated so; any other status, or a 404
   any non-zero value fails the run like `failed > 0` (same alert path); the error names each non-zero count in
   words (portal actions not delivered to GitHub, waiting more than 2 hours, linked issues needing attention).
 - The `finished` log line carries `boards`, `itemsChecked`, `linksUpdated`, `statusEventsWritten`,
-  `notOnBoard`, `failed`, the comment counters `commentsChecked`, `commentsInserted`, `commentsUpdated`
-  and `commentsDeleted`, and the three last-response counts above.
+  `notOnBoard`, `failed`, `commentsChecked`, `firstResponsesSet`, `linksRecovered`,
+  `statusHistoriesChecked`, `statusEventsRecovered`, and the three last-response counts above.
 - Calls entity-service with the shared `OAUTH2_*` client through `acp/entity`, 2-minute timeout per call
   (entity-service stops short of its own request deadline and answers with a cursor).
 - There is no backfill task: the one-off backfill of existing issues is an operator's tool (entity-service

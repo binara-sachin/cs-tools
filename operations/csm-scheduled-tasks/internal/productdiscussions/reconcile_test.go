@@ -286,19 +286,19 @@ func TestRunReconcile_RateLimitWaitThatWouldPassTheDeadlineFailsTheRun(t *testin
 	}
 }
 
-func TestRunReconcile_SumsTheCommentCounters(t *testing.T) {
+func TestRunReconcile_SumsTheRecoveryCounters(t *testing.T) {
 	var buf bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	defer slog.SetDefault(prev)
 	f := &fakeReconciler{pages: []response{
-		{CommentsChecked: 5, CommentsInserted: 1, CommentsUpdated: 2, CommentsDeleted: 3, NextCursor: "c1", More: true},
-		{CommentsChecked: 6, CommentsInserted: 10, CommentsUpdated: 20, CommentsDeleted: 30},
+		{CommentsChecked: 5, FirstResponsesSet: 1, LinksRecovered: 2, StatusHistoriesChecked: 3, StatusEventsRecovered: 4, NextCursor: "c1", More: true},
+		{CommentsChecked: 6, FirstResponsesSet: 10, LinksRecovered: 20, StatusHistoriesChecked: 30, StatusEventsRecovered: 40},
 	}}
 	if err := handler(f, nil)(periodCtx()); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"commentsChecked=11", "commentsInserted=11", "commentsUpdated=22", "commentsDeleted=33"} {
+	for _, want := range []string{"commentsChecked=11", "firstResponsesSet=11", "linksRecovered=22", "statusHistoriesChecked=33", "statusEventsRecovered=44"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("finished line lacks %s: %s", want, buf.String())
 		}

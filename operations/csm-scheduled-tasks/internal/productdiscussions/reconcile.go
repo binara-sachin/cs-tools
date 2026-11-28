@@ -16,8 +16,8 @@
 
 // Package productdiscussions drives entity-service's hourly reconciliation of the
 // product discussions linked to GitHub (git internals): it brings every linked
-// issue's state, labels and board status, and its comments, up to date for what a
-// webhook missed. entity-service does the work (POST /product-work-items/reconcile,
+// issue's state, labels and board status up to date for what a webhook missed, and
+// recovers missed board moves and inaccessible links and records the first reply. entity-service does the work (POST /product-work-items/reconcile,
 // see its CLAUDE.md, "Product discussions"); this only calls it page after page.
 //
 // A run is single-flight by a hard deadline: it ends before the schedule's next
@@ -96,19 +96,20 @@ type request struct {
 }
 
 type response struct {
-	Boards              int    `json:"boards"`
-	ItemsChecked        int    `json:"itemsChecked"`
-	LinksUpdated        int    `json:"linksUpdated"`
-	StatusEventsWritten int    `json:"statusEventsWritten"`
-	NotOnBoard          int    `json:"notOnBoard"`
-	Failed              int    `json:"failed"`
-	CommentsChecked     int    `json:"commentsChecked"`
-	CommentsInserted    int    `json:"commentsInserted"`
-	CommentsUpdated     int    `json:"commentsUpdated"`
-	CommentsDeleted     int    `json:"commentsDeleted"`
-	NextCursor          string `json:"nextCursor"`
-	More                bool   `json:"more"`
-	RetryAfterSeconds   int    `json:"retryAfterSeconds"`
+	Boards                 int    `json:"boards"`
+	ItemsChecked           int    `json:"itemsChecked"`
+	LinksUpdated           int    `json:"linksUpdated"`
+	StatusEventsWritten    int    `json:"statusEventsWritten"`
+	NotOnBoard             int    `json:"notOnBoard"`
+	Failed                 int    `json:"failed"`
+	CommentsChecked        int    `json:"commentsChecked"`
+	FirstResponsesSet      int    `json:"firstResponsesSet"`
+	LinksRecovered         int    `json:"linksRecovered"`
+	StatusHistoriesChecked int    `json:"statusHistoriesChecked"`
+	StatusEventsRecovered  int    `json:"statusEventsRecovered"`
+	NextCursor             string `json:"nextCursor"`
+	More                   bool   `json:"more"`
+	RetryAfterSeconds      int    `json:"retryAfterSeconds"`
 	// The three below are running totals for the whole reconcile, not per-call
 	// increments, so the run reads them from the last response only. Absent means 0.
 	CommandsFailed        int `json:"commandsFailed"`
@@ -235,9 +236,10 @@ func runReconcile(client Reconciler, baseURL, expr string, callTimeout, maxRun t
 			total.NotOnBoard += r.NotOnBoard
 			total.Failed += r.Failed
 			total.CommentsChecked += r.CommentsChecked
-			total.CommentsInserted += r.CommentsInserted
-			total.CommentsUpdated += r.CommentsUpdated
-			total.CommentsDeleted += r.CommentsDeleted
+			total.FirstResponsesSet += r.FirstResponsesSet
+			total.LinksRecovered += r.LinksRecovered
+			total.StatusHistoriesChecked += r.StatusHistoriesChecked
+			total.StatusEventsRecovered += r.StatusEventsRecovered
 			if r.RetryAfterSeconds > 0 {
 				wait := time.Duration(r.RetryAfterSeconds) * time.Second
 				if wait > maxRateLimitWait || waits >= maxRateLimitWaits || !r.More || r.NextCursor == "" || now().Add(wait).Add(callTimeout).After(deadline) {
@@ -271,8 +273,9 @@ func runReconcile(client Reconciler, baseURL, expr string, callTimeout, maxRun t
 		slog.InfoContext(ctx, "product discussion reconcile: finished",
 			"boards", total.Boards, "itemsChecked", total.ItemsChecked, "linksUpdated", total.LinksUpdated,
 			"statusEventsWritten", total.StatusEventsWritten, "notOnBoard", total.NotOnBoard, "failed", total.Failed,
-			"commentsChecked", total.CommentsChecked, "commentsInserted", total.CommentsInserted,
-			"commentsUpdated", total.CommentsUpdated, "commentsDeleted", total.CommentsDeleted,
+			"commentsChecked", total.CommentsChecked, "firstResponsesSet", total.FirstResponsesSet,
+			"linksRecovered", total.LinksRecovered, "statusHistoriesChecked", total.StatusHistoriesChecked,
+			"statusEventsRecovered", total.StatusEventsRecovered,
 			"commandsFailed", last.CommandsFailed, "commandsStuck", last.CommandsStuck, "linksNeedingAttention", last.LinksNeedingAttention)
 		return failedError(total.Failed, last.CommandsFailed, last.CommandsStuck, last.LinksNeedingAttention)
 	}
