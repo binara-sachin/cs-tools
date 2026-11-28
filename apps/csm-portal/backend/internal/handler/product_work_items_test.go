@@ -263,6 +263,9 @@ func (m *mockProductWorkItemClient) ListCaseProductWorkItems(_ context.Context, 
 func (m *mockProductWorkItemClient) GetProductWorkItem(_ context.Context, id string) ([]byte, error) {
 	return m.rec("get " + id)
 }
+func (m *mockProductWorkItemClient) GetProductWorkItemContent(_ context.Context, id string) ([]byte, error) {
+	return m.rec("content " + id)
+}
 func (m *mockProductWorkItemClient) SearchProductWorkItems(_ context.Context, b []byte) ([]byte, error) {
 	return m.rec("search " + string(b))
 }
@@ -952,4 +955,132 @@ func TestReopenProductWorkItemChecksTheReasonBeforeForwarding(t *testing.T) {
 			t.Errorf("409 body = %v", b)
 		}
 	})
+}
+
+func TestGetProductWorkItemContent(t *testing.T) {
+	const payload = `{"description":"see ![x](data:image/png;base64,AAAA)","conversation":[{"githubCommentId":1,"body":"![y](data:image/png;base64,BBBB)"},{"githubCommentId":2,"body":"plain"}],"conversationTotal":2,"stale":false}`
+	serve := func(h *ProductWorkItemHandler, user *middleware.UserInfo, id string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/product-work-items/"+id+"/content", nil)
+		if user != nil {
+			r = r.WithContext(middleware.WithUserInfo(r.Context(), user))
+		}
+		r.SetPathValue("id", id)
+		rec := httptest.NewRecorder()
+		h.GetProductWorkItemContent(rec, r)
+		return rec
+	}
+
+	t.Run("passes the 200 body through and redacts for a viewer", func(t *testing.T) {
+		m := &mockProductWorkItemClient{resp: []byte(payload)}
+		viewer := *testUser
+		viewer.Roles = []string{"test-viewer"}
+		w := serve(NewProductWorkItemHandler(m).WithAccessGuard(viewerAccessGuard), &viewer, pwiItemID)
+		assertStatus(t, w, 200)
+		if strings.Contains(w.Body.String(), "AAAA") || strings.Contains(w.Body.String(), "BBBB") {
+			t.Errorf("description and comment bodies must be redacted: %s", w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), `"body":"plain"`) || !strings.Contains(w.Body.String(), `"conversationTotal":2`) {
+			t.Errorf("rest of the body must pass through: %s", w.Body.String())
+		}
+		if len(m.calls) != 1 || m.calls[0] != "content "+pwiItemID {
+			t.Errorf("calls = %v", m.calls)
+		}
+	})
+
+	t.Run("a nil guard redacts", func(t *testing.T) {
+		w := serve(NewProductWorkItemHandler(&mockProductWorkItemClient{resp: []byte(payload)}), testUser, pwiItemID)
+		assertStatus(t, w, 200)
+		if strings.Contains(w.Body.String(), "AAAA") || strings.Contains(w.Body.String(), "BBBB") {
+			t.Error("nil guard must redact")
+		}
+	})
+
+	t.Run("a downloader sees the images", func(t *testing.T) {
+		h := NewProductWorkItemHandler(&mockProductWorkItemClient{resp: []byte(payload)}).WithAccessGuard(viewerAccessGuard)
+		w := serve(h, testUser, pwiItemID)
+		if !strings.Contains(w.Body.String(), "AAAA") || !strings.Contains(w.Body.String(), "BBBB") {
+			t.Errorf("a downloader should see the images: %s", w.Body.String())
+		}
+	})
+
+	t.Run("503 stays 503 and forwards Retry-After", func(t *testing.T) {
+		m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: 503, Body: `{"errorCode":"github_unavailable"}`, RetryAfter: "30"}}
+		w := serve(NewProductWorkItemHandler(m), testUser, pwiItemID)
+		assertStatus(t, w, 503)
+		if got := w.Header().Get("Retry-After"); got != "30" {
+			t.Errorf("Retry-After = %q, want 30", got)
+		}
+	})
+
+	t.Run("503 caps a large Retry-After at 3600", func(t *testing.T) {
+		for ra, want := range map[string]string{"30": "30", "999999": "3600", "3600": "3600"} {
+			m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: 503, RetryAfter: ra}}
+			w := serve(NewProductWorkItemHandler(m), testUser, pwiItemID)
+			assertStatus(t, w, 503)
+			if got := w.Header().Get("Retry-After"); got != want {
+				t.Errorf("RetryAfter %q: header = %q, want %q", ra, got, want)
+			}
+		}
+	})
+
+	t.Run("503 without or with a bad Retry-After sends none", func(t *testing.T) {
+		for _, ra := range []string{"", "soon", "abc", "-1", "-5"} {
+			m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: 503, RetryAfter: ra}}
+			w := serve(NewProductWorkItemHandler(m), testUser, pwiItemID)
+			assertStatus(t, w, 503)
+			if got := w.Header().Get("Retry-After"); got != "" {
+				t.Errorf("RetryAfter %q: header = %q, want none", ra, got)
+			}
+		}
+	})
+
+	t.Run("404, 409 and 403 pass through like the detail route", func(t *testing.T) {
+		for _, code := range []int{404, 409, 403} {
+			content := serve(NewProductWorkItemHandler(&mockProductWorkItemClient{err: &apierror.Error{StatusCode: code}}), testUser, pwiItemID)
+			assertStatus(t, content, code)
+			detailReq := withUserPath("/product-work-items/"+pwiItemID, pwiItemID)
+			detail := httptest.NewRecorder()
+			NewProductWorkItemHandler(&mockProductWorkItemClient{err: &apierror.Error{StatusCode: code}}).GetProductWorkItem(detail, detailReq)
+			if content.Code != detail.Code {
+				t.Errorf("%d: content status %d differs from detail status %d", code, content.Code, detail.Code)
+			}
+		}
+	})
+
+	t.Run("no user is 401 and a bad id is 400 without an upstream call", func(t *testing.T) {
+		m := &mockProductWorkItemClient{resp: []byte(payload)}
+		h := NewProductWorkItemHandler(m)
+		assertStatus(t, serve(h, nil, pwiItemID), http.StatusUnauthorized)
+		assertStatus(t, serve(h, testUser, "not-a-uuid"), http.StatusBadRequest)
+		if len(m.calls) != 0 {
+			t.Errorf("upstream called: %v", m.calls)
+		}
+	})
+}
+
+func TestGetProductWorkItemPassesPendingCommentsThrough(t *testing.T) {
+	const payload = `{"id":"x","pendingComments":[{"commandId":"33333333-3333-3333-3333-333333333333","body":"![z](data:image/png;base64,CCCC) hi","author":"a@example.com","createdOn":"2026-01-01T00:00:00Z","status":"PENDING"}]}`
+	viewer := *testUser
+	viewer.Roles = []string{"test-viewer"}
+	h := NewProductWorkItemHandler(&mockProductWorkItemClient{resp: []byte(payload)}).WithAccessGuard(viewerAccessGuard)
+	r := httptest.NewRequest("GET", "/product-work-items/"+pwiItemID, nil)
+	r.SetPathValue("id", pwiItemID)
+	r = r.WithContext(middleware.WithUserInfo(r.Context(), &viewer))
+	rec := httptest.NewRecorder()
+	h.GetProductWorkItem(rec, r)
+	assertStatus(t, rec, 200)
+	if strings.Contains(rec.Body.String(), "CCCC") {
+		t.Errorf("pending comment body must be redacted for a viewer: %s", rec.Body.String())
+	}
+	for _, want := range []string{`"pendingComments"`, `"status":"PENDING"`, `"author":"a@example.com"`, `hi`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("missing %s in %s", want, rec.Body.String())
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	h.GetProductWorkItem(rec, withUserPath("/product-work-items/"+pwiItemID, pwiItemID))
+	if !strings.Contains(rec.Body.String(), "CCCC") {
+		t.Errorf("a downloader should see the image: %s", rec.Body.String())
+	}
 }

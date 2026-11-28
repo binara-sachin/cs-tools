@@ -852,6 +852,14 @@ func (c *CustomerEntityClient) GetProductWorkItem(ctx context.Context, id string
 	return c.do(ctx, http.MethodGet, fmt.Sprintf("/product-work-items/%s", url.PathEscape(id)), nil)
 }
 
+// GetProductWorkItemContent calls GET /product-work-items/{id}/content on the
+// entity service: the GitHub issue body and conversation, read live from GitHub.
+// Response is returned as raw JSON; a non-2xx status is an *apierror.Error that
+// carries the upstream Retry-After header when there was one.
+func (c *CustomerEntityClient) GetProductWorkItemContent(ctx context.Context, id string) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, fmt.Sprintf("/product-work-items/%s/content", url.PathEscape(id)), nil)
+}
+
 // StreamedAsset is a streamed upstream response body. The caller must close Body.
 type StreamedAsset struct {
 	Body          io.ReadCloser

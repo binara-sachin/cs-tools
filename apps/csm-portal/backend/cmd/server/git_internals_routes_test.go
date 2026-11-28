@@ -65,6 +65,7 @@ func TestProductWorkItemRoutePermissions(t *testing.T) {
 	want := map[string]string{
 		"GET /cases/{id}/product-work-items":                       "handler.PermView",
 		"GET /product-work-items/{id}":                             "handler.PermView",
+		"GET /product-work-items/{id}/content":                     "handler.PermView",
 		"GET /product-work-items/{id}/github-assets":               "handler.PermDownloadAttachment",
 		"POST /product-work-items/search":                          "handler.PermView",
 		"GET /product-work-items/dashboard":                        "handler.PermViewProductDiscussionDashboard",
@@ -125,6 +126,7 @@ func TestProductWorkItemRoutesDoNotConflictInTheRealMux(t *testing.T) {
 		"POST /cases/" + id1 + "/product-work-items/links":                {"POST", "POST /cases/{id}/product-work-items/links"},
 		"DELETE /cases/" + id1 + "/product-work-items/" + id2 + "/link":   {"DELETE", "DELETE /cases/{id}/product-work-items/{workItemId}/link"},
 		"GET /product-work-items/" + id2:                                  {"GET", "GET /product-work-items/{id}"},
+		"GET /product-work-items/" + id2 + "/content":                     {"GET", "GET /product-work-items/{id}/content"},
 		"POST /product-work-items/search":                                 {"POST", "POST /product-work-items/search"},
 		"GET /product-work-items/dashboard":                               {"GET", "GET /product-work-items/dashboard"},
 		"POST /product-work-items/" + id2 + "/comments":                   {"POST", "POST /product-work-items/{id}/comments"},

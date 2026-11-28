@@ -67,6 +67,7 @@ func TestProductWorkItemClientMethods(t *testing.T) {
 		{"create", func() ([]byte, error) { return c.CreateCaseProductWorkItem(ctx, caseID, []byte(body)) }, "POST", "/cases/" + caseID + "/product-work-items", body},
 		{"list", func() ([]byte, error) { return c.ListCaseProductWorkItems(ctx, caseID) }, "GET", "/cases/" + caseID + "/product-work-items", ""},
 		{"get", func() ([]byte, error) { return c.GetProductWorkItem(ctx, itemID) }, "GET", "/product-work-items/" + itemID, ""},
+		{"content", func() ([]byte, error) { return c.GetProductWorkItemContent(ctx, itemID) }, "GET", "/product-work-items/" + itemID + "/content", ""},
 		{"search", func() ([]byte, error) { return c.SearchProductWorkItems(ctx, []byte(body)) }, "POST", "/product-work-items/search", body},
 		{"link", func() ([]byte, error) {
 			_, b, err := c.LinkCaseProductWorkItem(ctx, caseID, []byte(body))
@@ -258,4 +259,31 @@ func TestGetProductWorkItemGitHubAsset(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+}
+
+func TestGetProductWorkItemContentCapturesRetryAfter(t *testing.T) {
+	const itemID = "22222222-2222-2222-2222-222222222222"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"t","token_type":"Bearer","expires_in":3600}`))
+	})
+	mux.HandleFunc("/product-work-items/"+itemID+"/content", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"errorCode":"github_unavailable"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	c := NewCustomerEntityClient(CustomerEntityConfig{BaseURL: srv.URL, TokenURL: srv.URL + "/token", ClientID: "a", ClientSecret: "b"})
+	ctx := WithUserIDToken(context.Background(), "user-token")
+
+	_, err := c.GetProductWorkItemContent(ctx, itemID)
+	var apiErr *apierror.Error
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("err = %v, want *apierror.Error", err)
+	}
+	if apiErr.StatusCode != http.StatusServiceUnavailable || apiErr.RetryAfter != "30" {
+		t.Errorf("StatusCode = %d, RetryAfter = %q, want 503 and 30", apiErr.StatusCode, apiErr.RetryAfter)
+	}
 }

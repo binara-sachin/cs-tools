@@ -7511,6 +7511,7 @@ paths:
         It also carries `description` (the GitHub issue body, verbatim untrusted text or null) and `issueInfo`
         (`product`, `updateLevel`, `wso2CaseId`, `caseNumber`, `publicGitIssue`, `abtTeam`, `openedBy`, each a string or null,
         parsed from the body's footer; the object is null when the body has none), passed through from the entity service.
+        It may also carry `pendingComments` (comments written in the portal and not yet on GitHub, each `{commandId, body, author, createdOn, status}` with `status` `PENDING` or `FAILED`); their bodies are redacted like the conversation.
         Each conversation entry also carries `lastEditedOn` (date-time or null: when the comment was last edited on GitHub), passed through from the entity service.
         Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link.
       operationId: getProductWorkItem
@@ -7563,6 +7564,79 @@ paths:
                 $ref: '#/components/schemas/ErrorPayload'
         "503":
           description: Upstream unavailable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+
+  /product-work-items/{id}/content:
+    get:
+      summary: Get the GitHub issue body and conversation of a product discussion, read live from GitHub.
+      description: |
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). Needs the same permission as `GET /product-work-items/{id}`; the entity service re-checks that the caller is internal.
+        The body is passed through from the entity service. Raw base64 inline images in `description` and in every `conversation[].body` are redacted for a caller without the attachment download permission.
+        When GitHub cannot be reached the entity service answers 503; the backend passes the 503 through and forwards the upstream `Retry-After` header when it is a whole number of seconds (0 or more; a value above 3600 is sent as 3600) and omits it otherwise. A 409 means the discussion's link is not active.
+      operationId: getProductWorkItemContent
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the product discussion work item.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The issue body and conversation.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductWorkItemContent'
+        "400":
+          description: Bad request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "401":
+          description: Unauthorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "403":
+          description: Forbidden (not an internal caller).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "409":
+          description: The discussion's link is not active.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorPayload'
+        "503":
+          description: GitHub or the upstream is unavailable.
+          headers:
+            Retry-After:
+              description: Seconds to wait before retrying, when the entity service sent one.
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -31943,6 +32017,66 @@ components:
         onboardingInProgress:
           type: boolean
           description: The case's project is onboarding. Adds Affected/Onboarding.
+
+    ProductWorkItemContent:
+      type: object
+      description: The GitHub issue body and conversation of a product discussion, read live from GitHub and passed through from the entity service.
+      properties:
+        description:
+          type: string
+          nullable: true
+          description: The issue body as markdown (untrusted text).
+        descriptionEditedOn:
+          type: string
+          format: date-time
+          nullable: true
+        issueInfo:
+          type: object
+          nullable: true
+          additionalProperties: true
+          description: The footer fields parsed from the issue body (product, updateLevel, wso2CaseId, caseNumber, publicGitIssue, abtTeam, openedBy).
+        conversation:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductWorkItemContentComment'
+        conversationTotal:
+          type: integer
+        conversationTruncated:
+          type: boolean
+        fetchedOn:
+          type: string
+          format: date-time
+        stale:
+          type: boolean
+
+    ProductWorkItemContentComment:
+      type: object
+      properties:
+        githubCommentId:
+          type: integer
+          format: int64
+        body:
+          type: string
+        createdOn:
+          type: string
+          format: date-time
+        lastEditedOn:
+          type: string
+          format: date-time
+          nullable: true
+        origin:
+          type: string
+          enum: [PORTAL, GITHUB]
+        authorLogin:
+          type: string
+          nullable: true
+        author:
+          type: string
+          nullable: true
+        commandId:
+          type: string
+          format: uuid
+          nullable: true
 
     ProductWorkItemPassthrough:
       type: object

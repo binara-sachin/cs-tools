@@ -232,6 +232,7 @@ func mapUpstreamErrorEnvelope(w http.ResponseWriter, err error, fallbackMsg stri
 type productWorkItemClient interface {
 	ListCaseProductWorkItems(ctx context.Context, caseID string) ([]byte, error)
 	GetProductWorkItem(ctx context.Context, id string) ([]byte, error)
+	GetProductWorkItemContent(ctx context.Context, id string) ([]byte, error)
 	SearchProductWorkItems(ctx context.Context, body []byte) ([]byte, error)
 	GetProductDiscussionDashboard(ctx context.Context, query url.Values) ([]byte, error)
 	LinkCaseProductWorkItem(ctx context.Context, caseID string, body []byte) (int, []byte, error)
@@ -334,7 +335,48 @@ func (h *ProductWorkItemHandler) GetProductWorkItem(w http.ResponseWriter, r *ht
 	writeJSON(w, http.StatusOK, result)
 }
 
+// GetProductWorkItemContent handles GET /product-work-items/{id}/content: the
+// GitHub issue body and conversation, which the entity service reads live from
+// GitHub. The body is passed through as raw JSON, so the same byte-level
+// inline-image redaction covers the description and every comment body. A 503
+// (GitHub unavailable) stays a 503 and carries the upstream Retry-After when it
+// is a whole number of seconds from 0 up (a value above 3600 is sent as 3600).
+func (h *ProductWorkItemHandler) GetProductWorkItemContent(w http.ResponseWriter, r *http.Request) {
+	user := middleware.UserInfoFromContext(r.Context())
+	if user == nil {
+		writeError(w, http.StatusUnauthorized, ErrMsgUnauthorized)
+		return
+	}
+	id := r.PathValue("id")
+	if !uuidRe.MatchString(id) {
+		writeError(w, http.StatusBadRequest, ErrMsgInvalidUUID)
+		return
+	}
+	result, err := h.entity.GetProductWorkItemContent(r.Context(), id)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "entity GetProductWorkItemContent failed", "userID", user.UserID, "id", id, "err", err)
+		var apiErr *apierror.Error
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusServiceUnavailable {
+			if secs, convErr := strconv.Atoi(strings.TrimSpace(apiErr.RetryAfter)); convErr == nil && secs >= 0 {
+				if secs > maxRetryAfterSeconds {
+					secs = maxRetryAfterSeconds
+				}
+				w.Header().Set("Retry-After", strconv.Itoa(secs))
+			}
+		}
+		mapUpstreamErrorGeneric(w, err, "Failed to retrieve product discussion content.")
+		return
+	}
+	if shouldRedactInlineImages(h.access, user.Roles) {
+		result = redactRawBase64Images(result)
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 const (
+	// maxRetryAfterSeconds caps the forwarded Retry-After (one hour).
+	maxRetryAfterSeconds = 3600
+
 	// maxGitHubAssetBytes is the largest asset streamed to the browser (25 MB).
 	maxGitHubAssetBytes = 26214400
 	// gitHubAssetTimeout bounds the upstream call and the copy. It stays inside the

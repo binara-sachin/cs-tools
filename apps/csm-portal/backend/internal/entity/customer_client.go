@@ -187,7 +187,7 @@ func (c *CustomerEntityClient) doStatus(ctx context.Context, method, path string
 		if len(excerpt) > maxEntityErrBody {
 			excerpt = excerpt[:maxEntityErrBody]
 		}
-		return resp.StatusCode, nil, &apierror.Error{StatusCode: resp.StatusCode, Body: string(excerpt)}
+		return resp.StatusCode, nil, &apierror.Error{StatusCode: resp.StatusCode, Body: string(excerpt), RetryAfter: resp.Header.Get("Retry-After")}
 	}
 
 	return resp.StatusCode, respBody, nil
