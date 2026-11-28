@@ -341,6 +341,9 @@ func (h *ProductWorkItemHandler) GetProductWorkItem(w http.ResponseWriter, r *ht
 // inline-image redaction covers the description and every comment body. A 503
 // (GitHub unavailable) stays a 503 and carries the upstream Retry-After when it
 // is a whole number of seconds from 0 up (a value above 3600 is sent as 3600).
+// The entity service's errorCode passes through on 404 (github_issue_not_found),
+// 409 (link_not_active, with its message) and 503 (github_unavailable), kept only
+// when it is a plain lower-case name; every other status maps generically.
 func (h *ProductWorkItemHandler) GetProductWorkItemContent(w http.ResponseWriter, r *http.Request) {
 	user := middleware.UserInfoFromContext(r.Context())
 	if user == nil {
@@ -364,7 +367,22 @@ func (h *ProductWorkItemHandler) GetProductWorkItemContent(w http.ResponseWriter
 				w.Header().Set("Retry-After", strconv.Itoa(secs))
 			}
 		}
-		mapUpstreamErrorGeneric(w, err, "Failed to retrieve product discussion content.")
+		const fallback = "Failed to retrieve product discussion content."
+		switch {
+		case apiErr == nil:
+			mapUpstreamErrorGeneric(w, err, fallback)
+		case apiErr.StatusCode == http.StatusConflict:
+			// link_not_active: the envelope's message and errorCode reach the webapp.
+			mapUpstreamErrorEnvelope(w, err, fallback)
+		case apiErr.StatusCode == http.StatusNotFound:
+			// github_issue_not_found: fixed message, plain errorCode only.
+			writeErrorCode(w, http.StatusNotFound, ErrMsgNotFound, upstreamErrorCode(apiErr.Body))
+		case apiErr.StatusCode == http.StatusServiceUnavailable:
+			// github_unavailable: fixed message, plain errorCode only.
+			writeErrorCode(w, http.StatusServiceUnavailable, fallback, upstreamErrorCode(apiErr.Body))
+		default:
+			mapUpstreamErrorGeneric(w, err, fallback)
+		}
 		return
 	}
 	if shouldRedactInlineImages(h.access, user.Roles) {

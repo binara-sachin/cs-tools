@@ -7503,16 +7503,13 @@ paths:
 
   /product-work-items/{id}:
     get:
-      summary: Get one product discussion with its conversation and status history.
+      summary: Get one product discussion with its status history and pending comments.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Raw base64 inline images in the response (the conversation and the description) are redacted for a caller
-        without the attachment download permission.
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. Raw base64 inline images in the response (the `pendingComments` bodies) are redacted for a caller
+        without the attachment download permission. The GitHub issue body and conversation are not part of this response; read them with `GET /product-work-items/{id}/content`.
         The issue carries `sla`, `responseSla` and `nonStandardColumn` as in `GET /cases/{id}/product-work-items`.
-        It also carries `description` (the GitHub issue body, verbatim untrusted text or null) and `issueInfo`
-        (`product`, `updateLevel`, `wso2CaseId`, `caseNumber`, `publicGitIssue`, `abtTeam`, `openedBy`, each a string or null,
-        parsed from the body's footer; the object is null when the body has none), passed through from the entity service.
-        It may also carry `pendingComments` (comments written in the portal and not yet on GitHub, each `{commandId, body, author, createdOn, status}` with `status` `PENDING` or `FAILED`); their bodies are redacted like the conversation.
-        Each conversation entry also carries `lastEditedOn` (date-time or null: when the comment was last edited on GitHub), passed through from the entity service.
+        It carries `pendingComments[]` (comments written in the portal and not yet on GitHub, each `{commandId, body, author, createdOn, status}` with `status` one of `PENDING`, `FAILED` or `CANCELLED`); their bodies are redacted for a caller without the attachment download permission.
+        Each entry of `commands[]` may carry `githubCommentId` (number, optional: the GitHub comment the command produced or targets). There is no `commentId` on a command.
         Also, every issue carries `linkedCases` (the active links, the originating case first, each `{id, number, linkSource, linkedOn, originating}`) and `resolvedOrClosed`; `case`, `linkSource` and `linkedOn` are the originating link.
       operationId: getProductWorkItem
       security:
@@ -7576,6 +7573,7 @@ paths:
         Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). Needs the same permission as `GET /product-work-items/{id}`; the entity service re-checks that the caller is internal.
         The body is passed through from the entity service. Raw base64 inline images in `description` and in every `conversation[].body` are redacted for a caller without the attachment download permission.
         When GitHub cannot be reached the entity service answers 503; the backend passes the 503 through and forwards the upstream `Retry-After` header when it is a whole number of seconds (0 or more; a value above 3600 is sent as 3600) and omits it otherwise. A 409 means the discussion's link is not active.
+        Errors from the entity service pass through with their `errorCode` (see `ErrorPayload`) on three statuses: 404 `github_issue_not_found` (the issue no longer exists on GitHub), 409 `link_not_active` (the discussion's GitHub link is not active; `message` names the link state) and 503 `github_unavailable`. A 404 or 503 carries a fixed `message`; a 409 carries the upstream `message` only when it is a proper error envelope. Any other status keeps the generic message and no `errorCode`.
       operationId: getProductWorkItemContent
       security:
         - bearerAuth: []
@@ -7613,13 +7611,13 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorPayload'
         "404":
-          description: Not found.
+          description: Not found. `errorCode` `github_issue_not_found` when the issue no longer exists on GitHub; without it, the discussion itself was not found.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorPayload'
         "409":
-          description: The discussion's link is not active.
+          description: The discussion's GitHub link is not active (`errorCode` `link_not_active`; `message` names the link state).
           content:
             application/json:
               schema:
@@ -7631,7 +7629,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorPayload'
         "503":
-          description: GitHub or the upstream is unavailable.
+          description: GitHub or the upstream is unavailable (`errorCode` `github_unavailable` when the entity service names it).
           headers:
             Retry-After:
               description: Seconds to wait before retrying, when the entity service sent one.
@@ -7894,7 +7892,7 @@ paths:
     post:
       summary: Add a portal comment to a product discussion.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"body":"text"}` (1 to 60000 characters after trimming). Answers `{comment, command}`. 409 `link_inactive` or `discussion_closed` (the issue is closed; re-open it first). Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"body":"text"}` (1 to 60000 characters after trimming). Answers `{pendingComment, command}` (`pendingComment` is optional and absent when the command has none). 409 `link_inactive` or `discussion_closed` (the issue is closed; re-open it first). Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
       operationId: commentProductWorkItem
       security:
         - bearerAuth: []

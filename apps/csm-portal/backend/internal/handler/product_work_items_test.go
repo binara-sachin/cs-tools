@@ -1047,6 +1047,52 @@ func TestGetProductWorkItemContent(t *testing.T) {
 		}
 	})
 
+	t.Run("error codes pass through on 409, 404 and 503", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			err    *apierror.Error
+			status int
+			code   string
+			msg    string
+		}{
+			{"409 link_not_active", &apierror.Error{StatusCode: 409, Body: `{"message":"the GitHub link is unlinked","errorCode":"link_not_active"}`}, 409, "link_not_active", "the GitHub link is unlinked"},
+			{"404 github_issue_not_found", &apierror.Error{StatusCode: 404, Body: `{"message":"internal detail","errorCode":"github_issue_not_found"}`}, 404, "github_issue_not_found", ErrMsgNotFound},
+			{"503 github_unavailable", &apierror.Error{StatusCode: 503, Body: `{"message":"internal detail","errorCode":"github_unavailable"}`, RetryAfter: "30"}, 503, "github_unavailable", "Failed to retrieve product discussion content."},
+			{"409 with an HTML body shows no raw text", &apierror.Error{StatusCode: 409, Body: `<html>secret</html>`}, 409, "", "The request conflicts with the current state."},
+			{"404 with an unsafe code drops it", &apierror.Error{StatusCode: 404, Body: `{"errorCode":"<b>Bad</b>"}`}, 404, "", ErrMsgNotFound},
+		}
+		for _, tc := range cases {
+			w := serve(NewProductWorkItemHandler(&mockProductWorkItemClient{err: tc.err}), testUser, pwiItemID)
+			assertStatus(t, w, tc.status)
+			var b map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &b); err != nil {
+				t.Fatalf("%s: body %q: %v", tc.name, w.Body.String(), err)
+			}
+			if got, _ := b["errorCode"].(string); got != tc.code {
+				t.Errorf("%s: errorCode = %q, want %q", tc.name, got, tc.code)
+			}
+			if got, _ := b["message"].(string); got != tc.msg {
+				t.Errorf("%s: message = %q, want %q", tc.name, got, tc.msg)
+			}
+			if strings.Contains(w.Body.String(), "secret") || strings.Contains(w.Body.String(), "internal detail") {
+				t.Errorf("%s: upstream text leaked: %s", tc.name, w.Body.String())
+			}
+		}
+		w := serve(NewProductWorkItemHandler(&mockProductWorkItemClient{err: cases[2].err}), testUser, pwiItemID)
+		if got := w.Header().Get("Retry-After"); got != "30" {
+			t.Errorf("Retry-After = %q, want 30", got)
+		}
+	})
+
+	t.Run("an upstream 500 stays generic and carries no code", func(t *testing.T) {
+		m := &mockProductWorkItemClient{err: &apierror.Error{StatusCode: 500, Body: `{"message":"boom","errorCode":"link_not_active"}`}}
+		w := serve(NewProductWorkItemHandler(m), testUser, pwiItemID)
+		assertStatus(t, w, 500)
+		if strings.Contains(w.Body.String(), "errorCode") || strings.Contains(w.Body.String(), "boom") {
+			t.Errorf("500 must be generic: %s", w.Body.String())
+		}
+	})
+
 	t.Run("no user is 401 and a bad id is 400 without an upstream call", func(t *testing.T) {
 		m := &mockProductWorkItemClient{resp: []byte(payload)}
 		h := NewProductWorkItemHandler(m)
