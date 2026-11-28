@@ -54,9 +54,6 @@ type fakePDRepo struct {
 	activeLink  string                                  // ActiveLinkID's answer: "" = no active link to the case
 	target      *repository.ProductDiscussionLinkTarget // LinkTarget's answer; nil = open, ACTIVE, no labels
 	targetErr   error
-	contains    bool   // ContainsText's answer
-	containsAt  string // when set, ContainsText is true only for exactly this text
-	containsErr error
 	linkCalls   []string // "workItemID->caseID"
 	registerErr error
 	registered  []repository.ManualRegisterParams
@@ -117,12 +114,6 @@ func (f *fakePDRepo) LinkTarget(_ context.Context, wi string) (repository.Produc
 	}
 	return repository.ProductDiscussionLinkTarget{WorkItemID: wi, Number: "PD0000001", Owner: "example-org", Repository: "is",
 		IssueNumber: 42, LinkState: "ACTIVE", Labels: []string{}}, nil
-}
-func (f *fakePDRepo) ContainsText(_ context.Context, _, text string) (bool, error) {
-	if f.containsAt != "" {
-		return text == f.containsAt, f.containsErr
-	}
-	return f.contains, f.containsErr
 }
 func (f *fakePDRepo) RegisterManualProductDiscussion(_ context.Context, p repository.ManualRegisterParams) (string, error) {
 	f.registered = append(f.registered, p)
@@ -523,26 +514,14 @@ func TestProductDiscussionLink_PassesTheCreationClaimWindow(t *testing.T) {
 	}
 }
 
-func TestProductDiscussionGet_ParsesTheIssueInfoFromTheDescription(t *testing.T) {
+// Get returns the repository's detail with the standing applied: the issue body and the
+// conversation are not part of it (they are read from GitHub), pending comments are.
+func TestProductDiscussionGet_ReturnsThePendingComments(t *testing.T) {
 	e := newPDEnv()
-	svc := e.svc
-	body := "Why.\n\nProduct : is-7.0.0\nUpdate level : undefined\nOpened by : a@wso2.com"
-	e.repo.detail = domain.ProductDiscussionDetail{Description: &body}
-	d, err := svc.Get(pwCtx(), pdItem1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Description == nil || *d.Description != body {
-		t.Errorf("description = %v, want it verbatim", d.Description)
-	}
-	if d.IssueInfo == nil || d.IssueInfo.Product == nil || *d.IssueInfo.Product != "is-7.0.0" || d.IssueInfo.UpdateLevel != nil ||
-		d.IssueInfo.OpenedBy == nil || *d.IssueInfo.OpenedBy != "a@wso2.com" {
-		t.Errorf("issueInfo = %+v", d.IssueInfo)
-	}
-	e.repo.detail = domain.ProductDiscussionDetail{}
-	d, err = svc.Get(pwCtx(), pdItem1)
-	if err != nil || d.Description != nil || d.IssueInfo != nil {
-		t.Errorf("no body: description=%v issueInfo=%v err=%v", d.Description, d.IssueInfo, err)
+	e.repo.detail = domain.ProductDiscussionDetail{PendingComments: []domain.ProductDiscussionPendingComment{{CommandID: "c1", Body: "hi", Status: "FAILED"}}}
+	d, err := e.svc.Get(pwCtx(), pdItem1)
+	if err != nil || len(d.PendingComments) != 1 || d.PendingComments[0].Body != "hi" {
+		t.Fatalf("detail = %+v err=%v", d, err)
 	}
 }
 

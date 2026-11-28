@@ -159,7 +159,7 @@ func (e *pwcEnv) enqueue(kind string) repository.GitHubCommand {
 
 func (e *pwcEnv) comment(text string) repository.PortalCommentResult {
 	e.t.Helper()
-	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: e.wi1, Content: text, GitHubBody: "**A** (CS) wrote:\n\n" + text, RequestedBy: "a@wso2.com"})
+	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: e.wi1, Text: text, GitHubBody: "**A** (CS) wrote:\n\n" + text, RequestedBy: "a@wso2.com"})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -197,13 +197,46 @@ func (e *pwcEnv) makeDue(id string) {
 	e.exec(`UPDATE github_command SET next_attempt_on = NOW() - interval '1 second' WHERE id = $1::uuid`, id)
 }
 
-func (e *pwcEnv) refGitHubID(commentID string) *int64 {
+// githubID is the github_comment_id of a command, nil while NULL.
+func (e *pwcEnv) githubID(commandID string) *int64 {
 	e.t.Helper()
 	var id *int64
-	if err := e.pool.QueryRow(context.Background(), `SELECT github_comment_id FROM comment_github_ref WHERE comment_id = $1::uuid`, commentID).Scan(&id); err != nil {
+	if err := e.pool.QueryRow(context.Background(), `SELECT github_comment_id FROM github_command WHERE id = $1::uuid`, commandID).Scan(&id); err != nil {
 		e.t.Fatal(err)
 	}
 	return id
+}
+
+// payloadHas reports which of body, text and bodySha256 the command's payload holds.
+func (e *pwcEnv) payloadHas(commandID string) (body, text, hash bool) {
+	e.t.Helper()
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT payload ? 'body', payload ? 'text', payload ? 'bodySha256' FROM github_command WHERE id = $1::uuid`, commandID).Scan(&body, &text, &hash); err != nil {
+		e.t.Fatal(err)
+	}
+	return
+}
+
+// contentChanged reports whether the work item's link has content_changed_on set.
+func (e *pwcEnv) contentChanged() bool {
+	e.t.Helper()
+	var ok bool
+	if err := e.pool.QueryRow(context.Background(), `SELECT content_changed_on IS NOT NULL FROM github_issue_link WHERE work_item_id = $1::uuid`, e.wi1).Scan(&ok); err != nil {
+		e.t.Fatal(err)
+	}
+	return ok
+}
+
+// wantCleanDelivered asserts a delivered ADD_COMMENT: its GitHub comment id is set,
+// body and text are gone, the body hash stays.
+func (e *pwcEnv) wantCleanDelivered(id string, githubID int64) {
+	e.t.Helper()
+	if got := e.githubID(id); got == nil || *got != githubID {
+		e.t.Errorf("github_comment_id = %v, want %d", got, githubID)
+	}
+	if body, text, hash := e.payloadHas(id); body || text || !hash {
+		e.t.Errorf("payload after delivery: body=%v text=%v bodySha256=%v, want false false true", body, text, hash)
+	}
 }
 
 func TestProductDiscussionCommands_AddCommentSuccess(t *testing.T) {
@@ -220,8 +253,12 @@ func TestProductDiscussionCommands_AddCommentSuccess(t *testing.T) {
 	if r.status != "DELIVERED" || r.attempts != 1 {
 		t.Fatalf("row = %+v", r)
 	}
-	if id := e.refGitHubID(res.Comment.ID); id == nil || *id != 777 {
-		t.Errorf("ref id = %v", id)
+	e.wantCleanDelivered(res.Command.ID, 777)
+	if !e.contentChanged() {
+		t.Error("content_changed_on not stamped by the delivery")
+	}
+	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = '` + e.wi1 + `'`); n != 0 {
+		t.Errorf("%d comment rows, want none", n)
 	}
 	if got := e.eng.bodyOf("POST", pwcComments); !strings.Contains(got, `**A** (CS) wrote:\n\nhello`) {
 		t.Errorf("posted body = %s", got)
@@ -234,24 +271,25 @@ func TestProductDiscussionCommands_AddCommentSuccess(t *testing.T) {
 	if e.eng.count("POST", pwcComments) != 1 {
 		t.Error("a delivered comment was posted again")
 	}
-	// The detail read shows delivery and the command.
+	// The detail read lists the command with its GitHub id and no pending comment.
 	d, err := repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi1)
-	if err != nil || len(d.Conversation) != 1 || d.Conversation[0].Delivery == nil || *d.Conversation[0].Delivery != "DELIVERED" ||
-		d.Conversation[0].CommandID == nil || *d.Conversation[0].CommandID != res.Command.ID || len(d.Commands) != 1 || d.Commands[0].Status != "DELIVERED" {
-		t.Fatalf("detail: %+v %+v %v", d.Conversation, d.Commands, err)
+	if err != nil || len(d.PendingComments) != 0 || d.PendingComments == nil || len(d.Commands) != 1 || d.Commands[0].Status != "DELIVERED" ||
+		d.Commands[0].GitHubCommentID == nil || *d.Commands[0].GitHubCommentID != 777 {
+		t.Fatalf("detail: %+v %+v %v", d.PendingComments, d.Commands, err)
 	}
 }
 
 func TestProductDiscussionCommands_AddCommentAlreadyAdoptedIsNotPosted(t *testing.T) {
 	e := pwcSetup(t)
 	res := e.comment("echoed first")
-	if set, err := e.repo.SetPortalCommentGitHubID(e.ctx, res.Comment.ID, 555, "someone", nil); err != nil || !set {
-		t.Fatalf("set: %v %v", set, err)
-	}
+	// An echo adopted it while it was still queued (the adoption itself is tested in the
+	// repository); the worker finds the id and does not post.
+	e.exec(`UPDATE github_command SET github_comment_id = 555 WHERE id = $1::uuid`, res.Command.ID)
 	e.run()
 	if r := e.row(res.Command.ID); r.status != "DELIVERED" || r.attempts != 0 {
 		t.Errorf("row = %+v", r)
 	}
+	e.wantCleanDelivered(res.Command.ID, 555)
 	if e.eng.total() != 0 {
 		t.Errorf("%d calls made for an adopted comment", e.eng.total())
 	}
@@ -278,9 +316,7 @@ func TestProductDiscussionCommands_AmbiguousFailureThenLookupPreventsADuplicate(
 	if n := e.eng.count("POST", pwcComments); n != 1 {
 		t.Errorf("posted %d times, want exactly the one failed attempt", n)
 	}
-	if id := e.refGitHubID(res.Comment.ID); id == nil || *id != 888 {
-		t.Errorf("ref id = %v", id)
-	}
+	e.wantCleanDelivered(res.Command.ID, 888)
 	if q := e.eng.calls[len(e.eng.calls)-1].query; !strings.Contains(q, "since=") {
 		t.Errorf("lookup query = %q", q)
 	}
@@ -296,9 +332,7 @@ func TestProductDiscussionCommands_AmbiguousFailureThenLookupPreventsADuplicate(
 	if r := e.row(res2.Command.ID); r.status != "DELIVERED" {
 		t.Errorf("second comment: %+v", r)
 	}
-	if id := e.refGitHubID(res2.Comment.ID); id == nil || *id != 999 {
-		t.Errorf("second ref id = %v", id)
-	}
+	e.wantCleanDelivered(res2.Command.ID, 999)
 }
 
 func TestProductDiscussionCommands_PermanentAndRetryableFailures(t *testing.T) {
@@ -309,6 +343,9 @@ func TestProductDiscussionCommands_PermanentAndRetryableFailures(t *testing.T) {
 	r := e.row(res.Command.ID)
 	if r.status != "FAILED" || r.attempts != 1 || r.ghStatus == nil || *r.ghStatus != 404 || strings.Contains(r.lastError, "secret") || len(r.lastError) > 300 {
 		t.Fatalf("permanent: %+v", r)
+	}
+	if body, text, _ := e.payloadHas(res.Command.ID); !body || !text {
+		t.Errorf("a FAILED comment lost its payload: body=%v text=%v", body, text)
 	}
 
 	// 429 with Retry-After: rescheduled no sooner than GitHub said.
@@ -543,9 +580,7 @@ func TestProductDiscussionCommands_RetriedCommentLooksBeforePostingAgain(t *test
 	if n := e.eng.count("POST", pwcComments); n != 1 {
 		t.Errorf("posted %d times: a retried comment was duplicated", n)
 	}
-	if id := e.refGitHubID(res.Comment.ID); id == nil || *id != 4711 {
-		t.Errorf("ref id = %v", id)
-	}
+	e.wantCleanDelivered(res.Command.ID, 4711)
 }
 
 func TestProductDiscussionCommands_LookupWindowIsWidenedForClockSkew(t *testing.T) {
@@ -632,7 +667,7 @@ func TestProductDiscussionCommands_OutcomeIsRecordedAfterTheRunTimedOut(t *testi
 	}
 }
 
-func TestProductDiscussionCommands_CancelledCommentShowsDelivery(t *testing.T) {
+func TestProductDiscussionCommands_CancelledCommentKeepsItsTextAndIsListed(t *testing.T) {
 	e := pwcSetup(t)
 	res := e.comment("never sent")
 	e.exec(`UPDATE github_issue_link SET link_state = 'DELETED' WHERE work_item_id = $1::uuid`, e.wi1)
@@ -641,8 +676,15 @@ func TestProductDiscussionCommands_CancelledCommentShowsDelivery(t *testing.T) {
 		t.Fatalf("row = %+v", r)
 	}
 	d, err := repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi1)
-	if err != nil || len(d.Conversation) != 1 || d.Conversation[0].Delivery == nil || *d.Conversation[0].Delivery != "CANCELLED" {
-		t.Fatalf("conversation = %+v %v", d.Conversation, err)
+	if err != nil || len(d.PendingComments) != 1 || d.PendingComments[0].Status != "CANCELLED" || d.PendingComments[0].Body != "never sent" ||
+		d.PendingComments[0].CommandID != res.Command.ID || d.PendingComments[0].Author != "a@wso2.com" {
+		t.Fatalf("pending comments = %+v %v", d.PendingComments, err)
+	}
+	if body, text, _ := e.payloadHas(res.Command.ID); !body || !text {
+		t.Errorf("a cancelled comment lost body=%v text=%v", !body, !text)
+	}
+	if got := e.githubID(res.Command.ID); got != nil {
+		t.Errorf("cancelled command has a github id %d", *got)
 	}
 	if len(d.Commands) != 1 || d.Commands[0].LastError == nil || *d.Commands[0].LastError == "" {
 		t.Errorf("commands = %+v", d.Commands)
@@ -740,5 +782,74 @@ func TestProductDiscussionCommands_BoardMoveDropsCachedIdsOnGitHub422(t *testing
 	}
 	if lastBody != `{"fields":[{"id":11,"value":"o9"}]}` {
 		t.Errorf("last patch body = %s", lastBody)
+	}
+}
+
+// The detail lists the portal comments that are not on GitHub: PENDING, FAILED and
+// (within 7 days) CANCELLED commands, oldest first, with the user's own text; a DELIVERED
+// one is not listed. The removed content fields are not in the JSON.
+func TestProductDiscussionCommands_DetailListsPendingCommentsOldestFirst(t *testing.T) {
+	e := pwcSetup(t)
+	pdRepo := repository.NewProductDiscussionRepository(repository.NewScoped(e.pool))
+	d, err := pdRepo.GetDetail(e.ctx, e.wi1)
+	if err != nil || d.PendingComments == nil || len(d.PendingComments) != 0 {
+		t.Fatalf("empty detail: %+v %v", d.PendingComments, err)
+	}
+	raw, _ := json.Marshal(d)
+	if !strings.Contains(string(raw), `"pendingComments":[]`) {
+		t.Errorf("pendingComments is not an empty array: %s", raw)
+	}
+	for _, k := range []string{`"description"`, `"issueInfo"`, `"conversation"`, `"conversationTruncated"`} {
+		if strings.Contains(string(raw), k) {
+			t.Errorf("detail JSON has %s", k)
+		}
+	}
+
+	pending := e.comment("one pending")
+	failed := e.comment("two failed")
+	cancelled := e.comment("three cancelled")
+	oldCancelled := e.comment("four cancelled long ago")
+	delivered := e.comment("five delivered")
+	e.exec(`UPDATE github_command SET created_on = NOW() - interval '5 hours' WHERE id = $1::uuid`, pending.Command.ID)
+	e.exec(`UPDATE github_command SET created_on = NOW() - interval '4 hours', status = 'FAILED' WHERE id = $1::uuid`, failed.Command.ID)
+	e.exec(`UPDATE github_command SET created_on = NOW() - interval '3 hours', status = 'CANCELLED', updated_on = NOW() - interval '6 days' WHERE id = $1::uuid`, cancelled.Command.ID)
+	e.exec(`UPDATE github_command SET created_on = NOW() - interval '2 hours', status = 'CANCELLED', updated_on = NOW() - interval '8 days' WHERE id = $1::uuid`, oldCancelled.Command.ID)
+	if ok, err := e.repo.MarkCommentDelivered(e.ctx, delivered.Command.ID, 1, 4040); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	d, err = pdRepo.GetDetail(e.ctx, e.wi1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, p := range d.PendingComments {
+		got = append(got, p.Status+":"+p.Body)
+		if p.Author != "a@wso2.com" || p.CreatedOn.IsZero() || p.CommandID == "" {
+			t.Errorf("pending comment = %+v", p)
+		}
+	}
+	want := "PENDING:one pending,FAILED:two failed,CANCELLED:three cancelled"
+	if strings.Join(got, ",") != want {
+		t.Errorf("pending comments = %v, want %s", got, want)
+	}
+	for _, p := range d.PendingComments {
+		if strings.Contains(p.Body, "wrote:") {
+			t.Errorf("the attribution line is in the listed text: %q", p.Body)
+		}
+	}
+	var delivery *int64
+	for _, c := range d.Commands {
+		if c.ID == delivered.Command.ID {
+			delivery = c.GitHubCommentID
+		}
+	}
+	if delivery == nil || *delivery != 4040 {
+		t.Errorf("commands[].githubCommentId = %v", delivery)
+	}
+
+	// A row queued before the payload carried the text falls back to the body.
+	e.exec(`UPDATE github_command SET payload = jsonb_build_object('body', 'legacy body') WHERE id = $1::uuid`, pending.Command.ID)
+	if d, err = pdRepo.GetDetail(e.ctx, e.wi1); err != nil || d.PendingComments[0].Body != "legacy body" {
+		t.Errorf("legacy row: %+v %v", d.PendingComments, err)
 	}
 }

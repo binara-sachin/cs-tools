@@ -30,9 +30,6 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/validate"
 )
 
-// maxProductDiscussionConversation caps the comments GetDetail returns (the latest).
-const maxProductDiscussionConversation = 200
-
 // productDiscussionOriginLinkJoinFor is the lateral join that picks the originating
 // active AFFECTS link of the product discussion wiAlias names, as alias l: the CREATION
 // link, else the earliest active one. Every reader of the originating case uses
@@ -180,10 +177,6 @@ type ProductDiscussionRepository interface {
 	// LinkTarget reads what a link to a case checks about a product discussion; 404
 	// unless the work item is a product discussion.
 	LinkTarget(ctx context.Context, workItemID string) (ProductDiscussionLinkTarget, error)
-	// ContainsText reports whether text occurs verbatim in the discussion's
-	// description or in any non-deleted comment; 404 unless the work item is a
-	// product discussion.
-	ContainsText(ctx context.Context, id, text string) (bool, error)
 	// RegisterManualProductDiscussion writes a product discussion, its GitHub link and a MANUAL
 	// case link in one transaction. ErrGitHubIssueAlreadyLinked when the issue got a
 	// link first.
@@ -281,51 +274,41 @@ func (r *productDiscussionRepo) GetDetail(ctx context.Context, id string) (domai
 		return d, err
 	}
 	err = r.db.QueryRow(ctx, `
-		SELECT pd.opened_by_email, pd.abt_team, pd.public_issue_url, wi.created_on, g.last_synced_on, wi.description
+		SELECT pd.opened_by_email, pd.abt_team, pd.public_issue_url, wi.created_on, g.last_synced_on
 		  FROM work_item wi
 		  JOIN product_discussion pd ON pd.id = wi.id
 		  JOIN github_issue_link g ON g.work_item_id = wi.id
-		 WHERE wi.id = $1::uuid`, id).Scan(&d.OpenedByEmail, &d.ABTTeam, &d.PublicIssueURL, &d.CreatedOn, &d.LastSyncedOn, &d.Description)
+		 WHERE wi.id = $1::uuid`, id).Scan(&d.OpenedByEmail, &d.ABTTeam, &d.PublicIssueURL, &d.CreatedOn, &d.LastSyncedOn)
 	if err != nil {
 		return d, fmt.Errorf("get product discussion extension: %w", err)
 	}
 
-	// The latest comments, oldest first. A comment deleted in the portal or on
-	// GitHub is not part of the conversation.
-	crows, err := r.db.Query(ctx, `
-		SELECT id, type, author, content, created_on, last_edited_at, origin, github_comment_id, author_login, delivery, command_id FROM (
-		  SELECT c.id::TEXT AS id, c.type::TEXT AS type, c.created_by AS author, COALESCE(c.content, '') AS content, c.created_on, c.last_edited_at,
-		         ref.origin, ref.github_comment_id, ref.author_login,
-		         CASE WHEN ref.origin = 'PORTAL' AND gc.status IN ('PENDING', 'DELIVERED', 'FAILED', 'CANCELLED') THEN gc.status END AS delivery,
-		         CASE WHEN ref.origin = 'PORTAL' THEN gc.id::TEXT END AS command_id
-		    FROM comment c
-		    LEFT JOIN comment_github_ref ref ON ref.comment_id = c.id
-		    LEFT JOIN LATERAL (SELECT g2.id, g2.status FROM github_command g2
-		                        WHERE g2.comment_id = c.id AND g2.kind = 'ADD_COMMENT'
-		                        ORDER BY g2.created_on DESC, g2.id DESC LIMIT 1) gc ON TRUE
-		   WHERE c.work_item_id = $1::uuid AND c.deleted_at IS NULL AND ref.deleted_on IS NULL
-		   ORDER BY c.created_on DESC, c.id DESC
-		   LIMIT $2) latest
-		ORDER BY created_on ASC, id ASC`, id, maxProductDiscussionConversation+1)
+	// The portal comments that are not on GitHub: an unsent, failed or (recently)
+	// cancelled ADD_COMMENT command. A delivered one is on GitHub, not here.
+	prows, err := r.db.Query(ctx, `
+		SELECT `+githubCommandColumns+` FROM github_command
+		 WHERE work_item_id = $1::uuid AND kind = 'ADD_COMMENT'
+		   AND (status IN ('PENDING', 'FAILED')
+		        OR (status = 'CANCELLED' AND updated_on > NOW() - make_interval(secs => $2::int)))
+		 ORDER BY created_on ASC, id ASC`, id, int(cancelledCommentShownFor.Seconds()))
 	if err != nil {
-		return d, fmt.Errorf("list product discussion conversation: %w", err)
+		return d, fmt.Errorf("list product discussion pending comments: %w", err)
 	}
-	defer crows.Close()
-	d.Conversation = []domain.ProductDiscussionComment{}
-	for crows.Next() {
-		var c domain.ProductDiscussionComment
-		if err := crows.Scan(&c.ID, &c.Type, &c.Author, &c.Body, &c.CreatedOn, &c.LastEditedOn, &c.Origin, &c.GitHubCommentID, &c.AuthorLogin, &c.Delivery, &c.CommandID); err != nil {
-			return d, fmt.Errorf("scan product discussion comment: %w", err)
+	defer prows.Close()
+	d.PendingComments = []domain.ProductDiscussionPendingComment{}
+	for prows.Next() {
+		c, err := scanGitHubCommand(prows)
+		if err != nil {
+			return d, fmt.Errorf("scan product discussion pending comment: %w", err)
 		}
-		d.Conversation = append(d.Conversation, c)
+		if pc := c.PendingComment(); pc != nil {
+			d.PendingComments = append(d.PendingComments, *pc)
+		}
 	}
-	if err := crows.Err(); err != nil {
+	if err := prows.Err(); err != nil {
 		return d, err
 	}
-	if len(d.Conversation) > maxProductDiscussionConversation {
-		d.ConversationTruncated = true
-		d.Conversation = d.Conversation[1:] // the extra, oldest row
-	}
+	prows.Close()
 
 	erows, err := r.db.Query(ctx, `
 		SELECT id::TEXT, from_status, to_status, waits_on, occurred_at, actor, source, raw_status
@@ -614,27 +597,6 @@ func (r *productDiscussionRepo) LinkTarget(ctx context.Context, workItemID strin
 		}
 	}
 	return t, nil
-}
-
-func (r *productDiscussionRepo) ContainsText(ctx context.Context, id, text string) (bool, error) {
-	ctx = WithSystemIdentity(ctx)
-	if !validate.IsUUID(id) {
-		return false, &apierror.NotFoundError{Msg: "product discussion not found"}
-	}
-	var found bool
-	err := r.db.QueryRow(ctx, `
-		SELECT strpos(COALESCE(wi.description,''), $2) > 0
-		    OR EXISTS (SELECT 1 FROM comment c LEFT JOIN comment_github_ref ref ON ref.comment_id = c.id
-		               WHERE c.work_item_id = wi.id AND c.deleted_at IS NULL AND ref.deleted_on IS NULL
-		                 AND strpos(COALESCE(c.content,''), $2) > 0)
-		  FROM work_item wi WHERE wi.id = $1::uuid AND wi.type = 'PRODUCT_DISCUSSION'`, id, text).Scan(&found)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, &apierror.NotFoundError{Msg: "product discussion not found"}
-	}
-	if err != nil {
-		return false, fmt.Errorf("check product discussion text: %w", err)
-	}
-	return found, nil
 }
 
 // RecordFirstResponseCandidate considers one GitHub comment as the issue's first reply

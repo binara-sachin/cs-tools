@@ -204,8 +204,11 @@ func TestMultiCaseIntegration_SecondCaseLinksAndRelinks(t *testing.T) {
 		if key != "case-link:"+linkID {
 			t.Errorf("%s: idempotency key = %q, want case-link:%s", stage, key, linkID)
 		}
-		if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND content = $2`, issue, body); n != 1 {
-			t.Errorf("%s: portal comments on the issue with that content = %d, want 1", stage, n)
+		if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, issue); n != 0 {
+			t.Errorf("%s: comment rows on the issue = %d, want none (the note is only a command)", stage, n)
+		}
+		if n := e.count(`SELECT count(*) FROM github_command WHERE work_item_id = $1::uuid AND kind = 'ADD_COMMENT' AND payload->>'text' = $2`, issue, body); n != 1 {
+			t.Errorf("%s: commands whose text is the note = %d, want 1", stage, n)
 		}
 	}
 	check("after the link")

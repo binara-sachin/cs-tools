@@ -575,13 +575,14 @@ func TestProductDiscussionWebhookIntegration_BotLoginsAndAutomation(t *testing.T
 	e := pwhSeed(t)
 	svc := e.front(e.old, "test-user", "github-project-automation[bot]")
 
-	// A comment sent by a listed bot is skipped and unclaimed, and counts for nothing, but it
+	// A comment sent by a listed bot is skipped (only a created one is claimed, to adopt an echo), and counts for nothing, but it
 	// still changed the issue's content.
 	c := pwhFixture(t, "08")
 	for _, a := range []string{"created", "edited", "deleted"} {
 		e.clearContentChanged(e.wi1)
 		d := c.mutate(t, "pwh-bot-"+a, func(m map[string]any) { m["action"] = a })
-		if out := e.ok(svc, d); out.Skipped == "" || e.claimed(d.ID) {
+		// A created comment is claimed (it may echo a portal command); the others are not.
+		if out := e.ok(svc, d); out.Skipped == "" || e.claimed(d.ID) != (a == "created") {
 			t.Errorf("bot comment %s: %+v", a, out)
 		}
 		if on, _, changed := e.firstResponse(e.wi1); on != nil || changed == nil {

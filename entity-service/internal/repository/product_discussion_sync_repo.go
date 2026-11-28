@@ -48,12 +48,10 @@ const (
 	StatusSourceWebhook   = "WEBHOOK"
 	StatusSourceReconcile = "RECONCILE"
 	StatusSourceBackfill  = "BACKFILL"
-	CommentOriginPortal   = "PORTAL"
 	LinkStateActive       = "ACTIVE"
 	LinkStateDeleted      = "DELETED"
 	LinkStateInaccessible = "INACCESSIBLE"
 	LinkStateTransferred  = "TRANSFERRED"
-	githubCommentNoteType = "WORK_NOTE"
 )
 
 // ErrProductDiscussionLinkNotFound means the work item has no github_issue_link row.
@@ -721,6 +719,10 @@ type CommentDelivery struct {
 	// portal's own accounts; it is then checked against the portal's own commands
 	// (an echo never counts) and may set first_response_on.
 	Reply *FirstResponseComment
+	// EchoOnly: Reply is the portal's own account's comment. It is only matched against
+	// the portal's pending commands (adopted when one matches); first_response_on is
+	// never written.
+	EchoOnly bool
 }
 
 // FirstResponseComment is one GitHub comment considered as the issue's first reply.
@@ -755,6 +757,12 @@ func recordFirstResponseInTx(ctx context.Context, tx pgx.Tx, c FirstResponseComm
 	}
 	if !echo {
 		if echo, err = AdoptPendingPortalCommand(ctx, tx, c.WorkItemID, c.Body, c.CommentID); err != nil {
+			return out, err
+		}
+	}
+	if !echo {
+		// A second copy of a delivered portal comment (a retry posted it twice).
+		if echo, err = PortalCommandEchoByBodyHash(ctx, tx, c.WorkItemID, c.Body); err != nil {
 			return out, err
 		}
 	}
@@ -797,6 +805,13 @@ func (r *productDiscussionSyncRepo) RecordComment(ctx context.Context, d Comment
 		}
 		c := *d.Reply
 		c.WorkItemID = d.WorkItemID
+		if d.EchoOnly {
+			echo, err := PortalCommandEchoByID(ctx, tx, c.WorkItemID, c.CommentID)
+			if err == nil && !echo {
+				echo, err = AdoptPendingPortalCommand(ctx, tx, c.WorkItemID, c.Body, c.CommentID)
+			}
+			return FirstResponseOutcome{Echo: echo}, err
+		}
 		return recordFirstResponseInTx(ctx, tx, c)
 	})
 }

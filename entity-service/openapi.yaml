@@ -9457,10 +9457,10 @@ paths:
     get:
       summary: Get one product discussion (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        The product discussion with its GitHub state, the affected case (when linked), the latest 200 comments of
-        its conversation (oldest first; `conversationTruncated` says older ones were left out) and its board
-        status history (oldest first), plus its `sla` standing. Read from the database only; no GitHub call. Any other work item
-        type is a 404.
+        The product discussion with its GitHub state, the affected case (when linked), its board status history
+        (oldest first), its write-back commands, its portal comments not yet on GitHub (`pendingComments`), plus its
+        `sla` standing. The issue body and the comments are not stored by this service and are not part of this answer.
+        Read from the database only; no GitHub call. Any other work item type is a 404.
       operationId: getProductWorkItem
       parameters:
         - name: id
@@ -9616,7 +9616,7 @@ paths:
     post:
       summary: Add a comment to a product discussion's GitHub issue.
       description: >-
-        Writes the comment to the conversation at once (delivery PENDING) and queues it for GitHub. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
+        Queues the comment for GitHub (a PENDING ADD_COMMENT command holding the text; no comment is stored) and answers with it as `pendingComment`. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
         GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `link_inactive`, `discussion_closed` (the issue is closed; re-open it first), `idempotency_key_reused`.
       operationId: addProductDiscussionComment
@@ -9643,7 +9643,7 @@ paths:
               $ref: '#/components/schemas/AddProductDiscussionCommentRequest'
       responses:
         "202":
-          description: The comment and its queued command.
+          description: The queued comment (`pendingComment`) and its command.
           content:
             application/json:
               schema:
@@ -9853,7 +9853,7 @@ paths:
     post:
       summary: Re-open a closed product discussion's GitHub issue with a reason.
       description: >-
-        Queues re-opening the issue (state reason reopened) and the reason as a portal comment, in one transaction. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
+        Queues re-opening the issue (state reason reopened) and the reason as an ADD_COMMENT command (no comment is stored; it shows in the detail's `pendingComments` until delivered), in one transaction. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
         GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_closed`, `command_pending` (a close or re-open is already waiting), `link_inactive`, `idempotency_key_reused`.
       operationId: reopenProductDiscussion
@@ -34713,20 +34713,15 @@ components:
           items:
             $ref: '#/components/schemas/ProductDiscussionSummary'
 
-    ProductDiscussionComment:
+    ProductDiscussionPendingComment:
       type: object
+      description: A portal comment that is not on GitHub (its ADD_COMMENT command is PENDING, FAILED or CANCELLED).
       properties:
-        id: {type: string, format: uuid}
-        type: {type: string, nullable: true}
-        author: {type: string, description: "The comment's created_by."}
-        body: {type: string}
+        commandId: {type: string, format: uuid, description: "The comment's GitHubCommand."}
+        body: {type: string, description: "The user's own text, without the attribution line sent to GitHub."}
+        author: {type: string, description: "The e-mail of the user who wrote it (the command's requestedBy)."}
         createdOn: {type: string, format: date-time}
-        lastEditedOn: {type: string, format: date-time, nullable: true, description: "When the comment was last edited on GitHub; null if never edited."}
-        origin: {type: string, nullable: true, enum: [PORTAL, GITHUB], description: "Null for a comment with no GitHub reference."}
-        githubCommentId: {type: integer, format: int64, nullable: true}
-        authorLogin: {type: string, nullable: true}
-        delivery: {type: string, nullable: true, enum: [PENDING, DELIVERED, FAILED, CANCELLED], description: "Delivery of a portal comment to GitHub; null for a GitHub comment. CANCELLED means it was not sent (the reason is the command's lastError)."}
-        commandId: {type: string, format: uuid, nullable: true, description: "The comment's GitHubCommand; null for a GitHub comment."}
+        status: {type: string, enum: [PENDING, FAILED, CANCELLED], description: "CANCELLED means it was not sent (the reason is the command's lastError)."}
 
     GitHubCommand:
       type: object
@@ -34741,7 +34736,8 @@ components:
         requestedBy: {type: string}
         createdOn: {type: string, format: date-time}
         deliveredOn: {type: string, format: date-time, nullable: true}
-        commentId: {type: string, format: uuid, nullable: true, description: "ADD_COMMENT only."}
+        commentId: {type: string, format: uuid, nullable: true, description: "Always null: portal comments are not stored as comment rows."}
+        githubCommentId: {type: integer, format: int64, description: "ADD_COMMENT only, once DELIVERED: the id of the comment on GitHub. Omitted until then."}
         targetStatus: {type: string, nullable: true, description: "SET_BOARD_STATUS only: WAITING_ON_PRODUCT_TEAM."}
         targetState: {type: string, nullable: true, enum: [OPEN, CLOSED], description: "SET_STATE only: the state the command sets (a re-open is OPEN, a close CLOSED)."}
 
@@ -34768,8 +34764,9 @@ components:
     AddProductDiscussionCommentResponse:
       type: object
       properties:
-        comment:
-          $ref: '#/components/schemas/ProductDiscussionComment'
+        pendingComment:
+          description: The queued comment with its user's own text. Omitted when a replayed request's command has been delivered already.
+          $ref: '#/components/schemas/ProductDiscussionPendingComment'
         command:
           $ref: '#/components/schemas/GitHubCommand'
 
@@ -34802,33 +34799,14 @@ components:
             publicIssueUrl: {type: string, nullable: true}
             createdOn: {type: string, format: date-time}
             lastSyncedOn: {type: string, format: date-time, nullable: true}
-            description:
-              type: string
-              nullable: true
-              description: >-
-                The GitHub issue body as last known (at creation, or from a webhook or reconciliation), verbatim. Untrusted
-                text: render it as sanitized GitHub-flavoured Markdown, never as raw HTML. Null when none is stored yet (an issue linked before
-                the body was kept is filled by the next reconciliation) or the issue has no body.
-            issueInfo:
-              type: object
-              nullable: true
-              description: >-
-                The info block parsed from the last occurrence of each `Label : value` footer line of `description`.
-                Null when no such line is found. A field is null when its value is `undefined` or empty.
-              properties:
-                product: {type: string, nullable: true}
-                updateLevel: {type: string, nullable: true}
-                wso2CaseId: {type: string, nullable: true}
-                caseNumber: {type: string, nullable: true}
-                publicGitIssue: {type: string, nullable: true}
-                abtTeam: {type: string, nullable: true}
-                openedBy: {type: string, nullable: true}
-            conversation:
+            pendingComments:
               type: array
-              description: The latest 200 comments, oldest first; deleted comments are left out.
+              description: >-
+                The portal comments that are not on GitHub: the issue's ADD_COMMENT commands that are PENDING or FAILED,
+                and CANCELLED ones cancelled within the last 7 days, oldest first. Always an array. The issue body and the
+                comments already on GitHub are not stored here.
               items:
-                $ref: '#/components/schemas/ProductDiscussionComment'
-            conversationTruncated: {type: boolean}
+                $ref: '#/components/schemas/ProductDiscussionPendingComment'
             statusHistory:
               type: array
               items:

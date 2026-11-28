@@ -272,11 +272,10 @@ func TestGitHubCommandRepo_Outcomes(t *testing.T) {
 		t.Fatalf("after cancel: %+v", g)
 	}
 	cm := mk(repository.CommandAddComment)
-	ok := 201
-	if err := e.repo.MarkDelivered(e.ctx, cm.ID, 1, &ok); err != nil {
-		t.Fatal(err)
+	if updated, err := e.repo.MarkCommentDelivered(e.ctx, cm.ID, 1, 555); err != nil || !updated {
+		t.Fatalf("deliver: %v %v", updated, err)
 	}
-	if g := get(cm.ID); g.Status != "DELIVERED" || g.DeliveredOn == nil || g.LastError != nil || g.Attempts != 1 {
+	if g := get(cm.ID); g.Status != "DELIVERED" || g.GitHubCommentID == nil || *g.GitHubCommentID != 555 || g.DeliveredOn == nil || g.LastError != nil || g.Attempts != 1 {
 		t.Fatalf("after deliver: %+v", g)
 	}
 	// A delivered or cancelled command stays as it is.
@@ -289,7 +288,7 @@ func TestGitHubCommandRepo_Outcomes(t *testing.T) {
 	// ListForWorkItem: every PENDING/FAILED plus the 10 newest others, newest first.
 	for i := 0; i < 12; i++ {
 		d := mk(repository.CommandAddComment)
-		if err := e.repo.MarkDelivered(e.ctx, d.ID, 1, nil); err != nil {
+		if _, err := e.repo.MarkCommentDelivered(e.ctx, d.ID, 1, int64(1000+i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -318,42 +317,51 @@ func TestGitHubCommandRepo_Outcomes(t *testing.T) {
 	}
 }
 
-func TestGitHubCommandRepo_PortalCommentAdoptAndSetID(t *testing.T) {
+func TestGitHubCommandRepo_PortalCommentIsOnlyACommandAndAdoptCleansIt(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)
 	other := e.productDiscussion(t)
+	e.exec(t, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id)
+		VALUES ($1::uuid, $2, 'gc-repo', 5, $3)`, wi, "gc-org-"+wi[:8], "I_gc_"+wi)
 
-	post := func(workItem, content, key string) repository.PortalCommentResult {
+	post := func(workItem, text, key string) repository.PortalCommentResult {
 		t.Helper()
 		res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{
-			WorkItemID: workItem, Content: content, GitHubBody: "**Ann** (CS) wrote:\n\n" + content, IdempotencyKey: key, RequestedBy: "ann@example.test"})
+			WorkItemID: workItem, Text: text, GitHubBody: "**Ann** (CS) wrote:\n\n" + text, IdempotencyKey: key, RequestedBy: "ann@example.test"})
 		if err != nil {
 			t.Fatalf("insert portal comment: %v", err)
 		}
 		return res
 	}
 	a := post(wi, "first", "key-a")
-	if a.Existed || a.Comment.Author != "ann@example.test" || a.Comment.Body != "first" || a.Command.Kind != "ADD_COMMENT" ||
-		a.Command.CommentID == nil || *a.Command.CommentID != a.Comment.ID {
+	if a.Existed || a.Command.Kind != "ADD_COMMENT" || a.Command.Status != "PENDING" || a.Command.RequestedBy != "ann@example.test" {
 		t.Fatalf("comment = %+v", a)
 	}
-	if typ := e.scalar(t, `SELECT type::text FROM comment WHERE id = $1::uuid`, a.Comment.ID); typ != "WORK_NOTE" {
-		t.Errorf("comment type = %s", typ)
+	// Only the command: no comment row, no reference to one.
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
+		t.Errorf("%s comment rows, want none", n)
 	}
-	if o := e.scalar(t, `SELECT origin || '/' || COALESCE(github_comment_id::text, 'null') FROM comment_github_ref WHERE comment_id = $1::uuid`, a.Comment.ID); o != "PORTAL/null" {
-		t.Errorf("ref = %s", o)
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "1" {
+		t.Errorf("%s commands, want 1", n)
+	}
+	if a.Command.CommentID != nil {
+		t.Errorf("command comment_id = %v, want none", *a.Command.CommentID)
 	}
 	var payload map[string]string
-	if err := json.Unmarshal(a.Command.Payload, &payload); err != nil || payload["body"] != "**Ann** (CS) wrote:\n\nfirst" {
+	if err := json.Unmarshal(a.Command.Payload, &payload); err != nil || payload["body"] != "**Ann** (CS) wrote:\n\nfirst" || payload["text"] != "first" || len(payload["bodySha256"]) != 64 || len(payload) != 3 {
 		t.Errorf("payload = %s (%v)", a.Command.Payload, err)
 	}
-	// Idempotent repeat: same comment and command, nothing new written.
+	pc := a.Command.PendingComment()
+	if pc == nil || pc.Body != "first" || pc.Author != "ann@example.test" || pc.Status != "PENDING" || pc.CommandID != a.Command.ID {
+		t.Errorf("pending comment = %+v", pc)
+	}
+	// Idempotent repeat: same command, nothing new written.
 	again := post(wi, "first", "key-a")
-	if !again.Existed || again.Comment.ID != a.Comment.ID || again.Command.ID != a.Command.ID {
+	if !again.Existed || again.Command.ID != a.Command.ID {
 		t.Fatalf("repeat = %+v", again)
 	}
-	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "1" {
-		t.Errorf("%s comments after a repeat, want 1", n)
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "1" {
+		t.Errorf("%s commands after a repeat, want 1", n)
 	}
 
 	// Two identical comments, oldest adopted first; a different body and another
@@ -378,47 +386,112 @@ func TestGitHubCommandRepo_PortalCommentAdoptAndSetID(t *testing.T) {
 	if adopt(other, "**Ann** (CS) wrote:\n\nfirst", 9002) {
 		t.Errorf("another work item adopted a command")
 	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_issue_link WHERE work_item_id = $1::uuid AND content_changed_on IS NOT NULL`, wi); n != "0" {
+		t.Errorf("content_changed_on stamped without an adoption")
+	}
 	body := "**Ann** (CS) wrote:\n\nfirst"
 	if !adopt(wi, body, 9003) {
 		t.Fatalf("first adopt matched nothing")
 	}
-	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || status FROM github_command WHERE comment_id = $1::uuid`, a.Comment.ID); o != "9003/DELIVERED" {
-		t.Errorf("the oldest command after the first adopt = %s, want 9003/DELIVERED", o)
+	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || status || '/' || (payload ? 'body')::text || '/' || (payload ? 'text')::text FROM github_command WHERE id = $1::uuid`, a.Command.ID); o != "9003/DELIVERED/false/false" {
+		t.Errorf("the oldest command after the first adopt = %s, want 9003/DELIVERED/false/false", o)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_issue_link WHERE work_item_id = $1::uuid AND content_changed_on IS NOT NULL`, wi); n != "1" {
+		t.Errorf("content_changed_on not stamped by the adoption")
+	}
+	if o := e.scalar(t, `SELECT (payload ? 'body')::text || '/' || (payload ? 'text')::text FROM github_command WHERE id = $1::uuid`, b.Command.ID); o != "true/true" {
+		t.Errorf("the second command lost its payload early: %s", o)
 	}
 	if !adopt(wi, body, 9004) {
 		t.Fatalf("second adopt matched nothing")
 	}
-	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || status FROM github_command WHERE comment_id = $1::uuid`, b.Comment.ID); o != "9004/DELIVERED" {
+	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || status FROM github_command WHERE id = $1::uuid`, b.Command.ID); o != "9004/DELIVERED" {
 		t.Errorf("the second command after the second adopt = %s", o)
 	}
 	if adopt(wi, body, 9005) {
 		t.Errorf("third adopt matched a command, want none left")
 	}
 
-	// SetPortalCommentGitHubID: only while NULL.
-	c := post(wi, "third", "key-c")
-	upd := time.Now().UTC().Truncate(time.Microsecond)
-	set, err := e.repo.SetPortalCommentGitHubID(e.ctx, c.Comment.ID, 7001, "bot", &upd)
-	if err != nil || !set {
-		t.Fatalf("set = %v err=%v", set, err)
+	// CommandCommentRecorded sees a GitHub id any command carries.
+	for id, want := range map[int64]bool{9003: true, 9004: true, 9005: false} {
+		if got, err := e.repo.CommandCommentRecorded(e.ctx, id); err != nil || got != want {
+			t.Errorf("CommandCommentRecorded(%d) = %v, %v; want %v", id, got, err, want)
+		}
 	}
-	set, err = e.repo.SetPortalCommentGitHubID(e.ctx, c.Comment.ID, 7002, "someone", nil)
-	if err != nil || set {
-		t.Fatalf("second set = %v err=%v, want false", set, err)
+}
+
+func TestGitHubCommandRepo_MarkCommentDelivered(t *testing.T) {
+	e := gcSetup(t)
+	wi := e.productDiscussion(t)
+	e.exec(t, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id)
+		VALUES ($1::uuid, $2, 'gc-repo', 5, $3)`, wi, "gc-org-"+wi[:8], "I_gc_"+wi)
+	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Text: "t", GitHubBody: "B t", RequestedBy: "u@example.test"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || author_login FROM comment_github_ref WHERE comment_id = $1::uuid`, c.Comment.ID); o != "7001/bot" {
-		t.Errorf("ref after second set = %s", o)
+	if ok, err := e.repo.MarkCommentDelivered(e.ctx, res.Command.ID, 1, 4242); err != nil || !ok {
+		t.Fatalf("mark comment delivered: %v %v", ok, err)
 	}
-	// An id already on another comment is reported, not swallowed.
-	d := post(wi, "fourth", "key-d")
-	if _, err := e.repo.SetPortalCommentGitHubID(e.ctx, d.Comment.ID, 7001, "", nil); !errors.Is(err, repository.ErrGitHubCommentIDTaken) {
-		t.Errorf("duplicate id: err = %v", err)
+	if o := e.scalar(t, `SELECT status || '/' || github_comment_id::text || '/' || payload::text FROM github_command WHERE id = $1::uuid`, res.Command.ID); !strings.HasPrefix(o, "DELIVERED/4242/") || strings.Contains(o, `"body"`) || strings.Contains(o, `"text"`) || !strings.Contains(o, "bodySha256") {
+		t.Errorf("after delivery = %s", o)
 	}
-	// A GitHub-origin comment is never touched.
-	e.exec(t, `UPDATE comment_github_ref SET github_comment_id = NULL WHERE comment_id = $1::uuid`, a.Comment.ID)
-	e.exec(t, `UPDATE comment_github_ref SET origin = 'GITHUB' WHERE comment_id = $1::uuid`, a.Comment.ID)
-	if set, err := e.repo.SetPortalCommentGitHubID(e.ctx, a.Comment.ID, 7003, "", nil); err != nil || set {
-		t.Errorf("set on a GITHUB ref = %v err=%v", set, err)
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_issue_link WHERE work_item_id = $1::uuid AND content_changed_on IS NOT NULL`, wi); n != "1" {
+		t.Errorf("content_changed_on not stamped")
+	}
+	// A second delivery of the same command (no longer PENDING) changes nothing.
+	if ok, err := e.repo.MarkCommentDelivered(e.ctx, res.Command.ID, 2, 1); err != nil || ok {
+		t.Fatalf("second delivery updated = %v, err = %v", ok, err)
+	}
+	if o := e.scalar(t, `SELECT github_comment_id::text FROM github_command WHERE id = $1::uuid`, res.Command.ID); o != "4242" {
+		t.Errorf("github_comment_id = %s after a second delivery", o)
+	}
+	cmd, err := e.repo.Get(e.ctx, res.Command.ID)
+	if err != nil || cmd == nil || cmd.GitHubCommentID == nil || *cmd.GitHubCommentID != 4242 || cmd.PendingComment() != nil {
+		t.Errorf("Get = %+v %v", cmd, err)
+	}
+
+	// An ADD_COMMENT can never become DELIVERED without its GitHub comment id.
+	res2, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Text: "u", GitHubBody: "B u", RequestedBy: "u@example.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.MarkDelivered(e.ctx, res2.Command.ID, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if o := e.scalar(t, `SELECT status FROM github_command WHERE id = $1::uuid`, res2.Command.ID); o != "PENDING" {
+		t.Errorf("MarkDelivered completed an ADD_COMMENT without an id: %s", o)
+	}
+	// Echo by hash: any status, same normalised body, no state change.
+	var byHash, byOther bool
+	err = e.db.InTx(e.ctx, func(tx pgx.Tx) error {
+		var err error
+		if byHash, err = repository.PortalCommandEchoByBodyHash(e.ctx, tx, wi, "B t"); err != nil {
+			return err
+		}
+		byOther, err = repository.PortalCommandEchoByBodyHash(e.ctx, tx, wi, "B different")
+		return err
+	})
+	if err != nil || !byHash || byOther {
+		t.Errorf("echo by hash = %v / %v, err = %v; want true / false", byHash, byOther, err)
+	}
+	if o := e.scalar(t, `SELECT status FROM github_command WHERE id = $1::uuid`, res2.Command.ID); o != "PENDING" {
+		t.Errorf("echo by hash changed a command: %s", o)
+	}
+
+	// Another kind: DELIVERED stamps content_changed_on too.
+	e.exec(t, `UPDATE github_issue_link SET content_changed_on = NULL WHERE work_item_id = $1::uuid`, wi)
+	st, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetState, Payload: json.RawMessage(`{"state":"closed"}`), RequestedBy: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.repo.MarkDelivered(e.ctx, st.ID, 1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_issue_link WHERE work_item_id = $1::uuid AND content_changed_on IS NOT NULL`, wi); n != "1" {
+		t.Errorf("content_changed_on not stamped by a SET_STATE delivery")
+	}
+	if o := e.scalar(t, `SELECT payload::text FROM github_command WHERE id = $1::uuid`, st.ID); o != `{"state": "closed"}` {
+		t.Errorf("SET_STATE payload = %s, want it kept", o)
 	}
 }
 
@@ -493,7 +566,7 @@ func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T)
 	wi := e.productDiscussion(t)
 	e.exec(t, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id) VALUES ($1::uuid, 'o', 'r', 9, 'I_x')`, wi)
 
-	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "t", GitHubBody: "B", IdempotencyKey: "kk", RequestedBy: "u@example.test"})
+	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Text: "t", GitHubBody: "B", IdempotencyKey: "kk", RequestedBy: "u@example.test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,10 +576,7 @@ func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T)
 	if c, err := e.repo.FindCommandByKey(e.ctx, wi, "nope"); err != nil || c != nil {
 		t.Fatalf("find unknown key: %+v %v", c, err)
 	}
-	if id, err := e.repo.PortalCommentGitHubID(e.ctx, res.Comment.ID); err != nil || id != nil {
-		t.Fatalf("id before = %v %v", id, err)
-	}
-	if ok, err := e.repo.GitHubCommentRecorded(e.ctx, 31337); err != nil || ok {
+	if ok, err := e.repo.CommandCommentRecorded(e.ctx, 31337); err != nil || ok {
 		t.Fatalf("recorded before = %v %v", ok, err)
 	}
 
@@ -525,10 +595,10 @@ func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T)
 	if st := e.scalar(t, `SELECT status || '/' || COALESCE(last_error, '-') FROM github_command WHERE id = $1::uuid`, res.Command.ID); st != "DELIVERED/-" {
 		t.Errorf("command = %s", st)
 	}
-	if id, err := e.repo.PortalCommentGitHubID(e.ctx, res.Comment.ID); err != nil || id == nil || *id != 31337 {
-		t.Fatalf("id after = %v %v", id, err)
+	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || payload::text FROM github_command WHERE id = $1::uuid`, res.Command.ID); !strings.HasPrefix(o, "31337/") || strings.Contains(o, `"body"`) || strings.Contains(o, `"text"`) || !strings.Contains(o, "bodySha256") {
+		t.Fatalf("id and payload after = %s", o)
 	}
-	if ok, err := e.repo.GitHubCommentRecorded(e.ctx, 31337); err != nil || !ok {
+	if ok, err := e.repo.CommandCommentRecorded(e.ctx, 31337); err != nil || !ok {
 		t.Fatalf("recorded after = %v %v", ok, err)
 	}
 
@@ -576,7 +646,7 @@ func TestGitHubCommandRepo_IdempotencyKeyReusedAcrossKinds(t *testing.T) {
 	if _, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: wi, Kind: repository.CommandSetBoardStatus, Payload: gcPayload(repository.CommandSetBoardStatus), IdempotencyKey: "same", RequestedBy: "u"}); !errors.Is(err, repository.ErrIdempotencyKeyReused) {
 		t.Errorf("insert with another kind: %v", err)
 	}
-	if _, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "c", GitHubBody: "c", IdempotencyKey: "same", RequestedBy: "u"}); !errors.Is(err, repository.ErrIdempotencyKeyReused) {
+	if _, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Text: "c", GitHubBody: "c", IdempotencyKey: "same", RequestedBy: "u"}); !errors.Is(err, repository.ErrIdempotencyKeyReused) {
 		t.Errorf("comment with a close's key: %v", err)
 	}
 	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
@@ -589,7 +659,7 @@ func TestGitHubCommandRepo_IdempotencyKeyReusedAcrossKinds(t *testing.T) {
 func TestGitHubCommandRepo_BeginAttemptRefusesAfterReclaim(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)
-	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "c", GitHubBody: "c", RequestedBy: "u"})
+	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Text: "c", GitHubBody: "c", RequestedBy: "u"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +695,7 @@ func TestGitHubCommandRepo_BeginAttemptRefusesAfterReclaim(t *testing.T) {
 func TestGitHubCommandRepo_BeginAttemptLeaseAndRetryKeepsDeliveryAttempted(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)
-	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Content: "c", GitHubBody: "c", RequestedBy: "u"})
+	res, err := e.repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{WorkItemID: wi, Text: "c", GitHubBody: "c", RequestedBy: "u"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +742,7 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)
 	in := repository.ReopenInput{
-		WorkItemID: wi, Content: "Re-opened from the CSM portal. Reason:\n\nwhy", GitHubBody: "**A** (CS) wrote:\n\nRe-opened from the CSM portal. Reason:\n\nwhy",
+		WorkItemID: wi, Text: "Re-opened from the CSM portal. Reason:\n\nwhy", GitHubBody: "**A** (CS) wrote:\n\nRe-opened from the CSM portal. Reason:\n\nwhy",
 		StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "rk1", RequestedBy: "a@example.test",
 	}
 	state, existed, err := e.repo.InsertReopen(e.ctx, in)
@@ -682,8 +752,8 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "2" {
 		t.Fatalf("commands = %s, want 2", n)
 	}
-	if n := e.scalar(t, `SELECT count(*)::text FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id WHERE c.work_item_id = $1::uuid AND r.origin = 'PORTAL' AND r.github_comment_id IS NULL AND c.content = $2`, wi, in.Content); n != "1" {
-		t.Fatalf("portal comments = %s, want 1", n)
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
+		t.Fatalf("comment rows = %s, want none: the reason is only a command", n)
 	}
 	var key *string
 	var payload string
@@ -691,9 +761,13 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	err = e.db.QueryRow(e.ctx, `
 		SELECT c.idempotency_key, c.payload::text, EXTRACT(EPOCH FROM (c.next_attempt_on - s.next_attempt_on))::float8
 		  FROM github_command c, github_command s
-		 WHERE c.work_item_id = $1::uuid AND c.kind = 'ADD_COMMENT' AND s.id = $2::uuid AND c.comment_id IS NOT NULL`, wi, state.ID).Scan(&key, &payload, &dueAfter)
+		 WHERE c.work_item_id = $1::uuid AND c.kind = 'ADD_COMMENT' AND s.id = $2::uuid`, wi, state.ID).Scan(&key, &payload, &dueAfter)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var cp map[string]string
+	if err := json.Unmarshal([]byte(payload), &cp); err != nil || cp["text"] != in.Text || cp["body"] != in.GitHubBody {
+		t.Errorf("comment payload = %s (%v), want body and text", payload, err)
 	}
 	if key != nil || !strings.Contains(payload, "Re-opened from the CSM portal. Reason:") || dueAfter < 0.99 || dueAfter > 1.01 {
 		t.Errorf("comment command: key=%v payload=%s dueAfter=%v", key, payload, dueAfter)
@@ -707,7 +781,7 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "2" {
 		t.Errorf("commands after repeat = %s", n)
 	}
-	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "1" {
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
 		t.Errorf("comments after repeat = %s", n)
 	}
 
@@ -717,7 +791,7 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	if _, _, err := e.repo.InsertReopen(e.ctx, in2); !errors.Is(err, repository.ErrCommandPending) {
 		t.Fatalf("second pending: err = %v, want ErrCommandPending", err)
 	}
-	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "1" {
+	if n := e.scalar(t, `SELECT count(*)::text FROM comment WHERE work_item_id = $1::uuid`, wi); n != "0" {
 		t.Errorf("a refused re-open wrote a comment (comments = %s)", n)
 	}
 	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "2" {
@@ -733,7 +807,7 @@ func TestGitHubCommandRepo_InsertReopenKeyUsedByClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := e.repo.InsertReopen(e.ctx, repository.ReopenInput{
-		WorkItemID: wi, Content: "r", GitHubBody: "r", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "K", RequestedBy: "a",
+		WorkItemID: wi, Text: "r", GitHubBody: "r", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "K", RequestedBy: "a",
 	})
 	if !errors.Is(err, repository.ErrIdempotencyKeyReused) {
 		t.Fatalf("err = %v, want ErrIdempotencyKeyReused", err)
@@ -753,7 +827,7 @@ func TestGitHubCommandRepo_InsertReopenRefusedByPendingClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, err := e.repo.InsertReopen(e.ctx, repository.ReopenInput{
-		WorkItemID: wi, Content: "r", GitHubBody: "r", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "rk", RequestedBy: "a",
+		WorkItemID: wi, Text: "r", GitHubBody: "r", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "rk", RequestedBy: "a",
 	})
 	if !errors.Is(err, repository.ErrCommandPending) {
 		t.Fatalf("err = %v, want ErrCommandPending", err)

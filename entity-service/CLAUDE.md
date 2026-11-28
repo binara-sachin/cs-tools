@@ -13272,8 +13272,8 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   `github_issue_link` only.
 - **GitHub assets** `GET /product-work-items/{id}/github-assets?url=` (same gate and `internalOnly`):
   streams an image or attachment shown in a discussion. The URL must pass `ParseGitHubAssetURL`
-  (https, exact hosts and paths, `/files/` refused) and occur verbatim in the discussion's description or a
-  live comment (`ProductDiscussionRepository.ContainsText`, else 404); owner, repository and issue number
+  (https, exact hosts and paths, `/files/` refused) and be in the discussion's content, asked of a `discussionContentSource`
+  (`ContainsAssetURL`; the default implementation contains nothing, so every URL is a 404 until the live GitHub content is plugged in); owner, repository and issue number
   come from the discussion's link, never the URL (a repo-asset of another repository is 400). 60 per minute per
   caller, 25 MB cap (413 from Content-Length before any body), `nosniff`, `Cache-Control: private, no-store`.
   Never log the `url` or a signed URL. `engineeringentity.Client.GetIssueAsset` uses a separate
@@ -13337,7 +13337,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   keyed by the delivery id); the body is **not** stored (an `edited` delivery sets `github_issue_link.content_changed_on`, in the snapshot's transaction); `deleted` -> link `DELETED`;
   `transferred` -> link `TRANSFERRED` + WARN (no fixture of the payload, so no re-pointing). A non-ACTIVE link
   ignores later events. `issue_comment` created/edited/deleted store **nothing**: in one transaction (the delivery claim, the link lock) every
-  action sets `content_changed_on` (a bot sender's comment is skipped as before, unclaimed, but still stamps it), and a `created` comment that
+  action sets `content_changed_on` (a bot sender's comment is skipped as before and counts for nothing, but still stamps it; a bot's `created` one is also adopted when it echoes a command), and a `created` comment that
   is a **qualifying reply** sets `first_response_on = LEAST(existing, comment created_at)` (and `first_response_by`, the comment's
   login) and, when that moved it, runs the recalculate follow-up. Qualifying = neither sender nor author is a bot login and the
   comment is not a **portal echo**: a `github_command` of the work item already carries its id (`github_comment_id`), or its body
@@ -13355,14 +13355,14 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
 - **Issue body: not stored.** `work_item.description` stays NULL for a product discussion on every inbound path (webhook, reconcile,
   backfill, manual link, portal create). The footer fields (`opened_by_email`, `abt_team`, `public_issue_url`) are still parsed
   from the body in memory at manual link and backfill (`ParseProductDiscussionFooter`) or taken from the request at create, and
-  stored in `product_discussion`. `GET /product-work-items/{id}` still parses `issueInfo` from `description` until the live
-  content route replaces it.
+  stored in `product_discussion`. `GET /product-work-items/{id}` no longer returns `description`/`issueInfo`.
 - **Read and link routes** (same gate and `internalOnly`; `service/product_discussion_service.go`, all reads under the
   system identity, database only, no GitHub call on read). `GET /cases/{id}/product-work-items` lists the issues
   with an active `AFFECTS` link to a case-like work item (an untracked patch has no work item, so it is not
-  listed); `GET /product-work-items/{id}` is one issue (404 for any other type) with its latest 200 non-deleted
-  comments (`conversationTruncated`; still reads the dropped `comment_github_ref`: converted by a later task) and its status
-  events; `POST /product-work-items/search` filters on case, GitHub state, board statuses, owner/repository,
+  listed); `GET /product-work-items/{id}` is one issue (404 for any other type) with its status events, its
+  commands (`commands[].githubCommentId` once an ADD_COMMENT is delivered) and `pendingComments` (the ADD_COMMENT commands that are PENDING,
+  FAILED or CANCELLED within 7 days, oldest first, `{commandId, body (payload text), author (requestedBy), createdOn, status}`; always an
+  array); it carries no issue body and no conversation (not stored); `POST /product-work-items/search` filters on case, GitHub state, board statuses, owner/repository,
   `unmatched` (no active link, P-37) and `query` (PD number or title, `%`/`_` literal; digits also match the
   issue number), newest first. `POST /cases/{id}/product-work-items/links` takes `workItemId` or
   `owner/repository/issueNumber`: a closed case is 409 `case_closed`; a known issue is linked with source MANUAL (already linked
@@ -13443,12 +13443,17 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   another kind is 409 `idempotency_key_reused`). Refusals are 409 `{message, errorCode}` (`link_inactive`,
   `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`, `not_closed`, `discussion_closed`, `not_failed`) or 400 `unsupported_status`.
   `POST /product-work-items/{id}/reopen` `{reason}` (1-60000 chars) queues SET_STATE `{"state":"open","stateReason":"reopened"}`
-  plus the reason as a portal comment (`Re-opened from the CSM portal. Reason:` + blank line + reason), in one transaction
+  plus the reason as an ADD_COMMENT command (text `Re-opened from the CSM portal. Reason:` + blank line + reason; no comment row), in one transaction
   (`InsertReopen`; the comment command is due 1 s after the state command). It needs the stored GitHub state CLOSED (else 409
   `not_closed`). Comments are refused with 409 `discussion_closed` while the stored GitHub state is CLOSED (replays of an
   earlier key and retries of comments queued before the close are not). A pending close blocks a re-open and the reverse
   (409 `command_pending`); the worker reads a SET_STATE payload's state, empty or missing meaning closed.
-  A comment is written at once as a WORK_NOTE with a `comment_github_ref` (PORTAL, no GitHub id) and its command; GitHub gets
+  A portal comment is **only a command** (no `comment` row): an ADD_COMMENT whose payload is `{body, text, bodySha256}` (body = the text sent
+  to GitHub, text = the user's own text, bodySha256 = hex SHA-256 of the body with CRLF read as LF). The add-comment 202 returns
+  `{pendingComment, command}`. When it is DELIVERED (the worker, or an echo's adoption) ONE update sets the status and
+  `github_comment_id` and removes `body` and `text` from the payload (the hash stays), and `github_issue_link.content_changed_on` is
+  stamped in the same transaction; SET_STATE and SET_BOARD_STATUS stamp it on DELIVERED too. PENDING, FAILED and CANCELLED keep body and
+  text. An ADD_COMMENT is never DELIVERED without a `github_comment_id` (`MarkCommentDelivered`; `MarkDelivered` refuses it). GitHub gets
   `**<name>** (CS) wrote:` + blank line + text (name from `"user"`, else the email). **Stored `board_status` and `github_state`
   are never changed by these routes or the worker**: they change only when GitHub confirms, through the webhook or
   reconciliation (which run SLA and s_dip). The worker (`ProductDiscussionCommandWorker`, started in `cmd/api/main.go` under
@@ -13465,7 +13470,10 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   up (FAILED "gave up after 24 h") once `window_started_on` is 24 h old; Retry puts FAILED back with a fresh window.
   **Echo:** the webhook's created comment and the first-response read call `AdoptPendingPortalCommand`: the oldest ADD_COMMENT command
   of the work item whose payload body equals the GitHub body (line endings compared as LF) becomes DELIVERED (PENDING or FAILED) and
-  takes the GitHub id (`github_command.github_comment_id`); the comment is not a first response. Needs no bot-login list. The old `github_outbound_queue` is not involved (trigger 0206 acts on
+  takes the GitHub id (`github_command.github_comment_id`), loses body and text from its payload and stamps `content_changed_on`; the comment is not a
+  first response. A third rule recognises a **second copy** (a retry posted the text twice): the SHA-256 of the comment's body equals
+  `payload->>'bodySha256'` of any ADD_COMMENT command of the item, whatever its status (no state change). A bot sender's `created` comment
+  (webhook) is claimed and only run through the adoption (no first-response write), so a lost POST answer is not retried into a duplicate. The old `github_outbound_queue` is not involved (trigger 0206 acts on
   type COMMENT only; these are WORK_NOTE with no `github_*` columns).
     Created in one transaction with source `BACKFILL` for the link, all comments (origin GITHUB) and the history on
     the repository's board (the unarchived board entry with the lowest number when a shared repository has several);

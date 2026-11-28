@@ -51,11 +51,26 @@ type closeTracker struct {
 
 func (c *closeTracker) Close() error { c.closed = true; return nil }
 
+// fakeContent is a discussionContentSource: contains answers for every URL, or, when
+// only is set, for exactly that URL.
+type fakeContent struct {
+	contains bool
+	only     string
+	err      error
+}
+
+func (f *fakeContent) ContainsAssetURL(_ context.Context, _, u string) (bool, error) {
+	if f.only != "" {
+		return u == f.only, f.err
+	}
+	return f.contains, f.err
+}
+
 func newAssetEnv(contains bool) (ProductDiscussionAssetService, *fakeAssetEng, *fakePDRepo, *closeTracker) {
 	body := &closeTracker{Reader: strings.NewReader("PNGDATA")}
 	eng := &fakeAssetEng{asset: engineeringentity.IssueAsset{Body: body, ContentType: "image/png", Size: 7, Filename: "a.png"}}
-	repo := &fakePDRepo{contains: contains}
-	return NewProductDiscussionAssetService(eng, repo, internalAccess{}), eng, repo, body
+	repo := &fakePDRepo{}
+	return newProductDiscussionAssetService(eng, repo, internalAccess{}, &fakeContent{contains: contains}), eng, repo, body
 }
 
 func assetURL() string { return "https://github.com/user-attachments/assets/" + assetUUID }
@@ -78,9 +93,11 @@ func TestProductDiscussionAsset_Served(t *testing.T) {
 }
 
 func TestProductDiscussionAsset_MatchesHTMLEscapedAmpersand(t *testing.T) {
-	svc, eng, repo, _ := newAssetEnv(false)
 	signed := "https://private-user-images.githubusercontent.com/1/2-" + assetUUID + ".png?jwt=a&b=c"
-	repo.containsAt = strings.ReplaceAll(signed, "&", "&amp;") // as stored in raw HTML
+	body := &closeTracker{Reader: strings.NewReader("PNGDATA")}
+	eng := &fakeAssetEng{asset: engineeringentity.IssueAsset{Body: body, ContentType: "image/png", Size: 7}}
+	// The content has the entity, as in raw HTML; the browser sends the decoded URL.
+	svc := newProductDiscussionAssetService(eng, &fakePDRepo{}, internalAccess{}, &fakeContent{only: strings.ReplaceAll(signed, "&", "&amp;")})
 	a, err := svc.GetGitHubAsset(pwCtx(), pdItem1, signed)
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +105,18 @@ func TestProductDiscussionAsset_MatchesHTMLEscapedAmpersand(t *testing.T) {
 	_ = a.Body.Close()
 	if eng.url != signed {
 		t.Errorf("eng got %q, want the decoded URL", eng.url)
+	}
+}
+
+// Until the live content is wired in, the default source contains no URL: every asset
+// request is a 404 and nothing is fetched.
+func TestProductDiscussionAsset_FailsClosedByDefault(t *testing.T) {
+	eng := &fakeAssetEng{asset: engineeringentity.IssueAsset{Body: &closeTracker{Reader: strings.NewReader("x")}}}
+	svc := NewProductDiscussionAssetService(eng, &fakePDRepo{}, internalAccess{})
+	_, err := svc.GetGitHubAsset(pwCtx(), pdItem1, assetURL())
+	var nf *apierror.NotFoundError
+	if !errors.As(err, &nf) || eng.calls != 0 {
+		t.Fatalf("err=%v calls=%d, want 404 and no fetch", err, eng.calls)
 	}
 }
 
@@ -128,7 +157,7 @@ func TestProductDiscussionAsset_Refusals(t *testing.T) {
 	})
 	t.Run("not internal", func(t *testing.T) {
 		_, eng, repo, _ := newAssetEnv(true)
-		svc := NewProductDiscussionAssetService(eng, repo, customerAccess{})
+		svc := newProductDiscussionAssetService(eng, repo, customerAccess{}, &fakeContent{contains: true})
 		_, err := svc.GetGitHubAsset(pwCtx(), pdItem1, assetURL())
 		if !errors.As(err, &fb) || eng.calls != 0 {
 			t.Fatalf("err=%v", err)

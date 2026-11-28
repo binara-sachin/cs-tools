@@ -18,6 +18,8 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +35,7 @@ import (
 // actions queued for GitHub in github_command, and what the worker records about
 // each attempt. Identity: the methods that serve a portal request (Insert*, Get,
 // ListForWorkItem, Retry) run under the caller's identity; the worker's (ClaimDue,
-// Mark*, Reschedule, SetPortalCommentGitHubID, LinkForCommand, SetBoardItemID) run
+// Mark*, Reschedule, LinkForCommand, SetBoardItemID) run
 // under the system identity, as the GitHub sync does. Nothing here changes
 // github_issue_link's stored state except board_item_id.
 
@@ -48,11 +50,14 @@ const (
 	CommandFailed    = "FAILED"
 	CommandCancelled = "CANCELLED"
 
-	commandLease           = 5 * time.Minute
-	commandRecentOthers    = 10
-	commandMaxErrorChars   = 300
-	pendingKindIndexName   = "github_command_one_pending_per_kind_key"
-	githubCommentIDKeyName = "comment_github_ref_github_comment_id_key"
+	commandLease         = 5 * time.Minute
+	commandRecentOthers  = 10
+	commandMaxErrorChars = 300
+	pendingKindIndexName = "github_command_one_pending_per_kind_key"
+
+	// cancelledCommentShownFor is how long a cancelled portal comment stays in the
+	// detail's pendingComments.
+	cancelledCommentShownFor = 7 * 24 * time.Hour
 )
 
 var (
@@ -66,9 +71,6 @@ var (
 	ErrCommandNotFound = errors.New("github command: not found")
 	// ErrCommandNotFailed means Retry was asked for a command that is not FAILED.
 	ErrCommandNotFailed = errors.New("github command: not failed")
-	// ErrGitHubCommentIDTaken means the GitHub comment id is already recorded on
-	// another comment (typically a mirrored copy the webhook inserted first).
-	ErrGitHubCommentIDTaken = errors.New("github command: the github comment id is already recorded")
 )
 
 // GitHubCommand is one github_command row.
@@ -76,7 +78,10 @@ type GitHubCommand struct {
 	ID, WorkItemID, Kind, Status string
 	Payload                      json.RawMessage
 	CommentID                    *string
-	Attempts                     int
+	// GitHubCommentID is the GitHub id of the posted comment (ADD_COMMENT, once
+	// DELIVERED); nil before.
+	GitHubCommentID *int64
+	Attempts        int
 	// DeliveryAttempted is set before the first call to the engineering entity and
 	// never reset: the action may already be on GitHub.
 	DeliveryAttempted    bool
@@ -101,11 +106,12 @@ type NewGitHubCommand struct {
 	RequestedBy    string
 }
 
-// PortalCommentInput is a comment written in the portal and queued for GitHub.
+// PortalCommentInput is a comment written in the portal and queued for GitHub. Only
+// the command is stored: no comment row.
 type PortalCommentInput struct {
 	WorkItemID string
-	// Content is what the portal shows (the user's text, created_by = RequestedBy).
-	Content string
+	// Text is the user's own text, without the attribution line (the payload text).
+	Text string
 	// GitHubBody is the exact text sent to GitHub (the payload body).
 	GitHubBody     string
 	IdempotencyKey string
@@ -115,9 +121,9 @@ type PortalCommentInput struct {
 // ReopenInput is a re-open with its reason, queued together.
 type ReopenInput struct {
 	WorkItemID string
-	// Content is the reason comment as the portal shows it; GitHubBody is the exact
-	// text sent to GitHub.
-	Content, GitHubBody string
+	// Text is the reason comment without the attribution line; GitHubBody is the
+	// exact text sent to GitHub.
+	Text, GitHubBody string
 	// StatePayload is the SET_STATE command's payload.
 	StatePayload   json.RawMessage
 	IdempotencyKey string
@@ -140,15 +146,8 @@ func SetStatePayloadState(payload []byte) string {
 	return "closed"
 }
 
-// PortalComment is the comment row a portal comment wrote.
-type PortalComment struct {
-	ID, Author, Body string
-	CreatedOn        time.Time
-}
-
 // PortalCommentResult is what InsertPortalComment wrote (or found).
 type PortalCommentResult struct {
-	Comment PortalComment
 	Command GitHubCommand
 	// Existed is true when the Idempotency-Key matched an earlier request: nothing
 	// new was written.
@@ -178,12 +177,12 @@ type GitHubCommandRepository interface {
 	// transaction. existed is true when the Idempotency-Key matched (the first row
 	// is returned). ErrCommandPending for a second open move/close.
 	InsertCommand(ctx context.Context, in NewGitHubCommand) (cmd GitHubCommand, existed bool, err error)
-	// InsertPortalComment writes comment, comment_github_ref (PORTAL, no GitHub id)
-	// and the ADD_COMMENT command in one transaction.
+	// InsertPortalComment writes the ADD_COMMENT command (payload body and text) and
+	// nothing else.
 	InsertPortalComment(ctx context.Context, in PortalCommentInput) (PortalCommentResult, error)
 	// InsertReopen queues a re-open in one transaction: the SET_STATE command (payload
 	// StatePayload, keyed by IdempotencyKey) and the reason as a portal comment with its
-	// ADD_COMMENT command (no key of its own). existed: the key matched an earlier
+	// ADD_COMMENT command (no key of its own); no comment row is written. existed: the key matched an earlier
 	// SET_STATE command; nothing new is written. ErrCommandPending when a close or
 	// re-open is already pending (nothing is written).
 	InsertReopen(ctx context.Context, in ReopenInput) (GitHubCommand, bool, error)
@@ -196,7 +195,14 @@ type GitHubCommandRepository interface {
 	// meanwhile is left alone). reason is cut to 300 characters; attempts is the
 	// number of calls made so far. githubStatus is X-GitHub-Status, else the
 	// engineering entity's status (nil: no answer).
+	// MarkDelivered also stamps github_issue_link.content_changed_on in the same
+	// transaction. MarkCommentDelivered is MarkDelivered for an ADD_COMMENT: one
+	// update sets DELIVERED and github_comment_id and removes body and text from the
+	// payload.
 	MarkDelivered(ctx context.Context, id string, attempts int, githubStatus *int) error
+	// updated is false when the command was no longer PENDING (cancelled, retried or
+	// adopted by an echo meanwhile): nothing was written.
+	MarkCommentDelivered(ctx context.Context, id string, attempts int, githubCommentID int64) (updated bool, err error)
 	MarkFailed(ctx context.Context, id string, attempts int, reason string, githubStatus *int) error
 	MarkCancelled(ctx context.Context, id string, reason string) error
 	Reschedule(ctx context.Context, id string, attempts int, next time.Time, reason string, githubStatus *int) error
@@ -218,19 +224,12 @@ type GitHubCommandRepository interface {
 	// others, newest first.
 	ListForWorkItem(ctx context.Context, workItemID string) ([]GitHubCommand, error)
 
-	// SetPortalCommentGitHubID records the GitHub id on a portal comment's ref only
-	// while it is still NULL; set reports whether it did. ErrGitHubCommentIDTaken
-	// when another comment already has that id.
-	SetPortalCommentGitHubID(ctx context.Context, commentID string, githubCommentID int64, authorLogin string, githubUpdatedOn *time.Time) (set bool, err error)
-
 	// FindCommandByKey returns the command an Idempotency-Key was used for on the
 	// work item, nil when none.
 	FindCommandByKey(ctx context.Context, workItemID, key string) (*GitHubCommand, error)
-	// PortalCommentGitHubID returns the GitHub comment id recorded on a portal
-	// comment's ref, nil while it has none.
-	PortalCommentGitHubID(ctx context.Context, commentID string) (*int64, error)
-	// GitHubCommentRecorded reports whether any comment already has this GitHub id.
-	GitHubCommentRecorded(ctx context.Context, githubCommentID int64) (bool, error)
+	// CommandCommentRecorded reports whether some command already has this GitHub
+	// comment id (the posted-comment lookup must not claim a comment twice).
+	CommandCommentRecorded(ctx context.Context, githubCommentID int64) (bool, error)
 	// UserDisplayName is the portal's name for the person with this email: the
 	// user's name, else first and last name; "" when unknown.
 	UserDisplayName(ctx context.Context, email string) (string, error)
@@ -249,12 +248,12 @@ func NewGitHubCommandRepository(db *Scoped) GitHubCommandRepository {
 	return &githubCommandRepo{db: db}
 }
 
-const githubCommandColumns = `id::TEXT, work_item_id::TEXT, kind, status, payload, comment_id::TEXT, attempts, delivery_attempted, next_attempt_on,
+const githubCommandColumns = `id::TEXT, work_item_id::TEXT, kind, status, payload, comment_id::TEXT, github_comment_id, attempts, delivery_attempted, next_attempt_on,
 		last_error, github_status, idempotency_key, requested_by, created_on, updated_on, delivered_on, window_started_on`
 
 func scanGitHubCommand(row pgx.Row) (GitHubCommand, error) {
 	var c GitHubCommand
-	err := row.Scan(&c.ID, &c.WorkItemID, &c.Kind, &c.Status, &c.Payload, &c.CommentID, &c.Attempts, &c.DeliveryAttempted, &c.NextAttemptOn,
+	err := row.Scan(&c.ID, &c.WorkItemID, &c.Kind, &c.Status, &c.Payload, &c.CommentID, &c.GitHubCommentID, &c.Attempts, &c.DeliveryAttempted, &c.NextAttemptOn,
 		&c.LastError, &c.GitHubStatus, &c.IdempotencyKey, &c.RequestedBy, &c.CreatedOn, &c.UpdatedOn, &c.DeliveredOn, &c.WindowStartedOn)
 	return c, err
 }
@@ -351,10 +350,8 @@ func (r *githubCommandRepo) InsertCommand(ctx context.Context, in NewGitHubComma
 	return c, existed, nil
 }
 
-// InsertPortalComment implements GitHubCommandRepository. The comment is a
-// WORK_NOTE (like the mirrored GitHub comments: the comment trigger that queues to a
-// customer repository acts on type COMMENT only) whose created_by is the caller's
-// email, the value every portal comment carries.
+// InsertPortalComment implements GitHubCommandRepository. The payload keeps the text
+// sent to GitHub (body) and the user's own text (text) until the comment is delivered.
 func (r *githubCommandRepo) InsertPortalComment(ctx context.Context, in PortalCommentInput) (PortalCommentResult, error) {
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (PortalCommentResult, error) {
 		if err := lockIdempotencyKey(ctx, tx, in.WorkItemID, in.IdempotencyKey); err != nil {
@@ -363,54 +360,65 @@ func (r *githubCommandRepo) InsertPortalComment(ctx context.Context, in PortalCo
 		if prev, err := commandByKey(ctx, tx, in.WorkItemID, in.IdempotencyKey); err != nil {
 			return PortalCommentResult{}, err
 		} else if prev != nil {
-			if prev.Kind != CommandAddComment || prev.CommentID == nil {
+			if prev.Kind != CommandAddComment {
 				return PortalCommentResult{}, ErrIdempotencyKeyReused
 			}
-			res := PortalCommentResult{Command: *prev, Existed: true}
-			if prev.CommentID != nil {
-				err := tx.QueryRow(ctx, `SELECT id::TEXT, created_by, COALESCE(content, ''), created_on FROM comment WHERE id = $1::uuid`, *prev.CommentID).
-					Scan(&res.Comment.ID, &res.Comment.Author, &res.Comment.Body, &res.Comment.CreatedOn)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return PortalCommentResult{}, fmt.Errorf("github command: read comment of existing command: %w", err)
-				}
-			}
-			return res, nil
+			return PortalCommentResult{Command: *prev, Existed: true}, nil
 		}
-		cm, err := insertPortalCommentRows(ctx, tx, in.WorkItemID, in.RequestedBy, in.Content)
-		if err != nil {
-			return PortalCommentResult{}, err
-		}
-		payload, err := json.Marshal(map[string]string{"body": in.GitHubBody})
+		payload, err := portalCommentPayload(in.GitHubBody, in.Text)
 		if err != nil {
 			return PortalCommentResult{}, err
 		}
 		cmd, _, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
-			WorkItemID: in.WorkItemID, Kind: CommandAddComment, Payload: payload, CommentID: cm.ID,
+			WorkItemID: in.WorkItemID, Kind: CommandAddComment, Payload: payload,
 			IdempotencyKey: in.IdempotencyKey, RequestedBy: in.RequestedBy,
 		})
 		if err != nil {
 			return PortalCommentResult{}, err
 		}
-		return PortalCommentResult{Comment: cm, Command: cmd}, nil
+		return PortalCommentResult{Command: cmd}, nil
 	})
 }
 
-// insertPortalCommentRows writes the comment row and its comment_github_ref
-// (PORTAL, no GitHub id yet).
-func insertPortalCommentRows(ctx context.Context, tx pgx.Tx, workItemID, requestedBy, content string) (PortalComment, error) {
-	var cm PortalComment
-	if err := tx.QueryRow(ctx, `
-		INSERT INTO comment (created_on, created_by, type, work_item_id, content)
-		VALUES (NOW(), $1, `+"'"+githubCommentNoteType+"'"+`, $2::uuid, $3)
-		RETURNING id::TEXT, created_by, COALESCE(content, ''), created_on`,
-		requestedBy, workItemID, content).Scan(&cm.ID, &cm.Author, &cm.Body, &cm.CreatedOn); err != nil {
-		return PortalComment{}, fmt.Errorf("github command: insert portal comment: %w", err)
+// portalCommentPayload is the ADD_COMMENT payload: the text sent to GitHub, the user's
+// own text, and the hash of the body (it stays after the delivery removes body and
+// text, so a second copy of the comment is still recognised as the portal's).
+func portalCommentPayload(githubBody, text string) (json.RawMessage, error) {
+	return json.Marshal(map[string]string{"body": githubBody, "text": text, "bodySha256": commentBodyHash(githubBody)})
+}
+
+// commentBodyHash is the hex SHA-256 of a comment body with CRLF read as LF, the
+// line-ending rule the echo adoption compares bodies by.
+func commentBodyHash(body string) string {
+	sum := sha256.Sum256([]byte(strings.ReplaceAll(body, "\r\n", "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+// PendingComment is the command as a pending comment of the detail and of the
+// add-comment answer; nil for a command that is not an ADD_COMMENT or is DELIVERED
+// (its content is on GitHub, not here).
+func (c GitHubCommand) PendingComment() *domain.ProductDiscussionPendingComment {
+	if c.Kind != CommandAddComment {
+		return nil
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO comment_github_ref (comment_id, github_comment_id, origin) VALUES ($1::uuid, NULL, $2)`,
-		cm.ID, CommentOriginPortal); err != nil {
-		return PortalComment{}, fmt.Errorf("github command: insert portal comment ref: %w", err)
+	switch c.Status {
+	case CommandPending, CommandFailed, CommandCancelled:
+	default:
+		return nil
 	}
-	return cm, nil
+	var p struct {
+		Body string `json:"body"`
+		Text string `json:"text"`
+	}
+	_ = json.Unmarshal(c.Payload, &p)
+	text := p.Text
+	if text == "" {
+		// A row queued before the payload carried the user's own text.
+		text = p.Body
+	}
+	return &domain.ProductDiscussionPendingComment{
+		CommandID: c.ID, Body: text, Author: c.RequestedBy, CreatedOn: c.CreatedOn, Status: c.Status,
+	}
 }
 
 // InsertReopen implements GitHubCommandRepository. The comment command is made due
@@ -435,16 +443,12 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 			}
 			return result{cmd: stateCmd, existed: true}, nil
 		}
-		cm, err := insertPortalCommentRows(ctx, tx, in.WorkItemID, in.RequestedBy, in.Content)
-		if err != nil {
-			return result{}, err
-		}
-		payload, err := json.Marshal(map[string]string{"body": in.GitHubBody})
+		payload, err := portalCommentPayload(in.GitHubBody, in.Text)
 		if err != nil {
 			return result{}, err
 		}
 		cc, _, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
-			WorkItemID: in.WorkItemID, Kind: CommandAddComment, Payload: payload, CommentID: cm.ID, RequestedBy: in.RequestedBy,
+			WorkItemID: in.WorkItemID, Kind: CommandAddComment, Payload: payload, RequestedBy: in.RequestedBy,
 		})
 		if err != nil {
 			return result{}, err
@@ -478,7 +482,7 @@ func (r *githubCommandRepo) ClaimDue(ctx context.Context, limit int) ([]GitHubCo
 		   SET next_attempt_on = NOW() + make_interval(secs => $2::int)
 		  FROM due
 		 WHERE g.id = due.id
-		RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.comment_id::TEXT, g.attempts, g.delivery_attempted, g.next_attempt_on,
+		RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.comment_id::TEXT, g.github_comment_id, g.attempts, g.delivery_attempted, g.next_attempt_on,
 		          g.last_error, g.github_status, g.idempotency_key, g.requested_by, g.created_on, g.updated_on, g.delivered_on, g.window_started_on`,
 		limit, int(commandLease.Seconds()))
 	if err != nil {
@@ -496,17 +500,47 @@ func (r *githubCommandRepo) ClaimDue(ctx context.Context, limit int) ([]GitHubCo
 	return out, rows.Err()
 }
 
-// MarkDelivered implements GitHubCommandRepository.
+// MarkDelivered implements GitHubCommandRepository. An ADD_COMMENT is never completed
+// here: its delivery always records the GitHub comment id (MarkCommentDelivered).
 func (r *githubCommandRepo) MarkDelivered(ctx context.Context, id string, attempts int, githubStatus *int) error {
+	_, err := r.markDelivered(ctx, id, attempts, githubStatus, nil)
+	return err
+}
+
+// MarkCommentDelivered implements GitHubCommandRepository.
+func (r *githubCommandRepo) MarkCommentDelivered(ctx context.Context, id string, attempts int, githubCommentID int64) (bool, error) {
+	return r.markDelivered(ctx, id, attempts, nil, &githubCommentID)
+}
+
+// markDelivered completes a PENDING command in one update (an ADD_COMMENT gets its
+// github_comment_id and loses body and text) and stamps the link's content_changed_on
+// in the same transaction.
+func (r *githubCommandRepo) markDelivered(ctx context.Context, id string, attempts int, githubStatus *int, githubCommentID *int64) (bool, error) {
 	ctx = WithSystemIdentity(ctx)
-	_, err := r.db.Exec(ctx, `
-		UPDATE github_command
-		   SET status = 'DELIVERED', delivered_on = NOW(), updated_on = NOW(), attempts = $2, last_error = NULL, github_status = $3
-		 WHERE id = $1::uuid AND status = 'PENDING'`, id, attempts, githubStatus)
+	updated := false
+	err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+		var workItemID string
+		err := tx.QueryRow(ctx, `
+			UPDATE github_command
+			   SET status = 'DELIVERED', delivered_on = NOW(), updated_on = NOW(), attempts = $2, last_error = NULL, github_status = $3,
+			       github_comment_id = COALESCE($4, github_comment_id),
+			       payload = CASE WHEN kind = 'ADD_COMMENT' THEN payload - 'body' - 'text' ELSE payload END
+			 WHERE id = $1::uuid AND status = 'PENDING'
+			   AND (kind <> 'ADD_COMMENT' OR $4::bigint IS NOT NULL)
+			RETURNING work_item_id::TEXT`, id, attempts, githubStatus, githubCommentID).Scan(&workItemID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		updated = true
+		return markContentChangedInTx(ctx, tx, workItemID)
+	})
 	if err != nil {
-		return fmt.Errorf("github command: mark delivered %s: %w", id, err)
+		return false, fmt.Errorf("github command: mark delivered %s: %w", id, err)
 	}
-	return nil
+	return updated, nil
 }
 
 // MarkFailed implements GitHubCommandRepository.
@@ -644,7 +678,7 @@ func listGitHubCommands(ctx context.Context, db *Scoped, workItemID string) ([]G
 func (c GitHubCommand) Domain() domain.GitHubCommand {
 	out := domain.GitHubCommand{
 		ID: c.ID, Kind: c.Kind, Status: c.Status, Attempts: c.Attempts, LastError: c.LastError,
-		RequestedBy: c.RequestedBy, CreatedOn: c.CreatedOn, DeliveredOn: c.DeliveredOn, CommentID: c.CommentID,
+		RequestedBy: c.RequestedBy, CreatedOn: c.CreatedOn, DeliveredOn: c.DeliveredOn, CommentID: c.CommentID, GitHubCommentID: c.GitHubCommentID,
 	}
 	if c.Status == CommandPending {
 		next := c.NextAttemptOn
@@ -684,25 +718,11 @@ func (r *githubCommandRepo) FindCommandByKey(ctx context.Context, workItemID, ke
 	return &c, nil
 }
 
-// PortalCommentGitHubID implements GitHubCommandRepository.
-func (r *githubCommandRepo) PortalCommentGitHubID(ctx context.Context, commentID string) (*int64, error) {
-	ctx = WithSystemIdentity(ctx)
-	var id *int64
-	err := r.db.QueryRow(ctx, `SELECT github_comment_id FROM comment_github_ref WHERE comment_id = $1::uuid`, commentID).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("github command: read comment ref: %w", err)
-	}
-	return id, nil
-}
-
-// GitHubCommentRecorded implements GitHubCommandRepository.
-func (r *githubCommandRepo) GitHubCommentRecorded(ctx context.Context, githubCommentID int64) (bool, error) {
+// CommandCommentRecorded implements GitHubCommandRepository.
+func (r *githubCommandRepo) CommandCommentRecorded(ctx context.Context, githubCommentID int64) (bool, error) {
 	ctx = WithSystemIdentity(ctx)
 	var ok bool
-	if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM comment_github_ref WHERE github_comment_id = $1)`, githubCommentID).Scan(&ok); err != nil {
+	if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM github_command WHERE github_comment_id = $1)`, githubCommentID).Scan(&ok); err != nil {
 		return false, fmt.Errorf("github command: check github comment id: %w", err)
 	}
 	return ok, nil
@@ -725,31 +745,6 @@ func (r *githubCommandRepo) UserDisplayName(ctx context.Context, email string) (
 	return *name, nil
 }
 
-// SetPortalCommentGitHubID implements GitHubCommandRepository.
-func (r *githubCommandRepo) SetPortalCommentGitHubID(ctx context.Context, commentID string, githubCommentID int64, authorLogin string, githubUpdatedOn *time.Time) (bool, error) {
-	ctx = WithSystemIdentity(ctx)
-	set, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (bool, error) {
-		sp, err := tx.Begin(ctx)
-		if err != nil {
-			return false, fmt.Errorf("github command: savepoint: %w", err)
-		}
-		tag, err := sp.Exec(ctx, `
-			UPDATE comment_github_ref
-			   SET github_comment_id = $2, author_login = NULLIF($3, ''), github_updated_on = $4
-			 WHERE comment_id = $1::uuid AND origin = 'PORTAL' AND github_comment_id IS NULL`,
-			commentID, githubCommentID, authorLogin, githubUpdatedOn)
-		if err != nil {
-			_ = sp.Rollback(ctx)
-			if isUniqueOn(err, githubCommentIDKeyName) {
-				return false, ErrGitHubCommentIDTaken
-			}
-			return false, fmt.Errorf("github command: set github comment id: %w", err)
-		}
-		return tag.RowsAffected() == 1, sp.Commit(ctx)
-	})
-	return set, err
-}
-
 // PortalCommandEchoByID reports whether some github_command of workItemID already
 // carries githubCommentID: the comment is the portal's own, posted by the worker.
 func PortalCommandEchoByID(ctx context.Context, tx pgx.Tx, workItemID string, githubCommentID int64) (bool, error) {
@@ -762,11 +757,27 @@ func PortalCommandEchoByID(ctx context.Context, tx pgx.Tx, workItemID string, gi
 	return ok, nil
 }
 
+// PortalCommandEchoByBodyHash reports whether the SHA-256 of body (CRLF read as LF)
+// equals the bodySha256 of any ADD_COMMENT command of workItemID, whatever its status:
+// a second copy of a portal comment (a retry posted it twice) is the portal's own too.
+// It changes nothing.
+func PortalCommandEchoByBodyHash(ctx context.Context, tx pgx.Tx, workItemID, body string) (bool, error) {
+	var ok bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM github_command
+		                WHERE work_item_id = $1::uuid AND kind = 'ADD_COMMENT' AND payload->>'bodySha256' = $2)`,
+		workItemID, commentBodyHash(body)).Scan(&ok); err != nil {
+		return false, fmt.Errorf("github command: look up comment echo by hash: %w", err)
+	}
+	return ok, nil
+}
+
 // AdoptPendingPortalCommand records a GitHub comment that echoes a portal comment
 // (contract section 5): the oldest ADD_COMMENT command of workItemID that is
 // PENDING (or FAILED: GitHub has the comment, so a retry would post it twice) and
 // whose payload body equals body (line endings compared as LF) is marked
-// DELIVERED and gets githubCommentID. It reports whether a command was adopted.
+// DELIVERED, gets githubCommentID and loses body and text from its payload, and the
+// link's content_changed_on is stamped. It reports whether a command was adopted.
 // It waits for a row a worker is updating, then (the row no longer pending)
 // matches nothing.
 func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body string, githubCommentID int64) (bool, error) {
@@ -775,9 +786,11 @@ func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body 
 	if strings.ContainsRune(body, 0) {
 		return false, nil
 	}
-	tag, err := tx.Exec(ctx, `
+	var adoptedWorkItem string
+	err := tx.QueryRow(ctx, `
 		UPDATE github_command
-		   SET status = 'DELIVERED', github_comment_id = $3, delivered_on = NOW(), updated_on = NOW(), last_error = NULL
+		   SET status = 'DELIVERED', github_comment_id = $3, delivered_on = NOW(), updated_on = NOW(), last_error = NULL,
+		       payload = payload - 'body' - 'text'
 		 WHERE id = (SELECT g.id
 		               FROM github_command g
 		              WHERE g.work_item_id = $1::uuid AND g.kind = 'ADD_COMMENT' AND g.status IN ('PENDING', 'FAILED')
@@ -785,11 +798,18 @@ func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body 
 		              ORDER BY g.created_on, g.id
 		              LIMIT 1
 		                FOR UPDATE)
-		   AND status IN ('PENDING', 'FAILED')`, workItemID, body, githubCommentID)
+		   AND status IN ('PENDING', 'FAILED')
+		RETURNING work_item_id::TEXT`, workItemID, body, githubCommentID).Scan(&adoptedWorkItem)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("github command: adopt portal command: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	if err := markContentChangedInTx(ctx, tx, adoptedWorkItem); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // LinkForCommand implements GitHubCommandRepository.

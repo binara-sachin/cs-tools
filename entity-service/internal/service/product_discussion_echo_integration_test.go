@@ -17,6 +17,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -162,5 +163,130 @@ func TestProductDiscussionWebhookIntegration_OldestMatchingCommandIsAdoptedFirst
 	e.ok(svc, pwhCommentCreated(t, "pwh-echo-3", 8000000003, "someone", "2026-11-17T05:22:39Z").mutate(t, "pwh-echo-3", func(m map[string]any) { m["comment"].(map[string]any)["body"] = body }))
 	if on, _, _ := e.firstResponse(e.wi2); on == nil {
 		t.Error("a third comment with the same body (no command left) did not count")
+	}
+}
+
+// pweDeliveredCommand queues an ADD_COMMENT for body and completes it the way the worker
+// does: DELIVERED with the given GitHub comment id, body and text removed, the body hash kept.
+func pweDeliveredCommand(t *testing.T, e *pwhEnv, wi, body string, githubID int64) string {
+	t.Helper()
+	id := pweCommand(t, e, wi, body, "DELIVERED", time.Minute)
+	if _, err := e.pool.Exec(e.ctx, `
+		UPDATE github_command
+		   SET github_comment_id = $2,
+		       payload = jsonb_build_object('bodySha256', encode(sha256(convert_to(replace(payload->>'body', E'\r\n', E'\n'), 'UTF8')), 'hex'))
+		 WHERE id = $1::uuid`, id, githubID); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// A retried command may have posted its comment twice. The second copy (another comment
+// id, the same body) is the portal's too: the hash kept in the payload of a delivered command
+// recognises it, whatever the command's status. A different body is a real reply.
+func TestProductDiscussionWebhookIntegration_SecondCopyOfADeliveredPortalCommentDoesNotCount(t *testing.T) {
+	e := pwhSeed(t)
+	echo := pwhFixture(t, "28") // comment id 6939407244 on wi2
+	cmd := pweDeliveredCommand(t, e, e.wi2, pwhCommentBody(t, echo), 111)
+	e.ok(e.front(e.old), echo)
+	if on, _, changed := e.firstResponse(e.wi2); on != nil || changed == nil {
+		t.Errorf("the second copy set first_response_on=%v (content_changed_on=%v)", on, changed)
+	}
+	if st, gid := e.command(cmd); st != "DELIVERED" || gid == nil || *gid != 111 {
+		t.Errorf("the hash match changed the command: %s %v", st, gid)
+	}
+
+	other := pwhSeed(t)
+	pweDeliveredCommand(t, other, other.wi2, "a different body", 112)
+	other.ok(other.front(other.old), pwhFixture(t, "28"))
+	if on, _, _ := other.firstResponse(other.wi2); on == nil {
+		t.Error("a comment with another body than the delivered command's did not count")
+	}
+}
+
+// The reconcile's first-response pass applies the same rule.
+func TestProductDiscussionReconcile_SecondCopyOfADeliveredPortalCommentIsAnEcho(t *testing.T) {
+	e := pwhSeed(t)
+	pweDeliveredCommand(t, e, e.wi2, "the portal text", 113)
+	repo := repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).(interface {
+		RecordFirstResponseCandidate(context.Context, repository.FirstResponseComment) (repository.FirstResponseOutcome, error)
+	})
+	out, err := repo.RecordFirstResponseCandidate(e.ctx, repository.FirstResponseComment{
+		WorkItemID: e.wi2, CommentID: 900001, Body: "the portal text", Author: "someone", CreatedOn: time.Now()})
+	if err != nil || !out.Echo || out.Changed {
+		t.Fatalf("second copy: %+v %v", out, err)
+	}
+	out, err = repo.RecordFirstResponseCandidate(e.ctx, repository.FirstResponseComment{
+		WorkItemID: e.wi2, CommentID: 900002, Body: "a real reply", Author: "someone", CreatedOn: time.Now()})
+	if err != nil || out.Echo || !out.Changed {
+		t.Fatalf("real reply: %+v %v", out, err)
+	}
+}
+
+// The portal's own account's comment adopts a command whose post succeeded but whose
+// answer was lost, so the retry does not post a second copy; it never counts as a reply.
+func TestProductDiscussionWebhookIntegration_BotEchoAdoptsThePendingCommand(t *testing.T) {
+	e := pwhSeed(t)
+	svc := e.front(e.old, "test-user", "github-project-automation[bot]")
+	c := pwhFixture(t, "08") // issue_comment on wi1 sent by a listed bot
+	var p struct {
+		Comment struct {
+			ID int64 `json:"id"`
+		} `json:"comment"`
+	}
+	if err := json.Unmarshal(c.Raw, &p); err != nil || p.Comment.ID == 0 {
+		t.Fatalf("fixture comment id: %v", err)
+	}
+
+	// An edited or deleted comment from the bot only stamps content_changed_on.
+	cmd := pweCommand(t, e, e.wi1, pwhCommentBody(t, c), "PENDING", time.Minute)
+	for _, a := range []string{"edited", "deleted"} {
+		d := c.mutate(t, "pwh-bot-echo-"+a, func(m map[string]any) { m["action"] = a })
+		if out := e.ok(svc, d); out.Skipped == "" || e.claimed(d.ID) {
+			t.Errorf("bot %s: %+v", a, out)
+		}
+		if st, gid := e.command(cmd); st != "PENDING" || gid != nil {
+			t.Fatalf("a bot %s adopted the command: %s %v", a, st, gid)
+		}
+	}
+
+	// A bot comment that matches no command changes nothing but content_changed_on.
+	e.clearContentChanged(e.wi1)
+	noMatch := c.mutate(t, "pwh-bot-nomatch", func(m map[string]any) { m["comment"].(map[string]any)["body"] = "matches nothing" })
+	if out := e.ok(svc, noMatch); out.Skipped == "" {
+		t.Errorf("no match: %+v", out)
+	}
+	if st, gid := e.command(cmd); st != "PENDING" || gid != nil {
+		t.Fatalf("a non-matching bot comment changed the command: %s %v", st, gid)
+	}
+	if on, _, changed := e.firstResponse(e.wi1); on != nil || changed == nil {
+		t.Errorf("no match: first_response_on=%v content_changed_on=%v", on, changed)
+	}
+
+	// The matching created comment adopts the command: same skip outcome, id recorded, payload cleaned.
+	out := e.ok(svc, c)
+	if out.Skipped != "comment was sent by the portal's own account" {
+		t.Errorf("outcome = %+v", out)
+	}
+	if st, gid := e.command(cmd); st != "DELIVERED" || gid == nil || *gid != p.Comment.ID {
+		t.Fatalf("command after the bot echo = %s %v", st, gid)
+	}
+	var hasBody, hasText, hasHash bool
+	if err := e.pool.QueryRow(e.ctx, `SELECT payload ? 'body', payload ? 'text', payload ? 'bodySha256' FROM github_command WHERE id = $1::uuid`, cmd).Scan(&hasBody, &hasText, &hasHash); err != nil {
+		t.Fatal(err)
+	}
+	if hasBody || hasText {
+		t.Errorf("adopted payload still has body=%v text=%v", hasBody, hasText)
+	}
+	if on, _, _ := e.firstResponse(e.wi1); on != nil {
+		t.Errorf("a bot echo set first_response_on=%v", on)
+	}
+	// The worker has nothing left to post for it.
+	repo := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
+	cmds, _ := repo.ClaimDue(e.ctx, 10)
+	for _, cc := range cmds {
+		if cc.ID == cmd {
+			t.Error("an adopted command was claimed again")
+		}
 	}
 }

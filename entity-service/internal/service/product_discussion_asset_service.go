@@ -56,16 +56,36 @@ type ProductDiscussionAssetService interface {
 	GetGitHubAsset(ctx context.Context, id, rawURL string) (engineeringentity.IssueAsset, error)
 }
 
+// discussionContentSource says whether a discussion's content (issue body and
+// comments, which CSM does not store) contains an asset URL. The asset proxy serves
+// only URLs the discussion shows.
+type discussionContentSource interface {
+	ContainsAssetURL(ctx context.Context, workItemID, url string) (bool, error)
+}
+
+// noDiscussionContent is the source until the live GitHub content is wired in: it
+// contains no URL, so every asset request is refused.
+type noDiscussionContent struct{}
+
+func (noDiscussionContent) ContainsAssetURL(context.Context, string, string) (bool, error) {
+	return false, nil
+}
+
 type productDiscussionAssetService struct {
 	eng     productDiscussionAssetEngineering
 	repo    repository.ProductDiscussionRepository
 	access  AccessService
+	content discussionContentSource
 	limiter *shareLimiter
 }
 
 // NewProductDiscussionAssetService constructs the service.
 func NewProductDiscussionAssetService(eng productDiscussionAssetEngineering, repo repository.ProductDiscussionRepository, access AccessService) ProductDiscussionAssetService {
-	return &productDiscussionAssetService{eng: eng, repo: repo, access: access, limiter: newShareLimiter(githubAssetRateLimit, time.Minute)}
+	return newProductDiscussionAssetService(eng, repo, access, noDiscussionContent{})
+}
+
+func newProductDiscussionAssetService(eng productDiscussionAssetEngineering, repo repository.ProductDiscussionRepository, access AccessService, content discussionContentSource) ProductDiscussionAssetService {
+	return &productDiscussionAssetService{eng: eng, repo: repo, access: access, content: content, limiter: newShareLimiter(githubAssetRateLimit, time.Minute)}
 }
 
 // cancelBody closes the body and releases the request context with it.
@@ -99,14 +119,14 @@ func (s *productDiscussionAssetService) GetGitHubAsset(ctx context.Context, id, 
 		(!strings.EqualFold(ref.Owner, link.Owner) || !strings.EqualFold(ref.Repo, link.Repository)) {
 		return engineeringentity.IssueAsset{}, &apierror.ValidationError{Msg: "url is not a supported GitHub asset URL"}
 	}
-	found, err := s.repo.ContainsText(ctx, id, rawURL)
+	found, err := s.content.ContainsAssetURL(ctx, id, rawURL)
 	if err != nil {
 		return engineeringentity.IssueAsset{}, err
 	}
 	if !found && strings.Contains(rawURL, "&") {
 		// In raw HTML (`<img src="...?a=1&amp;b=2">`) the stored text has the
 		// entity; the browser sends the decoded URL.
-		found, err = s.repo.ContainsText(ctx, id, strings.ReplaceAll(rawURL, "&", "&amp;"))
+		found, err = s.content.ContainsAssetURL(ctx, id, strings.ReplaceAll(rawURL, "&", "&amp;"))
 		if err != nil {
 			return engineeringentity.IssueAsset{}, err
 		}

@@ -159,9 +159,6 @@ func (s *productDiscussionService) Get(ctx context.Context, id string) (domain.P
 	one := []domain.ProductDiscussionSummary{d.ProductDiscussionSummary}
 	s.standing(one)
 	d.ProductDiscussionSummary = one[0]
-	if d.Description != nil {
-		d.IssueInfo = ParseProductDiscussionInfo(*d.Description)
-	}
 	return d, nil
 }
 
@@ -316,7 +313,7 @@ func (s *productDiscussionService) linkEffects(ctx context.Context, kase reposit
 	// Only the case number goes to GitHub: no account or customer data.
 	text := fmt.Sprintf("Also affects WSO2 case %s (linked by %s).", kase.Number, name)
 	if _, err := s.commands.InsertPortalComment(ctx, repository.PortalCommentInput{
-		WorkItemID: issue.workItemID, Content: text, GitHubBody: text,
+		WorkItemID: issue.workItemID, Text: text, GitHubBody: text,
 		IdempotencyKey: "case-link:" + linkID, RequestedBy: email,
 	}); err != nil {
 		slog.ErrorContext(ctx, "product discussion link: the GitHub comment could not be queued", "caseId", kase.ID, "workItemId", issue.workItemID, "err", err)

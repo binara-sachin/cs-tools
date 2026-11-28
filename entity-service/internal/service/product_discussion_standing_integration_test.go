@@ -103,16 +103,16 @@ func TestProductDiscussionStandingIntegration(t *testing.T) {
 	// A: P1 24x7 paused since 10:00 after 10h; an older ACHIEVED row must lose to the open one.
 	start := now.Add(-30 * time.Hour) // Tue 06:00Z
 	pausedOn := now.Add(-4 * time.Hour)
-	clock(wocA, "Product Discussion P1", "ACHIEVED", start.Add(-72*time.Hour), nil, &start, "0", false, now.Add(-100*time.Hour))
-	clock(wocA, "Product Discussion P1", "PAUSED", start, &pausedOn, nil, "2 hours", false, now.Add(-29*time.Hour))
+	clock(wocA, "Product Discussion P1 Resolution", "ACHIEVED", start.Add(-72*time.Hour), nil, &start, "0", false, now.Add(-100*time.Hour))
+	clock(wocA, "Product Discussion P1 Resolution", "PAUSED", start, &pausedOn, nil, "2 hours", false, now.Add(-29*time.Hour))
 	// B: P2 12x5 IST running since Wed 03:30Z (09:00 IST), now 12:00Z = 17:30 IST: 8.5h of 24h.
 	bStart := time.Date(2026, 11, 18, 3, 30, 0, 0, time.UTC)
-	clock(wocB, "Product Discussion P2", "IN_PROGRESS", bStart, nil, nil, "0", false, bStart)
+	clock(wocB, "Product Discussion P2 Resolution", "IN_PROGRESS", bStart, nil, nil, "0", false, bStart)
 	// D: P1 met after 6h.
 	dEnd := now.Add(-20 * time.Hour)
-	clock(wocD, "Product Discussion P1", "ACHIEVED", now.Add(-26*time.Hour), nil, &dEnd, "0", false, now.Add(-26*time.Hour))
+	clock(wocD, "Product Discussion P1 Resolution", "ACHIEVED", now.Add(-26*time.Hour), nil, &dEnd, "0", false, now.Add(-26*time.Hour))
 	// A newer CANCELLED row (a priority change) never wins over the met clock.
-	clock(wocD, "Product Discussion P2", "CANCELLED", now.Add(-20*time.Hour), nil, &dEnd, "0", false, now.Add(-20*time.Hour))
+	clock(wocD, "Product Discussion P2 Resolution", "CANCELLED", now.Add(-20*time.Hour), nil, &dEnd, "0", false, now.Add(-20*time.Hour))
 	// The budget is the policy's duration: a wrong stored sla.duration (migration 0272) is ignored.
 	exec(`UPDATE sla SET duration = interval '1 hour' WHERE work_item_id = $1::uuid`, wocB)
 
@@ -128,7 +128,7 @@ func TestProductDiscussionStandingIntegration(t *testing.T) {
 	// 24x7: start - 30h before now; paused 4h before now: 26h wall - 2h paused = 24h? budget 24h -> breached by consumption? No: paused clock stops at pausedOn.
 	// start..pausedOn = 26h; minus 2h business pause = 24h = budget -> BREACHED by computation.
 	if d.SLA.State != "BREACHED" || d.SLA.ConsumedSeconds != 24*3600 || d.SLA.RemainingSeconds != 0 || d.SLA.Running ||
-		d.SLA.PausedSince == nil || !d.SLA.PausedSince.Equal(pausedOn) || d.SLA.PolicyName == nil || *d.SLA.PolicyName != "Product Discussion P1" ||
+		d.SLA.PausedSince == nil || !d.SLA.PausedSince.Equal(pausedOn) || d.SLA.PolicyName == nil || *d.SLA.PolicyName != "Product Discussion P1 Resolution" ||
 		d.SLA.Priority == nil || *d.SLA.Priority != "P1" || d.SLA.BudgetSeconds != 24*3600 {
 		t.Errorf("A standing = %+v", d.SLA)
 	}

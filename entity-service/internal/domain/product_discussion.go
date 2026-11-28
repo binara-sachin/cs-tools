@@ -146,23 +146,15 @@ type ProductDiscussionSLA struct {
 	Schedule   *string    `json:"schedule"`
 }
 
-// ProductDiscussionComment is one comment of a product discussion's conversation.
-type ProductDiscussionComment struct {
-	ID        string    `json:"id"`
-	Type      *string   `json:"type"`
-	Author    string    `json:"author"`
+// ProductDiscussionPendingComment is a portal comment that is not on GitHub (yet): its
+// ADD_COMMENT command is PENDING, FAILED or CANCELLED. Body is the user's own text,
+// without the attribution line. A delivered comment is read from GitHub, never here.
+type ProductDiscussionPendingComment struct {
+	CommandID string    `json:"commandId"`
 	Body      string    `json:"body"`
+	Author    string    `json:"author"`
 	CreatedOn time.Time `json:"createdOn"`
-	// LastEditedOn is when the comment was last edited on GitHub (comment.last_edited_at); null if never.
-	LastEditedOn *time.Time `json:"lastEditedOn"`
-	// Origin is PORTAL or GITHUB, null for a comment with no comment_github_ref.
-	Origin          *string `json:"origin"`
-	GitHubCommentID *int64  `json:"githubCommentId"`
-	AuthorLogin     *string `json:"authorLogin"`
-	// Delivery is the state of a portal comment's GitHub delivery (PENDING,
-	// DELIVERED, FAILED or CANCELLED); null for a GitHub comment. CommandID is its command.
-	Delivery  *string `json:"delivery"`
-	CommandID *string `json:"commandId"`
+	Status    string    `json:"status"`
 }
 
 // Product discussion write-back (github_command): the portal's actions on the GitHub
@@ -190,8 +182,11 @@ type GitHubCommand struct {
 	CreatedOn     time.Time  `json:"createdOn"`
 	DeliveredOn   *time.Time `json:"deliveredOn"`
 	CommentID     *string    `json:"commentId"`
-	TargetStatus  *string    `json:"targetStatus"`
-	TargetState   *string    `json:"targetState"`
+	// GitHubCommentID is the id of the GitHub comment an ADD_COMMENT posted; omitted
+	// until it is delivered.
+	GitHubCommentID *int64  `json:"githubCommentId,omitempty"`
+	TargetStatus    *string `json:"targetStatus"`
+	TargetState     *string `json:"targetState"`
 }
 
 // AddProductDiscussionCommentRequest is the body of POST /product-work-items/{id}/comments.
@@ -204,10 +199,11 @@ type ReopenProductDiscussionRequest struct {
 	Reason string `json:"reason"`
 }
 
-// AddProductDiscussionCommentResponse is its answer.
+// AddProductDiscussionCommentResponse is its answer. PendingComment is omitted when
+// the command of a replayed request has been delivered already.
 type AddProductDiscussionCommentResponse struct {
-	Comment ProductDiscussionComment `json:"comment"`
-	Command GitHubCommand            `json:"command"`
+	PendingComment *ProductDiscussionPendingComment `json:"pendingComment,omitempty"`
+	Command        GitHubCommand                    `json:"command"`
 }
 
 // SetProductDiscussionBoardStatusRequest is the body of POST /product-work-items/{id}/board-status.
@@ -248,19 +244,16 @@ type ProductDiscussionInfo struct {
 // ProductDiscussionDetail is GET /product-work-items/{id}.
 type ProductDiscussionDetail struct {
 	ProductDiscussionSummary
-	// Description is the GitHub issue body as last known (untrusted text, never
-	// rendered as HTML by this service); nil when none is stored.
-	Description *string `json:"description"`
-	// IssueInfo is parsed from Description; nil when the body has no info block line.
-	IssueInfo             *ProductDiscussionInfo         `json:"issueInfo"`
-	OpenedByEmail         *string                        `json:"openedByEmail"`
-	ABTTeam               *string                        `json:"abtTeam"`
-	PublicIssueURL        *string                        `json:"publicIssueUrl"`
-	CreatedOn             time.Time                      `json:"createdOn"`
-	LastSyncedOn          *time.Time                     `json:"lastSyncedOn"`
-	Conversation          []ProductDiscussionComment     `json:"conversation"`
-	ConversationTruncated bool                           `json:"conversationTruncated"`
-	StatusHistory         []ProductDiscussionStatusEvent `json:"statusHistory"`
+	OpenedByEmail  *string    `json:"openedByEmail"`
+	ABTTeam        *string    `json:"abtTeam"`
+	PublicIssueURL *string    `json:"publicIssueUrl"`
+	CreatedOn      time.Time  `json:"createdOn"`
+	LastSyncedOn   *time.Time `json:"lastSyncedOn"`
+	// PendingComments are the portal comments not on GitHub: ADD_COMMENT commands
+	// that are PENDING, FAILED, or CANCELLED within the last 7 days, oldest first.
+	// Always an array. The issue body and the conversation are read from GitHub.
+	PendingComments []ProductDiscussionPendingComment `json:"pendingComments"`
+	StatusHistory   []ProductDiscussionStatusEvent    `json:"statusHistory"`
 	// Commands are the issue's PENDING and FAILED write-back commands and the 10
 	// newest others, newest first.
 	Commands []GitHubCommand `json:"commands"`

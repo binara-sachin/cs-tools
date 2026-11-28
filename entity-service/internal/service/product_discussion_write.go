@@ -172,7 +172,7 @@ func (s *productDiscussionWriteService) AddComment(ctx context.Context, workItem
 		}
 	}
 	res, err := s.repo.InsertPortalComment(ctx, repository.PortalCommentInput{
-		WorkItemID: workItemID, Content: text, GitHubBody: productDiscussionCommentBody(name, text),
+		WorkItemID: workItemID, Text: text, GitHubBody: productDiscussionCommentBody(name, text),
 		IdempotencyKey: key, RequestedBy: email,
 	})
 	if errors.Is(err, repository.ErrIdempotencyKeyReused) {
@@ -181,18 +181,7 @@ func (s *productDiscussionWriteService) AddComment(ctx context.Context, workItem
 	if err != nil {
 		return zero, false, err
 	}
-	cmd := res.Command.Domain()
-	delivery := res.Command.Status
-	origin := repository.CommentOriginPortal
-	typ := "WORK_NOTE"
-	comment := domain.ProductDiscussionComment{
-		ID: res.Comment.ID, Type: &typ, Author: res.Comment.Author, Body: res.Comment.Body, CreatedOn: res.Comment.CreatedOn,
-		Origin: &origin, CommandID: &cmd.ID,
-	}
-	if delivery != "" {
-		comment.Delivery = &delivery
-	}
-	return domain.AddProductDiscussionCommentResponse{Comment: comment, Command: cmd}, res.Existed, nil
+	return domain.AddProductDiscussionCommentResponse{PendingComment: res.Command.PendingComment(), Command: res.Command.Domain()}, res.Existed, nil
 }
 
 // checkMove is the state a move to WOW needs.
@@ -358,7 +347,7 @@ func (s *productDiscussionWriteService) Reopen(ctx context.Context, workItemID, 
 	text := productDiscussionReopenNote + "\n\n" + reason
 	payload, _ := json.Marshal(map[string]string{"state": "open", "stateReason": "reopened"})
 	c, existed, err := s.repo.InsertReopen(ctx, repository.ReopenInput{
-		WorkItemID: workItemID, Content: text, GitHubBody: productDiscussionCommentBody(name, text),
+		WorkItemID: workItemID, Text: text, GitHubBody: productDiscussionCommentBody(name, text),
 		StatePayload: payload, IdempotencyKey: key, RequestedBy: email,
 	})
 	switch {

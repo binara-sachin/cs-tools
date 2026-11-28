@@ -56,6 +56,7 @@ const (
 	reasonNoStatusField = "the board has no Status field"
 	reasonBadPayload    = "the queued request is malformed"
 	reasonUnknownState  = "unknown state in the command"
+	reasonNoCommentID   = "GitHub did not return the comment id"
 	reasonGaveUp        = "gave up after 24 h"
 )
 
@@ -153,6 +154,7 @@ func (w *ProductDiscussionCommandWorker) RunOnce(ctx context.Context) (int, erro
 // fail and err is set.
 type outcome struct {
 	delivered bool
+	commentID int64  // ADD_COMMENT: the GitHub comment's id, recorded with the delivery
 	cancel    string // CANCELLED with this reason
 	fail      string // FAILED with this reason, no retry
 	err       error  // a call failed: classified
@@ -219,6 +221,18 @@ func (w *ProductDiscussionCommandWorker) record(ctx context.Context, cmd reposit
 	switch {
 	case out.skip:
 		return
+	case out.delivered && out.commentID != 0:
+		var updated bool
+		if updated, err = w.repo.MarkCommentDelivered(ctx, cmd.ID, st.attempts, out.commentID); err == nil && !updated {
+			// Delivered by someone else meanwhile (an echo adopted it, possibly under another
+			// comment id), cancelled or retried: nothing was written.
+			var recorded any = "none"
+			if cur, gerr := w.repo.Get(ctx, cmd.ID); gerr == nil && cur != nil && cur.GitHubCommentID != nil {
+				recorded = *cur.GitHubCommentID
+			}
+			slog.WarnContext(ctx, "git internals: a posted comment's command was no longer pending; its outcome was not recorded",
+				"command", cmd.ID, "postedCommentId", out.commentID, "recordedCommentId", recorded)
+		}
 	case out.delivered:
 		err = w.repo.MarkDelivered(ctx, cmd.ID, st.attempts, nil)
 	case out.cancel != "":
@@ -341,17 +355,15 @@ func (w *ProductDiscussionCommandWorker) link(ctx context.Context, cmd repositor
 }
 
 func (w *ProductDiscussionCommandWorker) addComment(ctx context.Context, cmd repository.GitHubCommand, st *attemptState) outcome {
+	// The echo may have been adopted already: GitHub has the comment.
+	if cmd.GitHubCommentID != nil {
+		return outcome{delivered: true, commentID: *cmd.GitHubCommentID}
+	}
 	var p struct {
 		Body string `json:"body"`
 	}
-	if json.Unmarshal(cmd.Payload, &p) != nil || p.Body == "" || cmd.CommentID == nil {
+	if json.Unmarshal(cmd.Payload, &p) != nil || p.Body == "" {
 		return outcome{fail: reasonBadPayload}
-	}
-	// The echo may have been adopted already: GitHub has the comment.
-	if id, err := w.repo.PortalCommentGitHubID(ctx, *cmd.CommentID); err != nil {
-		return outcome{err: err}
-	} else if id != nil {
-		return outcome{delivered: true}
 	}
 	l, out, ok := w.link(ctx, cmd)
 	if !ok {
@@ -378,32 +390,19 @@ func (w *ProductDiscussionCommandWorker) addComment(ctx context.Context, cmd rep
 			return outcome{err: err}
 		}
 		if found != nil {
-			w.recordCommentID(ctx, cmd, *found)
-			return outcome{delivered: true}
+			return outcome{delivered: true, commentID: found.ID}
 		}
 	}
 	posted, err := w.eng.AddIssueComment(ctx, l.Org, l.Owner, l.Repository, l.IssueNumber, p.Body)
 	if err != nil {
 		return outcome{err: err}
 	}
-	w.recordCommentID(ctx, cmd, posted)
-	return outcome{delivered: true}
-}
-
-// recordCommentID stores the GitHub comment's id on the portal comment. A failure
-// does not undo the delivery: the comment is on GitHub either way.
-func (w *ProductDiscussionCommandWorker) recordCommentID(ctx context.Context, cmd repository.GitHubCommand, c engineeringentity.IssueComment) {
-	var updated *time.Time
-	if t, err := time.Parse(time.RFC3339, c.UpdatedAt); err == nil {
-		updated = &t
+	if posted.ID <= 0 {
+		// Posted, but no id to record: a retry would post a second copy, so it fails
+		// (the comment's echo still adopts the FAILED command).
+		return outcome{fail: reasonNoCommentID}
 	}
-	author := ""
-	if c.AuthorLogin != nil {
-		author = *c.AuthorLogin
-	}
-	if _, err := w.repo.SetPortalCommentGitHubID(ctx, *cmd.CommentID, c.ID, author, updated); err != nil {
-		slog.WarnContext(ctx, "git internals: could not record the GitHub comment id", "command", cmd.ID, "err", err)
-	}
+	return outcome{delivered: true, commentID: posted.ID}
 }
 
 func normaliseNewlines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
@@ -424,7 +423,7 @@ func (w *ProductDiscussionCommandWorker) findPostedComment(ctx context.Context, 
 			if c.ID <= 0 || normaliseNewlines(c.Body) != want {
 				continue
 			}
-			recorded, err := w.repo.GitHubCommentRecorded(ctx, c.ID)
+			recorded, err := w.repo.CommandCommentRecorded(ctx, c.ID)
 			if err != nil {
 				return nil, err
 			}

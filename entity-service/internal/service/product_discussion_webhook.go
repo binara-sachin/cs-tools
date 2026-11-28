@@ -348,6 +348,17 @@ func (p *ProductDiscussionDeliveries) planComment(d Delivery, wp webhookPayload,
 	// the sender, as on the customer path. The portal's own comment still changed the
 	// issue's content, so that is recorded; the delivery itself is not claimed.
 	if p.isBot(wp.Sender.Login) {
+		// A new comment by the portal's own account may be the echo of a command whose
+		// post succeeded but whose answer was lost: adopting it keeps the retry from
+		// posting a second copy. Nothing else of it is recorded.
+		if wp.Action == "created" && wp.Comment != nil && wp.Comment.ID != 0 {
+			delivery := repository.CommentDelivery{WorkItemID: link.WorkItemID, EchoOnly: true,
+				Reply: &repository.FirstResponseComment{WorkItemID: link.WorkItemID, CommentID: wp.Comment.ID, Body: wp.Comment.Body, Author: wp.Sender.Login}}
+			return func(ctx context.Context) (Outcome, error) {
+				_, err := p.repo.RecordComment(ctx, delivery)
+				return Outcome{Action: action, Skipped: "comment was sent by the portal's own account"}, err
+			}, "", nil
+		}
 		return func(ctx context.Context) (Outcome, error) {
 			err := p.repo.MarkContentChanged(ctx, link.WorkItemID)
 			return Outcome{Action: action, Skipped: "comment was sent by the portal's own account"}, err

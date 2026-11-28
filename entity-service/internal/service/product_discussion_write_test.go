@@ -86,13 +86,13 @@ func (f *fakeCommandRepo) InsertCommand(_ context.Context, in repository.NewGitH
 }
 func (f *fakeCommandRepo) InsertPortalComment(_ context.Context, in repository.PortalCommentInput) (repository.PortalCommentResult, error) {
 	if id, ok := f.byKey[in.IdempotencyKey]; ok && in.IdempotencyKey != "" {
-		return repository.PortalCommentResult{Command: *f.cmds[id], Comment: repository.PortalComment{ID: "cm1", Author: in.RequestedBy, Body: "first"}, Existed: true}, nil
+		return repository.PortalCommentResult{Command: *f.cmds[id], Existed: true}, nil
 	}
 	f.inserts++
 	c := f.add(repository.CommandAddComment, "PENDING", in.IdempotencyKey)
-	c.Payload = []byte(`{"body":` + jsonString(in.GitHubBody) + `}`)
+	c.Payload = []byte(`{"body":` + jsonString(in.GitHubBody) + `,"text":` + jsonString(in.Text) + `}`)
 	c.RequestedBy = in.RequestedBy
-	return repository.PortalCommentResult{Command: *c, Comment: repository.PortalComment{ID: "cm1", Author: in.RequestedBy, Body: in.Content, CreatedOn: time.Now()}}, nil
+	return repository.PortalCommentResult{Command: *c}, nil
 }
 func (f *fakeCommandRepo) InsertReopen(_ context.Context, in repository.ReopenInput) (repository.GitHubCommand, bool, error) {
 	if id, ok := f.byKey[in.IdempotencyKey]; ok && in.IdempotencyKey != "" {
@@ -121,6 +121,9 @@ func (f *fakeCommandRepo) ClaimDue(context.Context, int) ([]repository.GitHubCom
 	return nil, nil
 }
 func (f *fakeCommandRepo) MarkDelivered(context.Context, string, int, *int) error { return nil }
+func (f *fakeCommandRepo) MarkCommentDelivered(context.Context, string, int, int64) (bool, error) {
+	return true, nil
+}
 func (f *fakeCommandRepo) MarkFailed(context.Context, string, int, string, *int) error {
 	return nil
 }
@@ -145,13 +148,7 @@ func (f *fakeCommandRepo) Get(_ context.Context, id string) (*repository.GitHubC
 func (f *fakeCommandRepo) ListForWorkItem(context.Context, string) ([]repository.GitHubCommand, error) {
 	return nil, nil
 }
-func (f *fakeCommandRepo) SetPortalCommentGitHubID(context.Context, string, int64, string, *time.Time) (bool, error) {
-	return true, nil
-}
-func (f *fakeCommandRepo) PortalCommentGitHubID(context.Context, string) (*int64, error) {
-	return nil, nil
-}
-func (f *fakeCommandRepo) GitHubCommentRecorded(context.Context, int64) (bool, error) {
+func (f *fakeCommandRepo) CommandCommentRecorded(context.Context, int64) (bool, error) {
 	return false, nil
 }
 func (f *fakeCommandRepo) UserDisplayName(context.Context, string) (string, error) {
@@ -196,9 +193,8 @@ func TestProductDiscussionWrite_AddComment(t *testing.T) {
 	if err != nil || replay {
 		t.Fatalf("add: %v replay=%v", err, replay)
 	}
-	if resp.Comment.Body != "hello\nworld" || resp.Comment.Origin == nil || *resp.Comment.Origin != "PORTAL" ||
-		resp.Comment.Delivery == nil || *resp.Comment.Delivery != "PENDING" || resp.Comment.CommandID == nil || *resp.Comment.CommandID != resp.Command.ID {
-		t.Errorf("comment = %+v", resp.Comment)
+	if pc := resp.PendingComment; pc == nil || pc.Body != "hello\nworld" || pc.Status != "PENDING" || pc.CommandID != resp.Command.ID || pc.Author != "jane@wso2.com" {
+		t.Errorf("pending comment = %+v", pc)
 	}
 	if resp.Command.Kind != "ADD_COMMENT" || resp.Command.Status != "PENDING" {
 		t.Errorf("command = %+v", resp.Command)
@@ -479,8 +475,8 @@ func TestProductDiscussionWrite_Reopen(t *testing.T) {
 		t.Fatalf("InsertReopen calls = %d", len(f.reopens))
 	}
 	in := f.reopens[0]
-	if in.Content != "Re-opened from the CSM portal. Reason:\n\nneeds more work" {
-		t.Errorf("content = %q", in.Content)
+	if in.Text != "Re-opened from the CSM portal. Reason:\n\nneeds more work" {
+		t.Errorf("content = %q", in.Text)
 	}
 	if want := "**Jane Doe** (CS) wrote:\n\nRe-opened from the CSM portal. Reason:\n\nneeds more work"; in.GitHubBody != want {
 		t.Errorf("github body = %q", in.GitHubBody)

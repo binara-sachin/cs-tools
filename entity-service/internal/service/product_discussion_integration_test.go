@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"regexp"
@@ -160,20 +161,14 @@ func TestProductDiscussionIntegration(t *testing.T) {
 		t.Errorf("a product discussion is not a case: %v", err)
 	}
 
-	// --- detail: conversation and status history from the database ---
+	// --- detail: status history from the database ---
 	seed := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql, args...); err != nil {
 			t.Fatalf("seed (%.60s): %v", sql, err)
 		}
 	}
-	t1, t2, t3 := now.Add(-3*time.Hour), now.Add(-2*time.Hour), now.Add(-1*time.Hour)
-	seed(`INSERT INTO comment (id, created_on, created_by, type, work_item_id, content) VALUES
-		('77000000-0000-4000-8000-0000000000c1', $2, 'bob@wso2.com', 'COMMENT', $1::uuid, 'second'),
-		('77000000-0000-4000-8000-0000000000c2', $3, 'gh-user', 'COMMENT', $1::uuid, 'first')`, a.ID, t2, t1)
-	seed(`INSERT INTO comment_github_ref (comment_id, github_comment_id, origin, author_login) VALUES ('77000000-0000-4000-8000-0000000000c2', 9001, 'GITHUB', 'octocat')`)
-	seed(`INSERT INTO comment (id, created_on, created_by, type, work_item_id, content, deleted_at) VALUES
-		('77000000-0000-4000-8000-0000000000c3', $2, 'bob@wso2.com', 'COMMENT', $1::uuid, 'deleted', NOW())`, a.ID, t3)
+	t1, t2 := now.Add(-3*time.Hour), now.Add(-2*time.Hour)
 	seed(`INSERT INTO work_item_status_event (work_item_id, from_status, to_status, waits_on, occurred_at, actor, source, dedupe_key, raw_status) VALUES
 		($1::uuid, 'OPEN', 'IN_PROGRESS', 'PRODUCT_TEAM', $3, 'octocat', 'WEBHOOK', 'pii-evt-2', 'In Progress'),
 		($1::uuid, NULL, 'OPEN', 'PRODUCT_TEAM', $2, NULL, 'PORTAL', 'pii-evt-1', 'Open')`, a.ID, t1, t2)
@@ -181,22 +176,26 @@ func TestProductDiscussionIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(d.Conversation) != 2 || d.Conversation[0].Body != "first" || d.Conversation[1].Body != "second" || d.ConversationTruncated {
-		t.Fatalf("conversation = %+v truncated=%v", d.Conversation, d.ConversationTruncated)
+	// The detail carries no GitHub content: the removed fields are absent from the JSON, and the
+	// pending comments are an empty array (no portal comment is queued).
+	raw, merr := json.Marshal(d)
+	if merr != nil {
+		t.Fatal(merr)
 	}
-	if o := d.Conversation[0].Origin; o == nil || *o != "GITHUB" || d.Conversation[0].GitHubCommentID == nil || *d.Conversation[0].GitHubCommentID != 9001 ||
-		d.Conversation[0].AuthorLogin == nil || *d.Conversation[0].AuthorLogin != "octocat" || d.Conversation[1].Origin != nil {
-		t.Errorf("comment refs = %+v", d.Conversation)
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &keys); err != nil {
+		t.Fatal(err)
 	}
-	// ContainsText: a live comment matches verbatim, a deleted comment and an absent text do not; a case id is a 404.
-	pdRepo := repository.NewProductDiscussionRepository(repository.NewScoped(pool))
-	for text, want := range map[string]bool{"second": true, "first": true, "deleted": false, "absent-text": false} {
-		if got, cerr := pdRepo.ContainsText(c, a.ID, text); cerr != nil || got != want {
-			t.Errorf("ContainsText(%q) = %v, %v; want %v", text, got, cerr, want)
+	for _, k := range []string{"description", "issueInfo", "conversation", "conversationTruncated"} {
+		if _, present := keys[k]; present {
+			t.Errorf("detail JSON still has %q", k)
 		}
 	}
-	if _, cerr := pdRepo.ContainsText(c, pwiCaseID, "second"); !errors.As(cerr, &nfe) {
-		t.Errorf("ContainsText of a case: %v", cerr)
+	if string(keys["pendingComments"]) != "[]" {
+		t.Errorf("pendingComments = %s, want []", keys["pendingComments"])
+	}
+	if n := pwiCount(t, pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, a.ID); n != 0 {
+		t.Errorf("%d comment rows on a product discussion, want none", n)
 	}
 	if len(d.StatusHistory) != 2 || d.StatusHistory[0].ToStatus != "OPEN" || d.StatusHistory[1].ToStatus != "IN_PROGRESS" || d.StatusHistory[0].FromStatus != nil {
 		t.Errorf("status history = %+v", d.StatusHistory)
@@ -204,9 +203,9 @@ func TestProductDiscussionIntegration(t *testing.T) {
 	if d.OpenedByEmail == nil || *d.OpenedByEmail != pwEmail || d.ABTTeam == nil || d.Case == nil || d.Case.Number != "PWI-CASE-1" {
 		t.Errorf("detail = %+v", d)
 	}
-	// Last activity is the newest of GitHub update (2026-11-02), the live comment and the status events (the latter two are recent).
+	// Last activity is the newest of the GitHub update (2026-11-02) and the status events (recent).
 	if d.LastActivityOn == nil || d.LastActivityOn.Before(t2.Add(-time.Second)) || d.LastActivityOn.After(t2.Add(time.Second)) {
-		t.Errorf("lastActivityOn = %v, want about %v (the newest live comment; a deleted one does not count)", d.LastActivityOn, t2)
+		t.Errorf("lastActivityOn = %v, want about %v (the newest status event)", d.LastActivityOn, t2)
 	}
 	if _, err := svc.Get(c, pwiCaseID); !errors.As(err, &nfe) {
 		t.Errorf("detail of a case: %v", err)
@@ -214,16 +213,6 @@ func TestProductDiscussionIntegration(t *testing.T) {
 	if _, err := svc.Get(c, "77000000-0000-4000-8000-0000000000ff"); !errors.As(err, &nfe) {
 		t.Errorf("detail of nothing: %v", err)
 	}
-	// The conversation is capped at the latest 200.
-	seed(`INSERT INTO comment (id, created_on, created_by, type, work_item_id, content)
-	      SELECT gen_random_uuid(), $2::timestamptz - (g || ' seconds')::interval, 'bulk', 'COMMENT', $1::uuid, 'bulk ' || g FROM generate_series(1, 200) g`, a.ID, now)
-	if d, err = svc.Get(c, a.ID); err != nil || len(d.Conversation) != 200 || !d.ConversationTruncated {
-		t.Fatalf("capped conversation: %d truncated=%v err=%v", len(d.Conversation), d.ConversationTruncated, err)
-	}
-	if d.Conversation[199].Body != "bulk 1" {
-		t.Errorf("newest comment = %q, want the latest kept and last", d.Conversation[199].Body)
-	}
-
 	// --- search ---
 	setIssue(302, "Beta plain title")
 	eng.detail.Labels = []string{"Origin/CS", "product/pwi", "Type/Query"}
