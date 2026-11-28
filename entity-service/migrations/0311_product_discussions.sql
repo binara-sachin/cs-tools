@@ -38,6 +38,7 @@
 --   work_item_creation_request   Idempotency for the create endpoint.
 --   case_tag_automation          The case tags the system added by itself.
 --   github_command               The outbound command queue (write-back to GitHub).
+--   product_discussion_sync_state  Markers of what the sync already reported.
 --
 -- It also adds the PRODUCT_DISCUSSION number series, the
 -- sla_policy.applies_to tag with the default product discussion SLA policies,
@@ -413,13 +414,24 @@ BEGIN
     END LOOP;
 END $$;
 
+-- Small durable markers of the GitHub sync, one row per key: up to when failed and
+-- stuck commands were reported ('command_alerts'), and when the links needing
+-- attention were last reported ('link_attention'). They make each alert fire once
+-- even when a scheduled run is late, repeated or cut short.
+CREATE TABLE IF NOT EXISTS product_discussion_sync_state (
+    key         TEXT        PRIMARY KEY,
+    reported_on TIMESTAMPTZ NOT NULL,
+    updated_on  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 DO $$
 DECLARE
     t TEXT;
 BEGIN
     FOREACH t IN ARRAY ARRAY[
         'github_issue_link', 'work_item_status_event',
-        'work_item_creation_request', 'board_status_map'
+        'work_item_creation_request', 'board_status_map',
+        'product_discussion_sync_state'
     ] LOOP
         IF to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM audit_config

@@ -10226,15 +10226,17 @@ paths:
         a login ending in `[bot]` and not an echo of a portal comment (a comment whose id or body
         matches a command the portal queued; a pending command it matches is marked delivered). A link
         with no such reply stays without a first response. A read that cannot reach the end (page cap,
-        or the call's whole budget) counts in `failed` and writes nothing. One transaction per link
+        or the call's whole budget) counts in `failed` and writes nothing but a watermark, so the link is read again
+        after a day. One transaction per link
         under the link lock ends the read, and the SLA clocks are rebuilt when a first response was set
         (`commentsChecked`, `firstResponsesSet`).
 
         Three phases follow the last board. Boardless: ACTIVE links of repositories whose mapping has no
-        board are refreshed like a link not seen on a board (open ones every run, closed ones weekly).
-        Recover: INACCESSIBLE links not looked at for 23 hours are read again; a readable issue sets the
-        link ACTIVE (`linksRecovered`), GitHub's 404, 410 or 403 only stamps `last_synced_on`, any other
-        error leaves the link for the next run (`failed`). History: the board history of each open ACTIVE
+        board are refreshed like a link not seen on a board (open ones daily, closed ones weekly).
+        Recover: INACCESSIBLE links not looked at for 23 hours are read again; a readable issue that is
+        the same one (same number, and node id when stored) sets the link ACTIVE (`linksRecovered`), another
+        issue (a transfer, a reused number) makes it TRANSFERRED, GitHub's 404 or 410 only stamps
+        `last_synced_on`, any other error (a 403 included) leaves the link for the next run (`failed`). History: the board history of each open ACTIVE
         link of a repository with a board is read once per 23 hours and the status events a missed
         webhook left out (a move to another column and back) are recorded with GitHub's timestamps
         (`statusHistoriesChecked`, `statusEventsRecovered`).
@@ -46738,13 +46740,13 @@ components:
           type: integer
           description: >-
             Links in INACCESSIBLE or TRANSFERRED. Non-zero only in the call that ends a run (`more` false), and
-            only in the first run of a UTC day that read an INACCESSIBLE link again; 0 otherwise, so one alert a day.
+            only when the last report was over 23 hours ago (a durable marker); 0 otherwise.
         commandsFailed:
           type: integer
-          description: Portal commands (`github_command`) that went FAILED in the last 65 minutes. Only in the call that ends a run; 0 otherwise.
+          description: Portal commands (`github_command`) that went FAILED since the last report (a durable marker; 65 minutes back when none, 24 hours at most), each reported once. Only in the call that ends a run; 0 otherwise.
         commandsStuck:
           type: integer
-          description: Portal commands still PENDING that crossed two hours of age within the last 65 minutes (each stuck command is reported once by the hourly run). Only in the call that ends a run; 0 otherwise.
+          description: Portal commands still PENDING that crossed two hours of age since the last report (a durable marker), each reported once. Only in the call that ends a run; 0 otherwise.
         creationsRecovered:
           type: integer
           description: Unfinished create requests whose GitHub issue was found and registered (the creations phase).

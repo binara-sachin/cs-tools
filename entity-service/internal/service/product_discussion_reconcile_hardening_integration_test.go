@@ -65,6 +65,7 @@ func (e *rcEnv) scalar(sql string, args ...any) string {
 
 func TestProductDiscussionReconcileHardening_DeadLinksRecover(t *testing.T) {
 	e := rcSeed(t)
+	e.exec(`DELETE FROM product_discussion_sync_state`)
 	recovering := e.mkLinked(1, "recovering", "")
 	dead := e.mkLinked(2, "still dead", "")
 	flaky := e.mkLinked(3, "flaky", "")
@@ -79,7 +80,7 @@ func TestProductDiscussionReconcileHardening_DeadLinksRecover(t *testing.T) {
 		reads[n]++
 		switch n {
 		case 1:
-			return engineeringentity.IssueDetail{Number: 1, Title: "recovered title", State: "open", Labels: []string{"Origin/CS"}, UpdatedAt: "2026-11-09T10:00:00Z"}, nil
+			return engineeringentity.IssueDetail{Number: 1, NodeID: "I_rc1", Title: "recovered title", State: "open", Labels: []string{"Origin/CS"}, UpdatedAt: "2026-11-09T10:00:00Z"}, nil
 		case 2:
 			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: 500, GitHubStatus: 404}
 		case 3:
@@ -126,9 +127,9 @@ func TestProductDiscussionReconcileHardening_DeadLinksRecover(t *testing.T) {
 	}
 
 	// The next run: the stamped and the recovered links are not read again within 23 hours, the
-	// flaky one is, and no alert count is reported (one per day).
+	// flaky one is, and no alert count is reported (the marker says it was, within 23 hours).
 	reads = map[int]int{}
-	flakyAnswer = &engineeringentity.Error{StatusCode: 500, GitHubStatus: 403} // forbidden now: still dead
+	flakyAnswer = &engineeringentity.Error{StatusCode: 500, GitHubStatus: 403} // forbidden: not "gone"
 	resps = e.runAll(svc, 0)
 	last = resps[len(resps)-1]
 	// (The recovered link is ACTIVE now: the board's missing phase reads it like any other.)
@@ -136,16 +137,29 @@ func TestProductDiscussionReconcileHardening_DeadLinksRecover(t *testing.T) {
 		t.Errorf("second run read %v, want the stamped link left alone and the link whose read failed read again", reads)
 	}
 	if last.LinksNeedingAttention != 0 {
-		t.Errorf("linksNeedingAttention = %d in a second run of the day, want 0", last.LinksNeedingAttention)
+		t.Errorf("linksNeedingAttention = %d in a second run within 23 hours, want 0", last.LinksNeedingAttention)
+	}
+	if last.Failed < 1 {
+		t.Errorf("a 403 is not counted as failed: %+v", last)
+	}
+	if l := e.link(flaky); l.LinkState != "INACCESSIBLE" || l.Synced != nil {
+		t.Errorf("a 403 leaves the link untouched, not stamped: %+v", l)
+	}
+	// The link is read again by the next run; GitHub now says it is gone: stamped.
+	reads = map[int]int{}
+	flakyAnswer = &engineeringentity.Error{StatusCode: 500, GitHubStatus: 410}
+	e.runAll(svc, 0)
+	if reads[3] != 1 {
+		t.Errorf("third run read %v", reads)
 	}
 	if l := e.link(flaky); l.LinkState != "INACCESSIBLE" || l.Synced == nil {
-		t.Errorf("forbidden: the link keeps its state and is stamped: %+v", l)
+		t.Errorf("a 410 stamps the link: %+v", l)
 	}
 	// Nothing due: nothing read, nothing reported.
 	reads = map[int]int{}
 	resps = e.runAll(svc, 0)
 	if reads[2]+reads[3] != 0 || resps[len(resps)-1].LinksNeedingAttention != 0 {
-		t.Errorf("third run read %v / %+v", reads, resps[len(resps)-1])
+		t.Errorf("fourth run read %v / %+v", reads, resps[len(resps)-1])
 	}
 	// A link stamped 24 hours ago is due again.
 	e.exec(`UPDATE github_issue_link SET last_synced_on = NOW() - interval '24 hours' WHERE work_item_id = $1::uuid`, dead)
@@ -255,9 +269,13 @@ func TestProductDiscussionReconcileHardening_BoardlessRepositoryLinksAreRefreshe
 	if resp.NotOnBoard != 1 || reads[1] != 1 || reads[2] != 0 || reads[3] != 0 {
 		t.Fatalf("run 1 = %+v reads %v: the boardless open link is read, a recently synced closed one and a link seen on a board are not", resp, reads)
 	}
-	// Every run again for an open one.
+	// An open one daily, not on every hourly run.
+	if resp = e.run(svc); reads[1] != 1 || reads[3] != 0 {
+		t.Errorf("run 2 reads %v: a boardless link refreshed in the last 23 hours was read again", reads)
+	}
+	e.exec(`UPDATE github_issue_link SET last_synced_on = NOW() - interval '24 hours' WHERE work_item_id = $1::uuid`, open)
 	if resp = e.run(svc); reads[1] != 2 || reads[3] != 0 {
-		t.Errorf("run 2 reads %v", reads)
+		t.Errorf("run 3 reads %v: a boardless link last synced 24 hours ago was not read", reads)
 	}
 	// A closed one weekly.
 	e.exec(`UPDATE github_issue_link SET last_synced_on = NOW() - interval '9 days' WHERE work_item_id = $1::uuid`, closed)
@@ -395,6 +413,7 @@ func TestProductDiscussionReconcileHardening_EchoAdoptionAndReplyShareOneRead(t 
 
 func TestProductDiscussionReconcileHardening_AlertCountsAtTheEndOfARun(t *testing.T) {
 	e := rcSeed(t)
+	e.exec(`DELETE FROM product_discussion_sync_state`)
 	wi := e.mkLinked(1, "commands", "")
 	e.mkLinked(2, "second unit", "")
 	e.mkLinked(3, "third unit", "")
@@ -413,12 +432,14 @@ func TestProductDiscussionReconcileHardening_AlertCountsAtTheEndOfARun(t *testin
 	add("PENDING", "2 hours 30 minutes") // counted
 	add("PENDING", "3 hours 10 minutes")
 	add("DELIVERED", "30 minutes")
+	e.exec(`DELETE FROM product_discussion_sync_state`) // the marker is absent again: 65 minutes back
 	failed, stuck, err := e.repo.CommandAlertCounts(e.ctx)
 	if err != nil || failed != baseFailed+1 || stuck != baseStuck+1 {
 		t.Fatalf("counts = %d, %d (base %d, %d) err %v, want one more of each", failed, stuck, baseFailed, baseStuck, err)
 	}
 
 	// Through a run, one unit per call: zero until the last call.
+	e.exec(`DELETE FROM product_discussion_sync_state`)
 	eng := &fakeSyncEng{}
 	resps := e.runAll(e.service(eng), 1)
 	if len(resps) < 3 {

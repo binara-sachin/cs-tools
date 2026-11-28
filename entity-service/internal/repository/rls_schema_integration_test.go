@@ -82,6 +82,7 @@ var rlsProtectedTables = []string{
 	"work_item_status_event",
 	"board_status_map",
 	"work_item_creation_request",
+	"product_discussion_sync_state",
 	"github_command",
 }
 

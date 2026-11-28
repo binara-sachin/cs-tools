@@ -170,15 +170,13 @@ type productRequestFingerprint struct {
 }
 
 func hashProductRequest(req domain.CreateProductWorkItemRequest) string {
-	sum := sha256.Sum256(productRequestSnapshot(req))
+	sum := sha256.Sum256(canonicalProductRequest(req))
 	return hex.EncodeToString(sum[:])
 }
 
-// productRequestSnapshot is the canonical encoding of a request that the hash is
-// taken over. It is also stored in the creation request's response column while
-// the request is unfinished, so a retry under a new key and the reconcile can
-// rebuild the request (requestFromSnapshot).
-func productRequestSnapshot(req domain.CreateProductWorkItemRequest) []byte {
+// canonicalProductRequest is the canonical encoding of a request that the hash is taken over.
+// It is only hashed: nothing of it is stored.
+func canonicalProductRequest(req domain.CreateProductWorkItemRequest) []byte {
 	b, _ := json.Marshal(productRequestFingerprint{
 		Title: req.Title, Description: req.Description, Reason: strings.TrimSpace(req.Reason),
 		UpdateLevel: req.UpdateLevel, PublicIssueURL: req.PublicIssueURL,
@@ -195,26 +193,40 @@ func productRequestSnapshot(req domain.CreateProductWorkItemRequest) []byte {
 	return b
 }
 
-// requestFromSnapshot rebuilds the request a snapshot was taken of. The case id and
-// the idempotency key are the creation request row's own.
-func requestFromSnapshot(raw []byte, caseID, key string) (domain.CreateProductWorkItemRequest, error) {
-	var f productRequestFingerprint
+// creationSnapshot is all an unfinished creation request keeps of its request, in the
+// response column: the kind and the title. That is what recognising a duplicate (same
+// requester, case, kind and title) and adopting an orphan's issue (title, the case's WSO2 id
+// and the requester, which are the case's and the row's own) need. The description and every
+// other text of the issue are never stored.
+type creationSnapshot struct {
+	Kind  string `json:"kind"`
+	Title string `json:"title"`
+}
+
+func creationSnapshotOf(kind, title string) []byte {
+	b, _ := json.Marshal(creationSnapshot{Kind: kind, Title: title})
+	return b
+}
+
+// titleFromSnapshot reads the title of a stored snapshot.
+func titleFromSnapshot(raw []byte) (string, error) {
+	var f creationSnapshot
 	if len(raw) == 0 {
-		return domain.CreateProductWorkItemRequest{}, errors.New("the creation request carries no stored request")
+		return "", errors.New("the creation request carries no stored request")
 	}
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return domain.CreateProductWorkItemRequest{}, fmt.Errorf("stored request of a creation request: %w", err)
+		return "", fmt.Errorf("stored request of a creation request: %w", err)
 	}
-	return domain.CreateProductWorkItemRequest{
-		CaseID: caseID, IdempotencyKey: key,
-		Title: f.Title, Description: f.Description, Reason: f.Reason, UpdateLevel: f.UpdateLevel,
-		PublicIssueURL: f.PublicIssueURL, Regression: f.Regression, HotFixRequired: f.HotFixRequired,
-		IssueTypeLabel: f.IssueTypeLabel, PriorityLevel: f.PriorityLevel, OnboardingInProgress: f.OnboardingInProgress,
-		PriorityJustification: f.PriorityJustification, ReproducingSteps: f.ReproducingSteps,
-		HotFixReason: f.HotFixReason, RelatedInternalIssues: f.RelatedInternalIssues,
-		BusinessUseCase: f.BusinessUseCase, RelatedGitIssues: f.RelatedGitIssues,
-	}, nil
+	if strings.TrimSpace(f.Title) == "" {
+		return "", errors.New("the stored request of a creation request has no title")
+	}
+	return f.Title, nil
 }
+
+// errRecoveredWithoutRequest stands for the request's missing text in finishCreation: a
+// request the reconcile recovers has only a title, so labels, priority and the public issue
+// URL come from the issue itself.
+var errRecoveredWithoutRequest = errors.New("recovered creation request: no stored request text")
 
 // productWorkItemKind is the kind a request creates: only Type/Patch is
 // untracked (patches have no work item yet); every other issue type is a product discussion.
@@ -278,7 +290,7 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 	kind := productWorkItemKind(req)
 	cr, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
 		CaseID: req.CaseID, Key: req.IdempotencyKey, Hash: hashProductRequest(req), Kind: kind, Actor: email,
-		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease, Snapshot: productRequestSnapshot(req),
+		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease, Snapshot: creationSnapshotOf(kind, req.Title),
 	})
 	if err != nil {
 		return domain.CreateProductWorkItemResponse{}, false, err
@@ -349,12 +361,16 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 	// nothing that matters; a later sync fills node_id.
 	var createdOn *time.Time
 	var detailLabels []string
+	var detailBody string
 	detailCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productDetailTimeout)
 	detail, derr := s.eng.GetIssueDetail(detailCtx, ref.Owner, ref.Owner, ref.Repository, ref.Number)
 	cancel()
 	if derr == nil {
 		ref.NodeID = detail.NodeID
 		detailLabels = detail.Labels
+		if detail.Body != nil {
+			detailBody = *detail.Body
+		}
 		if detail.HTMLURL != "" {
 			ref.HTMLURL = detail.HTMLURL
 		}
@@ -420,6 +436,16 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 		// The category is the Type label that was applied, as every webhook and
 		// reconciliation will rewrite it.
 		params.Category = issueCategoryFromLabels(params.Labels)
+		if mapErr != nil {
+			// No request text (a recovered request, or a mapping that no longer resolves):
+			// what the issue itself says fills the gaps.
+			if params.Priority == "" {
+				params.Priority = issuePriorityFromLabels(params.Labels)
+			}
+			if params.PublicIssueURL == "" && detailBody != "" {
+				params.PublicIssueURL = ParseProductDiscussionFooter(detailBody).PublicIssueURL
+			}
+		}
 		out, err := s.repo.RegisterProductDiscussion(regCtx, params)
 		if err != nil {
 			return domain.CreateProductWorkItemResponse{}, false, notRecorded("register", err)
@@ -521,12 +547,10 @@ func (s *productWorkItemService) serveFromDuplicate(ctx context.Context, req dom
 		return domain.CreateProductWorkItemResponse{}, false, &apierror.ConflictError{
 			Msg: "A request for the same title is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
 	}
-	otherReq, err := requestFromSnapshot(other.Response, other.CaseID, other.IdempotencyKey)
-	if err != nil {
-		// Cannot continue it; hand the claim back and carry on with this request.
-		s.recordOutcome(ctx, other.ID, email, "duplicate check could not read the stored request: "+err.Error(), false)
-		return domain.CreateProductWorkItemResponse{}, false, nil
-	}
+	// The earlier request kept no description, so it is continued with this call's request: same
+	// requester, case, kind and title, within the window, under the earlier request's own key.
+	otherReq := req
+	otherReq.CaseID, otherReq.IdempotencyKey = other.CaseID, other.IdempotencyKey
 	slog.InfoContext(ctx, "product work item: a new key repeats an unfinished request; continuing that one",
 		"caseId", req.CaseID, "request", other.ID, "newRequest", cr.ID)
 	resp, _, err := s.runCreation(ctx, otherReq, kase, other.Kind, other, email)
@@ -598,10 +622,12 @@ func (s *productWorkItemService) RecoverCreation(ctx context.Context, stale repo
 	// written under their email, so the database steps run with the system scope.
 	ctx = repository.WithSystemIdentity(ctx)
 	email := strings.TrimSpace(stale.CreatedBy)
-	req, err := requestFromSnapshot(stale.Response, stale.CaseID, stale.IdempotencyKey)
+	// Only the title was kept: recovery adopts an issue GitHub already has, it never creates one.
+	title, err := titleFromSnapshot(stale.Response)
 	if err != nil {
 		return CreationSkipped, err
 	}
+	req := domain.CreateProductWorkItemRequest{CaseID: stale.CaseID, IdempotencyKey: stale.IdempotencyKey, Title: title}
 	// Claimed under its own key with the lease logic of any attempt.
 	cr, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
 		CaseID: stale.CaseID, Key: stale.IdempotencyKey, Hash: stale.RequestHash, Kind: stale.Kind, Actor: email,
@@ -639,7 +665,7 @@ func (s *productWorkItemService) RecoverCreation(ctx context.Context, stale repo
 			return CreationSkipped, err
 		}
 		if found == nil {
-			s.recordOutcome(ctx, cr.ID, email, "abandoned by the reconcile: no GitHub issue was found for it", true)
+			s.abandonCreation(ctx, cr.ID, email, "abandoned by the reconcile: no GitHub issue was found for it")
 			return CreationAbandoned, nil
 		}
 		ref, err = s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{
@@ -648,7 +674,7 @@ func (s *productWorkItemService) RecoverCreation(ctx context.Context, stale repo
 			return CreationSkipped, err
 		}
 	}
-	if _, _, err := s.finishCreation(ctx, req, kase, cr.Kind, cr, email, ref, mapping, mapErr); err != nil {
+	if _, _, err := s.finishCreation(ctx, req, kase, cr.Kind, cr, email, ref, mapping, errRecoveredWithoutRequest); err != nil {
 		return CreationSkipped, err
 	}
 	return CreationRecovered, nil
@@ -824,6 +850,15 @@ func (s *productWorkItemService) recordCreated(ctx context.Context, requestID, a
 // for an earlier attempt that created an issue, so a refusal now must leave it
 // PENDING with a note, for a later retry's earlier-issue search.
 func ownsRow(cr repository.CreationRequest) bool { return cr.Inserted || cr.RetryOfFailed }
+
+// abandonCreation marks a request FAILED for good and drops its snapshot.
+func (s *productWorkItemService) abandonCreation(ctx context.Context, requestID, actor, note string) {
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
+	defer cancel()
+	if err := s.repo.AbandonCreation(dbCtx, requestID, actor, note); err != nil {
+		slog.ErrorContext(ctx, "product work item: abandoning the creation request failed", "requestId", requestID, "err", err)
+	}
+}
 
 func (s *productWorkItemService) recordOutcome(ctx context.Context, requestID, actor, note string, definite bool) {
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)

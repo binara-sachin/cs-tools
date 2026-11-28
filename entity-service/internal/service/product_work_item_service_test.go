@@ -119,6 +119,10 @@ func (f *fakePWRepo) RecordOutcome(_ context.Context, _, _, note string, definit
 	f.outcomes = append(f.outcomes, fakePWOutcome{note, definite})
 	return nil
 }
+func (f *fakePWRepo) AbandonCreation(_ context.Context, _, _, note string) error {
+	f.outcomes = append(f.outcomes, fakePWOutcome{note, true})
+	return nil
+}
 func (f *fakePWRepo) RegisterProductDiscussion(_ context.Context, p repository.RegisterParams) (repository.RegisterOutcome, error) {
 	f.registerKind = domain.ProductWorkItemKindProductDiscussion
 	f.registered = append(f.registered, p)

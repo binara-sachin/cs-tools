@@ -13320,9 +13320,11 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   that is in flight (no note) is leased 2 minutes, an ambiguous one 60 seconds since its last write
   (`productRequestLease`, `productAmbiguousLease`; 409 `request_in_progress` meanwhile). Only a
   row this attempt inserted or retried after FAILED is ever marked FAILED; a refusal on an
-  inherited PENDING row keeps it PENDING. **A lost answer and a new key:** an unfinished row keeps the canonical
-  request (`productRequestSnapshot`, the hashed JSON) in its `response` column (the answer replaces it at
-  COMPLETED; rows from before this carry none). Before a PENDING row goes to GitHub, `serveFromDuplicate` looks for
+  inherited PENDING row keeps it PENDING. **A lost answer and a new key:** an unfinished row keeps only the kind and
+  the title (`creationSnapshot`: `{"kind","title"}`) in its `response` column, never the description or any other issue text
+  (the answer replaces it at COMPLETED, an abandoned orphan has it removed, a claim of a FAILED row puts it back; the
+  adoption search's case id and requester are the case's and the row's own). A continued request creates with the CURRENT
+  call's text; the reconcile's recovery only adopts. Before a PENDING row goes to GitHub, `serveFromDuplicate` looks for
   another unfinished (PENDING or GITHUB_CREATED) row of the same requester (`created_by`), case, kind and stored title
   created less than 15 minutes ago, claims it under its own key (same lease logic: in flight is 409
   `request_in_progress`), continues it (search, else create) and answers the new key with its result; the new key's row
@@ -13330,7 +13332,8 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   stay NULL so the other request's adoption is not blocked). A finished earlier request is never a duplicate. **Orphans:**
   the reconcile's last phase `creations` (`ProductCreationRecovery`, implemented by this service) takes unfinished rows
   written over 10 minutes ago and created under 7 days ago, 20 per call: an issue found is registered through
-  `finishCreation` (the create path's own tail), none found marks the row FAILED; it never creates. Counters
+  `finishCreation` (the create path's own tail), none found marks the row FAILED and drops its snapshot (`AbandonCreation`); it never creates. A recovered
+  row has only a title, so its priority, labels and public issue URL come from the issue itself. Counters
   `creationsRecovered`, `creationsAbandoned`. Footer and labels are in
   `service/product_discussion_github_body.go` (the footer is parsed by workflows in the product
   repositories: keep its seven lines; O19 labels `Type/Patch` only, `Affected/Onboarding`).
@@ -13451,30 +13454,38 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     requested; a reply found to be an echo then (a worker delivered meanwhile) stamps nothing. Not a first reply: a configured bot
     login, a login ending in `[bot]` (any case; also `github-project-automation[bot]`; in the webhook path too, in
     `recordFirstResponseInTx`) and a portal echo. The SLA facts read `first_response_on`, so the issue is converged when it is set. A
-    read that cannot reach the end within one call's whole budget, or hits the page cap, is skipped and counted in `failed`, writing
-    nothing; a link with no qualifying reply stays NULL and is read again once its watermark is old or its content changed.
+    read that cannot reach the end within one call's whole budget, or hits the page cap, is skipped and counted in `failed` once
+    (WARN with the work item id), writing nothing but `first_response_checked_on`, so it falls back to the 24 h / content rule
+    instead of being read every run. The echo match comes before the bot skip (the portal's own comment is posted by the bot
+    account): a bot-authored echo of a PENDING command is adopted, never a reply. An adoption stamps `content_changed_on`, so
+    the watermark is `GREATEST(read start, that)`: no re-read for it. A link with no qualifying reply stays NULL and is read again once its watermark is old or its content changed.
     Counters `commentsChecked` (comments read) and `firstResponsesSet`. **Run lock:** a call holds a session advisory lock for its
     whole run; a second call gets 409 `reconcile_in_progress` (data safety does not depend on it; it saves GitHub budget).
   - **Phases after the last board** (cursor `phase` `boardless`, `recover`, `history`, then the run ends):
     - `boardless`: ACTIVE links of repositories that have `product_repo_mapping` rows but none with a board (`ListBoards` never
-      returns them) go through the same refresh as the missing phase (`ListBoardlessLinksNotSeen`: not synced since the run start,
+      returns them) go through the same refresh as the missing phase (`ListBoardlessLinksNotSeen`: `last_synced_on` NULL or over 23 h before the run start, so daily;
       CLOSED weekly). A repository with a board is never listed here, so a link seen on a board is not read twice. No first-response
       read for them.
-    - `recover` (R1): INACCESSIBLE links with `last_synced_on` NULL or over 23 h old are read with `GetIssueDetail`. Readable: the
-      link is set ACTIVE, the snapshot applied and converged, counted in `linksRecovered` (and `linksUpdated`). GitHub's 404, 410 or
-      403: `last_synced_on` is stamped (`SetLinkState` to the same state), so the next look is a day away. Any other error
-      (5xx, timeout): untouched, retried next run, counted in `failed`; a 429 stops the call. `linksNeedingAttention` = INACCESSIBLE
-      plus TRANSFERRED links, reported by the call that finishes the run, **once per UTC day**: only when the recover phase began on
-      a UTC day on which no INACCESSIBLE link had been stamped yet (`InaccessibleCheckedSince`, decided before the run looks at any
-      link, carried in the cursor as `d`) and the run looked at one (`c`); 0 otherwise. No durable "last reported" marker exists.
+    - `recover` (R1): INACCESSIBLE links with `last_synced_on` NULL or over 23 h old are read with `GetIssueDetail`. Readable AND the
+      same issue (`detail.number` = the link's, and the node id when the link stored one): the link is set ACTIVE, the snapshot
+      applied and converged, counted in `linksRecovered` (and `linksUpdated`). Readable but another issue (a transfer redirect, a
+      reused number): TRANSFERRED, nothing applied. GitHub's 404 or 410 only: `last_synced_on` is stamped, so the next look is a day
+      away. Anything else (403, 401, 5xx, timeout): untouched, retried next run, counted in `failed`; a 429 stops the call. Every state
+      change is a compare-and-set on INACCESSIBLE (`SetLinkStateIf`): a link a webhook changed meanwhile is skipped.
     - `history` (R2): ACTIVE OPEN links of repositories with a board and `status_history_checked_on` NULL or over 23 h old get
       `GetProjectStatusHistory`; `ApplyStatusHistory` records the missing events with `applyBoardSync` (same event-node-id and
       column-and-time dedupe as the board-difference path), writes no synthetic event, moves the current column only if the link has
       none, and stamps `status_history_checked_on`. Counters `statusHistoriesChecked`, `statusEventsRecovered`; the issue is
-      converged when events were inserted. A failed read leaves the link unstamped (`failed`).
-  - **Alert counts** (call that ends the run, else 0): `commandsFailed` = `github_command` FAILED with `updated_on` in the last 65
-    min; `commandsStuck` = still PENDING with `created_on` between 2 h and 3 h 5 min ago (each stuck command is reported once by
-    the hourly run); `linksNeedingAttention` as above.
+      converged when events were inserted or the current column moved. A link that sits on a board
+      (`board_project_number`) reads only that board's entry of the history; with none, today's choice among the repository's
+      boards (and `BoardCurrentIfUnset` never moves a link onto another board). A failed read leaves the link unstamped (`failed`).
+  - **Alert counts** (call that ends the run, else 0), against durable markers in `product_discussion_sync_state`
+    (`key`, `reported_on`): `command_alerts` M (absent: now - 65 min; never over 24 h back) to T (database now): `commandsFailed` =
+    FAILED commands with `updated_on` in (M, T], `commandsStuck` = PENDING commands whose two-hour mark (`created_on + 2 h`) fell
+    in (M, T]; M moves to T in the same transaction, so a late, skipped or repeated run reports each command once.
+    `linksNeedingAttention` (INACCESSIBLE plus TRANSFERRED, when above 0) only when the `link_attention` marker is absent or over
+    23 h old, then the marker moves. A failing marker transaction is logged, reports zeros and does not fail the run (the marker did
+    not move, the next run reports).
   - **Known limits.** A board item whose history read failed is counted in `failed` and its link is rechecked in the
     missing phase, where it counts as not on the board for that run. Items added to or removed from a board between
     two calls can shift the page offset, so a status correction may wait for the next hourly run. The REST board

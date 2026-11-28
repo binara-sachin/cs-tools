@@ -96,7 +96,7 @@ func TestReconcile_RecoverAndHistoryPhasesResumeAfterARateLimit(t *testing.T) {
 	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
 	var cur reconcileCursor
 	if err != nil || !resp.More || resp.RetryAfterSeconds != 20 || resp.LinksRecovered != 1 || resp.CommandsFailed != 0 || resp.CommandsStuck != 0 || resp.LinksNeedingAttention != 0 ||
-		decodeSyncCursor(resp.NextCursor, &cur) != nil || cur.Phase != phaseRecover || cur.LastID != "wi-a" || !cur.Rc {
+		decodeSyncCursor(resp.NextCursor, &cur) != nil || cur.Phase != phaseRecover || cur.LastID != "wi-a" {
 		t.Fatalf("recover 429: resp=%+v err=%v cursor=%+v", resp, err, cur)
 	}
 	limited = false
@@ -115,42 +115,11 @@ func TestReconcile_RecoverAndHistoryPhasesResumeAfterARateLimit(t *testing.T) {
 	if err != nil || resp.More || resp.StatusHistoriesChecked != 1 || resp.StatusEventsRecovered != 1 {
 		t.Fatalf("history: resp=%+v err=%v", resp, err)
 	}
-	// The call that completes the run carries the alert counts; the run rechecked a link, and it
-	// began its recover phase on a day with none looked at (the fake says so).
+	// The call that completes the run carries the alert counts (the markers are the repository's).
 	if resp.CommandsFailed != 2 || resp.CommandsStuck != 3 || resp.LinksNeedingAttention != 4 {
 		t.Errorf("final call = %+v, want the alert counts 2, 3 and 4", resp)
 	}
 	if len(repo.historyApplied) != 1 || repo.historyApplied[0] == nil || repo.historyApplied[0].Synthetic || len(repo.historyApplied[0].Changes) != 1 {
 		t.Errorf("history applied = %+v, want one sync that creates no synthetic event", repo.historyApplied)
-	}
-}
-
-// linksNeedingAttention is reported once per UTC day: not when a link was already looked at today.
-func TestReconcile_LinksNeedingAttentionOnlyInTheFirstRecheckRunOfTheDay(t *testing.T) {
-	for _, checkedToday := range []bool{false, true} {
-		clock := &fakeSyncClock{t: time.Now()}
-		repo := newFakeSyncRepo()
-		repo.inaccessible = []repository.LinkedIssue{linkFor("wi-a", 1)}
-		repo.checkedToday, repo.needAttention = checkedToday, 9
-		eng := &fakeSyncEng{clock: clock}
-		eng.detail = func(_, _ string, n int) (engineeringentity.IssueDetail, error) {
-			return engineeringentity.IssueDetail{}, &engineeringentity.Error{StatusCode: 500, GitHubStatus: 404}
-		}
-		resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
-		want := 9
-		if checkedToday {
-			want = 0
-		}
-		if err != nil || resp.More || resp.LinksNeedingAttention != want || repo.setStates["wi-a"] != repository.LinkStateInaccessible {
-			t.Errorf("checkedToday=%v: resp=%+v err=%v stamped=%q", checkedToday, resp, err, repo.setStates["wi-a"])
-		}
-	}
-	// No link due: no recheck, so no report (also on a day nothing was looked at).
-	clock := &fakeSyncClock{t: time.Now()}
-	repo := newFakeSyncRepo()
-	repo.needAttention = 9
-	resp, err := newTestSync(&fakeSyncEng{clock: clock}, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
-	if err != nil || resp.LinksNeedingAttention != 0 {
-		t.Errorf("no recheck: %+v err=%v", resp, err)
 	}
 }

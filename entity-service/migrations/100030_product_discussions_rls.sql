@@ -51,7 +51,8 @@ BEGIN
         'work_item_link',
         'work_item_status_event',
         'board_status_map',
-        'work_item_creation_request'
+        'work_item_creation_request',
+        'product_discussion_sync_state'
     ] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', t);

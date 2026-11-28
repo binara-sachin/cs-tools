@@ -140,19 +140,26 @@ type fakeSyncRepo struct {
 	// The phases after the boards.
 	boardless      []repository.LinkedIssue
 	inaccessible   []repository.LinkedIssue
-	checkedToday   bool
 	needAttention  int
 	historyLinks   []repository.StatusHistoryLink
 	historyDone    map[string]bool
 	historyApplied []*repository.BoardSync
+	// historyChanged is what ApplyStatusHistory reports as the link's current column moving.
+	historyChanged bool
 	cmdFailed      int
 	cmdStuck       int
+	// markerErr makes the two alert-marker reads fail (the marker did not move).
+	markerErr error
+	// casLost lists the links a concurrent writer changed: SetLinkStateIf finds them moved.
+	casLost map[string]bool
+	// stamped are the links whose first-response watermark was stamped when a read could not end.
+	stamped []string
 }
 
 func newFakeSyncRepo() *fakeSyncRepo {
 	return &fakeSyncRepo{byNode: map[string]*repository.LinkedIssue{}, byIssue: map[string]*repository.LinkedIssue{},
 		tracking: true, mapped: true, caseByWSO2: map[string]string{}, caseByNumber: map[string]string{}, setStates: map[string]string{},
-		linked: map[string]bool{}, attached: map[string]string{}, echoIDs: map[int64]bool{}, historyDone: map[string]bool{}}
+		linked: map[string]bool{}, attached: map[string]string{}, casLost: map[string]bool{}, echoIDs: map[int64]bool{}, historyDone: map[string]bool{}}
 }
 
 func (r *fakeSyncRepo) LinkByIssue(_ context.Context, owner, repo string, n int) (*repository.LinkedIssue, error) {
@@ -166,6 +173,17 @@ func (r *fakeSyncRepo) IsTrackingBoard(context.Context, string, string, int) (bo
 }
 func (r *fakeSyncRepo) SetLinkState(_ context.Context, id, state string) error {
 	r.setStates[id] = state
+	return nil
+}
+func (r *fakeSyncRepo) SetLinkStateIf(_ context.Context, id, _, to string) (bool, error) {
+	if r.casLost[id] {
+		return false, nil
+	}
+	r.setStates[id] = to
+	return true, nil
+}
+func (r *fakeSyncRepo) MarkFirstResponseChecked(_ context.Context, id string, _ time.Time) error {
+	r.stamped = append(r.stamped, id)
 	return nil
 }
 func (r *fakeSyncRepo) DatabaseNow(context.Context) (time.Time, error) {
@@ -227,10 +245,10 @@ func (r *fakeSyncRepo) ListInaccessibleLinksDue(_ context.Context, afterID strin
 	}
 	return out, nil
 }
-func (r *fakeSyncRepo) InaccessibleCheckedSince(context.Context, time.Time) (bool, error) {
-	return r.checkedToday, nil
-}
-func (r *fakeSyncRepo) CountLinksNeedingAttention(context.Context) (int, error) {
+func (r *fakeSyncRepo) TakeLinksNeedingAttention(context.Context) (int, error) {
+	if r.markerErr != nil {
+		return 0, r.markerErr
+	}
 	return r.needAttention, nil
 }
 func (r *fakeSyncRepo) ListLinksForStatusHistory(_ context.Context, afterID string, limit int) ([]repository.StatusHistoryLink, error) {
@@ -242,15 +260,18 @@ func (r *fakeSyncRepo) ListLinksForStatusHistory(_ context.Context, afterID stri
 	}
 	return out, nil
 }
-func (r *fakeSyncRepo) ApplyStatusHistory(_ context.Context, id string, b *repository.BoardSync) (int, error) {
+func (r *fakeSyncRepo) ApplyStatusHistory(_ context.Context, id string, b *repository.BoardSync) (int, bool, error) {
 	r.historyApplied = append(r.historyApplied, b)
 	r.historyDone[id] = true
 	if b == nil {
-		return 0, nil
+		return 0, false, nil
 	}
-	return len(b.Changes), nil
+	return len(b.Changes), r.historyChanged, nil
 }
 func (r *fakeSyncRepo) CommandAlertCounts(context.Context) (int, int, error) {
+	if r.markerErr != nil {
+		return 0, 0, r.markerErr
+	}
 	return r.cmdFailed, r.cmdStuck, nil
 }
 func (r *fakeSyncRepo) LoadCommentCommands(context.Context, string) (*repository.CommentCommands, error) {
@@ -1324,6 +1345,9 @@ func TestReconcile_FirstResponseBigIssueFirstUnitIsSkipped(t *testing.T) {
 	if len(repo.recorded) != 0 {
 		t.Errorf("candidates applied = %+v, want none", repo.recorded)
 	}
+	if len(repo.stamped) != 1 || repo.stamped[0] != "wi1" {
+		t.Errorf("stamped = %v, want the skipped link backed off to the daily read", repo.stamped)
+	}
 	if n := countCalls(eng.calls, "comments"); n < 2 || n >= reconcileMaxCommentPages {
 		t.Errorf("pages read = %d, want a few before the budget ran low", n)
 	}
@@ -1356,5 +1380,30 @@ func TestReconcile_FirstResponseBigIssueNotFirstUnitResumes(t *testing.T) {
 	var cur reconcileCursor
 	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseFirstResponse || cur.LastID != "wi1" {
 		t.Fatalf("cursor = %+v err=%v: want the first-response phase after wi1", cur, err)
+	}
+}
+
+// A link whose comments reach the page cap is counted failed once and stamped, with a WARN.
+func TestReconcile_FirstResponsePageCapStampsTheLink(t *testing.T) {
+	clock := &fakeSyncClock{t: time.Now()}
+	repo := firstResponseRepo("wi1", "wi2")
+	eng := &fakeSyncEng{clock: clock}
+	eng.comments = func(n, _ int) ([]engineeringentity.IssueComment, error) {
+		if n == 1 {
+			return fullCommentPage(), nil
+		}
+		return nil, nil
+	}
+	svc := newTestSync(eng, repo, clock)
+	svc.bots = botLoginSet([]string{"octo"})
+	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	if err != nil || resp.Failed != 1 || resp.More {
+		t.Fatalf("resp = %+v err=%v", resp, err)
+	}
+	if n := countCalls(eng.calls, "comments"); n != reconcileMaxCommentPages+1 {
+		t.Errorf("pages read = %d, want the capped issue's %d and the next issue's 1", n, reconcileMaxCommentPages)
+	}
+	if len(repo.stamped) != 1 || repo.stamped[0] != "wi1" || repo.finishes != 1 {
+		t.Errorf("stamped = %v finishes = %d: the capped link is stamped, the other finished normally", repo.stamped, repo.finishes)
 	}
 }

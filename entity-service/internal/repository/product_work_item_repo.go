@@ -102,10 +102,11 @@ type BeginCreationParams struct {
 	// that carries an ambiguity note (Error set) may be resumed by another
 	// attempt; shorter than that it counts as in flight. Zero disables the gate.
 	AmbiguousLease time.Duration
-	// Snapshot is the canonical request (productRequestFingerprint JSON), stored in
-	// the row's response column while the request is unfinished so a later attempt
-	// (a retry under a new key, the reconcile's recovery) can rebuild the request.
-	// COMPLETED replaces it with the answer. Used by the insert only.
+	// Snapshot is what an unfinished request keeps in the row's response column so a later
+	// attempt (a retry under a new key, the reconcile's recovery) can recognise it: the kind
+	// and the title, never the description or any other issue text. COMPLETED replaces it with
+	// the answer, an abandoned request drops it. The insert stores it; a claim of a row that
+	// lost it (a FAILED one) puts it back.
 	Snapshot []byte
 }
 
@@ -169,6 +170,9 @@ type ProductWorkItemRepository interface {
 	// issue certainly was not created); false leaves it PENDING with the note, so
 	// the next attempt looks for the issue before creating again.
 	RecordOutcome(ctx context.Context, requestID, actor, note string, definite bool) error
+	// AbandonCreation marks an unfinished request FAILED for good (the reconcile found no issue
+	// for it) and removes its stored snapshot, so nothing of it is kept or looked at again.
+	AbandonCreation(ctx context.Context, requestID, actor, note string) error
 	// RegisterProductDiscussion writes the product discussion, its GitHub link and its case
 	// link in one transaction and records work_item_id on the request (status stays
 	// GITHUB_CREATED). If the request already has a work item it writes nothing and
@@ -319,8 +323,9 @@ func (r *productWorkItemRepo) BeginCreationRequest(ctx context.Context, p BeginC
 		}
 		// Claim: a fresh lease for this attempt and no recorded outcome.
 		if _, err := tx.Exec(ctx, `
-			UPDATE work_item_creation_request SET status = 'PENDING', error = NULL, updated_on = NOW(), updated_by = $2
-			WHERE id = $1::uuid`, cr.ID, p.Actor); err != nil {
+			UPDATE work_item_creation_request SET status = 'PENDING', error = NULL, updated_on = NOW(), updated_by = $2,
+			       response = COALESCE(response, $3::jsonb)
+			WHERE id = $1::uuid`, cr.ID, p.Actor, snapshotArg(p.Snapshot)); err != nil {
 			return CreationRequest{}, fmt.Errorf("claim creation request: %w", err)
 		}
 		cr.Error = nil
@@ -378,6 +383,21 @@ func (r *productWorkItemRepo) RecordOutcome(ctx context.Context, requestID, acto
 		 WHERE id = $1::uuid AND status IN ('PENDING', 'FAILED')`, requestID, status, note, actor)
 	if err != nil {
 		return fmt.Errorf("record creation outcome: %w", err)
+	}
+	return nil
+}
+
+// AbandonCreation implements ProductWorkItemRepository.
+func (r *productWorkItemRepo) AbandonCreation(ctx context.Context, requestID, actor, note string) error {
+	ctx = WithSystemIdentity(ctx)
+	if len(note) > 500 {
+		note = note[:500]
+	}
+	_, err := r.db.Exec(ctx, `
+		UPDATE work_item_creation_request SET status = 'FAILED', error = $2, response = NULL, updated_on = NOW(), updated_by = $3
+		 WHERE id = $1::uuid AND status IN ('PENDING', 'FAILED')`, requestID, note, actor)
+	if err != nil {
+		return fmt.Errorf("abandon creation request: %w", err)
 	}
 	return nil
 }

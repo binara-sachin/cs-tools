@@ -18,8 +18,10 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -301,4 +303,84 @@ func TestProductWorkItemRecovery_LeavesRequestsOutsideTheWindow(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Fatalf("a request older than 7 days was listed: %v %v", got, err)
 	}
+}
+
+// The row of an unfinished creation request keeps the kind and the title and nothing of the
+// issue's text, in every state; a retry under a new key creates with the CURRENT call's text.
+func TestProductWorkItemCreationSnapshot_HoldsNoIssueTextAtAnyState(t *testing.T) {
+	const secret1, secret2 = "SECRET-DESCRIPTION-ONE", "SECOND-CALL-DESCRIPTION"
+	e := newPWDEnv(t)
+	row := func(key string) (whole string, response map[string]any, status string) {
+		t.Helper()
+		var raw []byte
+		if err := e.pool.QueryRow(context.Background(), `SELECT row_to_json(r)::text, r.status, r.response FROM work_item_creation_request r
+			WHERE case_id = $1::uuid AND idempotency_key = $2`, pwiCaseID, key).Scan(&whole, &status, &raw); err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &response)
+		}
+		return
+	}
+	noText := func(when, key string) {
+		t.Helper()
+		whole, _, _ := row(key)
+		for _, text := range []string{secret1, secret2, "It fails.", "ReproducingSteps"} {
+			if strings.Contains(whole, text) {
+				t.Errorf("%s: the creation request row holds issue text %q: %s", when, text, whole)
+			}
+		}
+	}
+	lostReq := pwdReq(pwiCaseID, "pwd-1", pwdTitle)
+	lostReq.Description, lostReq.ReproducingSteps = secret1, secret1
+
+	// PENDING: the create ended without an answer.
+	e.eng.createErr = errors.New("timeout")
+	if _, _, err := e.svc.CreateProductWorkItem(pwdCtx(pwEmail), lostReq); err == nil {
+		t.Fatal("the lost create answered")
+	}
+	whole, response, status := row("pwd-1")
+	if status != "PENDING" || len(response) != 2 || response["kind"] != "PRODUCT_DISCUSSION" || response["title"] != pwdTitle {
+		t.Fatalf("PENDING snapshot = %v (%s), want only kind and title", response, whole)
+	}
+	noText("pending", "pwd-1")
+
+	// A new key continues that request, creating with this call's own description.
+	e.age(t, pwiCaseID, "pwd-1", "3 minutes", "3 minutes")
+	e.arm()
+	second := pwdReq(pwiCaseID, "pwd-2", pwdTitle)
+	second.Description = secret2
+	if _, created, err := e.svc.CreateProductWorkItem(pwdCtx(pwEmail), second); err != nil || !created {
+		t.Fatalf("continued request: created=%v err=%v", created, err)
+	}
+	last := e.eng.createCalls[len(e.eng.createCalls)-1].body
+	if !strings.Contains(last, secret2) || strings.Contains(last, secret1) {
+		t.Errorf("the continued create used a stored description: %q", last)
+	}
+	for _, key := range []string{"pwd-1", "pwd-2"} {
+		noText("completed", key)
+		if _, resp, st := row(key); st != "COMPLETED" || resp["message"] == nil {
+			t.Errorf("%s: status %s response %v, want COMPLETED with the answer", key, st, resp)
+		}
+	}
+
+	// FAILED after the reconcile abandons an orphan: no snapshot is kept.
+	e.arm()
+	orphan := pwdReq(pwiCaseID, "pwd-3", "Another title")
+	orphan.Description = secret1
+	e.eng.createErr = errors.New("timeout")
+	if _, _, err := e.svc.CreateProductWorkItem(pwdCtx(pwEmail), orphan); err == nil {
+		t.Fatal("the lost create answered")
+	}
+	e.age(t, pwiCaseID, "pwd-3", "30 minutes", "30 minutes")
+	sync := &productDiscussionSync{now: time.Now, reserve: 15 * time.Second, defaultBudget: 30 * time.Second, creations: AsProductCreationRecovery(e.svc)}
+	var resp domain.ProductDiscussionReconcileResponse
+	r := &reconcileRun{resp: &resp, budget: sync.newBudget(context.Background()), limit: 500}
+	if _, _, err := sync.creationsPhase(context.Background(), r, &reconcileCursor{Phase: phaseCreations}); err != nil || resp.CreationsAbandoned != 1 {
+		t.Fatalf("abandon: %+v err=%v", resp, err)
+	}
+	if whole, response, status := row("pwd-3"); status != "FAILED" || response != nil {
+		t.Errorf("abandoned row: status %s response %v (%s), want FAILED and no snapshot", status, response, whole)
+	}
+	noText("abandoned", "pwd-3")
 }

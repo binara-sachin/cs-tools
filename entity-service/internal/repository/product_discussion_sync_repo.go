@@ -287,7 +287,7 @@ func (r *productDiscussionSyncRepo) IsTrackingBoard(ctx context.Context, owner, 
 	var ok bool
 	err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM product_repo_mapping
-		                WHERE lower(owner) = lower($1) AND lower(repository) = lower($2) AND board_project_number = $3)`,
+		                WHERE lower(btrim(owner)) = lower(btrim($1)) AND lower(btrim(repository)) = lower(btrim($2)) AND board_project_number = $3)`,
 		owner, repository, projectNumber).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("check tracking board: %w", err)
@@ -451,6 +451,28 @@ func (r *productDiscussionSyncRepo) SetLinkState(ctx context.Context, workItemID
 			return fmt.Errorf("set github issue link state: %w", err)
 		}
 		return nil
+	})
+}
+
+// SetLinkStateIf is SetLinkState as a compare-and-set: the state moves from `from` to `to` only
+// while the link is still in `from` (a concurrent webhook may have changed it), and false means
+// nothing was written. from == to stamps last_synced_on of a link still in that state.
+func (r *productDiscussionSyncRepo) SetLinkStateIf(ctx context.Context, workItemID, from, to string) (bool, error) {
+	ctx = WithSystemIdentity(ctx)
+	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (bool, error) {
+		if err := claimDeliveryInTx(ctx, tx); err != nil {
+			return false, err
+		}
+		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
+			return false, err
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE github_issue_link SET link_state = $3, last_synced_on = NOW(), updated_on = NOW()
+			 WHERE work_item_id = $1::uuid AND link_state = $2`, workItemID, from, to)
+		if err != nil {
+			return false, fmt.Errorf("set github issue link state if: %w", err)
+		}
+		return tag.RowsAffected() > 0, nil
 	})
 }
 

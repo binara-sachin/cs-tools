@@ -145,6 +145,9 @@ type ProductDiscussionReconcileRepository interface {
 	LinkByNodeID(ctx context.Context, nodeID string) (*LinkedIssue, error)
 	IsTrackingBoard(ctx context.Context, owner, repository string, projectNumber int) (bool, error)
 	SetLinkState(ctx context.Context, workItemID, state string) error
+	// SetLinkStateIf moves the link from one state to another only while it is still in the first
+	// (compare-and-set); false means a concurrent writer changed it and nothing was written.
+	SetLinkStateIf(ctx context.Context, workItemID, from, to string) (bool, error)
 
 	// DatabaseNow is the database's clock. A reconciliation run stamps its start from
 	// it: links are marked synced with the database's NOW(), so the two must share a
@@ -160,29 +163,36 @@ type ProductDiscussionReconcileRepository interface {
 	// and a CLOSED link is only returned when it was last synced over a week before
 	// startedBefore.
 	ListLinksNotSeen(ctx context.Context, owner string, board int, startedBefore time.Time, afterID string, limit int) ([]LinkedIssue, error)
-	// ListBoardlessLinksNotSeen is ListLinksNotSeen for the ACTIVE links of repositories whose
-	// product_repo_mapping rows have no board at all (ListBoards never returns them), same
-	// "synced since startedBefore" and weekly-for-CLOSED rules. A repository with a board is
-	// never listed here, so a link seen on a board is not read twice.
+	// ListBoardlessLinksNotSeen lists the ACTIVE links of repositories whose product_repo_mapping
+	// rows have no board at all (ListBoards never returns them): an open link when its
+	// last_synced_on is NULL or over 23 hours before startedBefore (daily), a CLOSED one over 7 days
+	// before it. A repository with a board is never listed here, so a link seen on a board is not
+	// read twice.
 	ListBoardlessLinksNotSeen(ctx context.Context, startedBefore time.Time, afterID string, limit int) ([]LinkedIssue, error)
 	// ListInaccessibleLinksDue returns INACCESSIBLE links not looked at for 23 hours
 	// (last_synced_on NULL or older), after the work item id afterID, by id.
 	ListInaccessibleLinksDue(ctx context.Context, afterID string, limit int) ([]LinkedIssue, error)
-	// InaccessibleCheckedSince reports whether any INACCESSIBLE link has last_synced_on at or after since.
-	InaccessibleCheckedSince(ctx context.Context, since time.Time) (bool, error)
-	// CountLinksNeedingAttention is the number of INACCESSIBLE or TRANSFERRED links.
-	CountLinksNeedingAttention(ctx context.Context) (int, error)
+	// TakeLinksNeedingAttention is the number of INACCESSIBLE or TRANSFERRED links when it is due
+	// to be reported (the 'link_attention' marker of product_discussion_sync_state is absent or
+	// older than 23 hours) and above 0, else 0; reporting moves the marker, in the same transaction.
+	TakeLinksNeedingAttention(ctx context.Context) (int, error)
 	// ListLinksForStatusHistory returns ACTIVE, OPEN links of repositories with a board whose
 	// status_history_checked_on is NULL or older than 23 hours, after afterID, by id.
 	ListLinksForStatusHistory(ctx context.Context, afterID string, limit int) ([]StatusHistoryLink, error)
 	// ApplyStatusHistory records the board's missing status events for one link (board may be
 	// nil: the issue is on none of the boards) and stamps status_history_checked_on, in one
-	// transaction under the link lock. It returns the events inserted.
-	ApplyStatusHistory(ctx context.Context, workItemID string, board *BoardSync) (int, error)
-	// CommandAlertCounts returns the alert counts of the portal's commands at the database's
-	// clock: FAILED within the last 65 minutes, and PENDING that crossed two hours of age
-	// within the last 65 minutes.
+	// transaction under the link lock. It returns the events inserted and whether the link's
+	// current board column moved.
+	ApplyStatusHistory(ctx context.Context, workItemID string, board *BoardSync) (events int, changed bool, err error)
+	// CommandAlertCounts returns the alert counts of the portal's commands since the last report:
+	// FAILED commands updated, and PENDING commands that crossed two hours of age, in the window
+	// (marker 'command_alerts', or 65 minutes back when absent, never over 24 hours back; to the
+	// database's now). The marker moves to the window's end in the transaction that counts, so a
+	// late, skipped or repeated run reports each command once.
 	CommandAlertCounts(ctx context.Context) (failed, stuck int, err error)
+	// MarkFirstResponseChecked stamps first_response_checked_on (never backwards) of a link whose
+	// comments could not be read to the end, so it is read again by the 24 hour or content rule.
+	MarkFirstResponseChecked(ctx context.Context, workItemID string, checkedOn time.Time) error
 	// ReconcileLink refreshes one linked issue in one transaction.
 	ReconcileLink(ctx context.Context, p ReconcileParams) (ReconcileResult, error)
 
@@ -243,6 +253,9 @@ type StatusHistoryLink struct {
 	WorkItemID, Owner, Repository string
 	IssueNumber                   int
 	Boards                        []int
+	// BoardProjectNumber is the board the link sits on, nil while it has none; the history of
+	// that board alone is read when set.
+	BoardProjectNumber *int
 }
 
 // CommentCommands is what the portal's own commands of one work item say about GitHub
@@ -360,7 +373,7 @@ func (r *productDiscussionReconcileRepo) ListLinksNotSeen(ctx context.Context, o
 		 WHERE l.link_state = 'ACTIVE'
 		   AND lower(l.owner) = lower($1)
 		   AND EXISTS (SELECT 1 FROM product_repo_mapping m
-		                WHERE lower(m.owner) = lower(l.owner) AND lower(m.repository) = lower(l.repository)
+		                WHERE lower(btrim(m.owner)) = lower(btrim(l.owner)) AND lower(btrim(m.repository)) = lower(btrim(l.repository))
 		                  AND m.board_project_number = $2)
 		   AND (l.board_project_number IS NULL OR l.board_project_number = $2)
 		   AND (l.last_synced_on IS NULL OR l.last_synced_on < $3)
@@ -391,10 +404,10 @@ func scanLinkedIssues(rows pgx.Rows) ([]LinkedIssue, error) {
 	return out, rows.Err()
 }
 
-// ListBoardlessLinksNotSeen implements ProductDiscussionReconcileRepository. "Seen" is the
-// same marker as ListLinksNotSeen's (last_synced_on at or after the run start), and nothing
-// but the missing phase and webhooks ever syncs a boardless link, so an open one is read once
-// per run. Repositories with no mapping row at all are not listed.
+// ListBoardlessLinksNotSeen implements ProductDiscussionReconcileRepository. Nothing but this
+// phase and webhooks ever syncs a boardless link, so an open one is read daily (last_synced_on
+// NULL or older than 23 hours before the run start, not on every hourly run) and a closed one
+// weekly. Repositories with no mapping row at all are not listed.
 func (r *productDiscussionReconcileRepo) ListBoardlessLinksNotSeen(ctx context.Context, startedBefore time.Time, afterID string, limit int) ([]LinkedIssue, error) {
 	ctx = WithSystemIdentity(ctx)
 	rows, err := r.db.Query(ctx, `
@@ -406,8 +419,9 @@ func (r *productDiscussionReconcileRepo) ListBoardlessLinksNotSeen(ctx context.C
 		   AND NOT EXISTS (SELECT 1 FROM product_repo_mapping m
 		                    WHERE lower(btrim(m.owner)) = lower(l.owner) AND lower(btrim(m.repository)) = lower(l.repository)
 		                      AND m.board_project_number IS NOT NULL)
-		   AND (l.last_synced_on IS NULL OR l.last_synced_on < $1)
-		   AND (l.github_state = 'OPEN' OR l.last_synced_on IS NULL OR l.last_synced_on < $1 - interval '7 days')
+		   AND (l.last_synced_on IS NULL
+		        OR (l.github_state = 'OPEN' AND l.last_synced_on < $1::timestamptz - interval '23 hours')
+		        OR (l.github_state <> 'OPEN' AND l.last_synced_on < $1::timestamptz - interval '7 days'))
 		   AND ($2 = '' OR l.work_item_id > $2::uuid)
 		 ORDER BY l.work_item_id
 		 LIMIT $3`, startedBefore, afterID, limit)
@@ -434,32 +448,73 @@ func (r *productDiscussionReconcileRepo) ListInaccessibleLinksDue(ctx context.Co
 	return scanLinkedIssues(rows)
 }
 
-// InaccessibleCheckedSince implements ProductDiscussionReconcileRepository.
-func (r *productDiscussionReconcileRepo) InaccessibleCheckedSince(ctx context.Context, since time.Time) (bool, error) {
-	ctx = WithSystemIdentity(ctx)
-	var ok bool
-	if err := r.db.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM github_issue_link WHERE link_state = 'INACCESSIBLE' AND last_synced_on >= $1)`, since).Scan(&ok); err != nil {
-		return false, fmt.Errorf("read inaccessible links checked: %w", err)
+// Markers of product_discussion_sync_state.
+const (
+	syncMarkerCommandAlerts = "command_alerts"
+	syncMarkerLinkAttention = "link_attention"
+	// commandAlertFirstWindow is how far back a missing marker reaches, commandAlertMaxLookback the
+	// most any marker does.
+	commandAlertFirstWindow = 65 * time.Minute
+	commandAlertMaxLookback = 24 * time.Hour
+	linkAttentionInterval   = 23 * time.Hour
+)
+
+// readSyncMarker reads (and locks) a marker; nil when absent.
+func readSyncMarker(ctx context.Context, tx pgx.Tx, key string) (*time.Time, error) {
+	var at time.Time
+	err := tx.QueryRow(ctx, `SELECT reported_on FROM product_discussion_sync_state WHERE key = $1 FOR UPDATE`, key).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-	return ok, nil
+	if err != nil {
+		return nil, fmt.Errorf("read sync marker %s: %w", key, err)
+	}
+	return &at, nil
 }
 
-// CountLinksNeedingAttention implements ProductDiscussionReconcileRepository.
-func (r *productDiscussionReconcileRepo) CountLinksNeedingAttention(ctx context.Context) (int, error) {
-	ctx = WithSystemIdentity(ctx)
-	var n int
-	if err := r.db.QueryRow(ctx, `SELECT COUNT(*) FROM github_issue_link WHERE link_state IN ('INACCESSIBLE', 'TRANSFERRED')`).Scan(&n); err != nil {
-		return 0, fmt.Errorf("count links needing attention: %w", err)
+func writeSyncMarker(ctx context.Context, tx pgx.Tx, key string, at time.Time) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO product_discussion_sync_state (key, reported_on) VALUES ($1, $2)
+		ON CONFLICT (key) DO UPDATE SET reported_on = EXCLUDED.reported_on, updated_on = NOW()`, key, at); err != nil {
+		return fmt.Errorf("write sync marker %s: %w", key, err)
 	}
-	return n, nil
+	return nil
+}
+
+// TakeLinksNeedingAttention implements ProductDiscussionReconcileRepository.
+func (r *productDiscussionReconcileRepo) TakeLinksNeedingAttention(ctx context.Context) (int, error) {
+	ctx = WithSystemIdentity(ctx)
+	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (int, error) {
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return 0, fmt.Errorf("read database time: %w", err)
+		}
+		last, err := readSyncMarker(ctx, tx, syncMarkerLinkAttention)
+		if err != nil {
+			return 0, err
+		}
+		if last != nil && last.After(now.Add(-linkAttentionInterval)) {
+			return 0, nil
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM github_issue_link WHERE link_state IN ('INACCESSIBLE', 'TRANSFERRED')`).Scan(&n); err != nil {
+			return 0, fmt.Errorf("count links needing attention: %w", err)
+		}
+		if n == 0 {
+			return 0, nil
+		}
+		if err := writeSyncMarker(ctx, tx, syncMarkerLinkAttention, now); err != nil {
+			return 0, err
+		}
+		return n, nil
+	})
 }
 
 // ListLinksForStatusHistory implements ProductDiscussionReconcileRepository.
 func (r *productDiscussionReconcileRepo) ListLinksForStatusHistory(ctx context.Context, afterID string, limit int) ([]StatusHistoryLink, error) {
 	ctx = WithSystemIdentity(ctx)
 	rows, err := r.db.Query(ctx, `
-		SELECT l.work_item_id::TEXT, l.owner, l.repository, l.issue_number,
+		SELECT l.work_item_id::TEXT, l.owner, l.repository, l.issue_number, l.board_project_number,
 		       ARRAY(SELECT DISTINCT m.board_project_number FROM product_repo_mapping m
 		              WHERE lower(btrim(m.owner)) = lower(l.owner) AND lower(btrim(m.repository)) = lower(l.repository)
 		                AND m.board_project_number IS NOT NULL ORDER BY 1)::int[]
@@ -479,7 +534,7 @@ func (r *productDiscussionReconcileRepo) ListLinksForStatusHistory(ctx context.C
 	var out []StatusHistoryLink
 	for rows.Next() {
 		var l StatusHistoryLink
-		if err := rows.Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.Boards); err != nil {
+		if err := rows.Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.BoardProjectNumber, &l.Boards); err != nil {
 			return nil, fmt.Errorf("scan status history link: %w", err)
 		}
 		out = append(out, l)
@@ -490,49 +545,90 @@ func (r *productDiscussionReconcileRepo) ListLinksForStatusHistory(ctx context.C
 // ApplyStatusHistory implements ProductDiscussionReconcileRepository. It uses applyBoardSync
 // (the dedupe by event node id and by column and time of the board-difference path), without
 // the synthetic "current" event, and moves the link's current column only while it has none.
-func (r *productDiscussionReconcileRepo) ApplyStatusHistory(ctx context.Context, workItemID string, board *BoardSync) (int, error) {
+func (r *productDiscussionReconcileRepo) ApplyStatusHistory(ctx context.Context, workItemID string, board *BoardSync) (int, bool, error) {
 	ctx = WithSystemIdentity(ctx)
-	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (int, error) {
+	type applied struct {
+		events  int
+		changed bool
+	}
+	out, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (applied, error) {
 		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
-			return 0, err
+			return applied{}, err
 		}
 		var linkState string
 		if err := tx.QueryRow(ctx, `SELECT link_state FROM github_issue_link WHERE work_item_id = $1::uuid`, workItemID).Scan(&linkState); err != nil {
-			return 0, fmt.Errorf("read link state: %w", err)
+			return applied{}, fmt.Errorf("read link state: %w", err)
 		}
 		if linkState != LinkStateActive {
-			return 0, nil
+			return applied{}, nil
 		}
-		events := 0
+		var a applied
 		if board != nil {
 			b := *board
 			b.Mode, b.Synthetic = BoardCurrentIfUnset, false
 			var err error
-			if events, _, err = applyBoardSync(ctx, tx, workItemID, b); err != nil {
-				return 0, err
+			if a.events, a.changed, err = applyBoardSync(ctx, tx, workItemID, b); err != nil {
+				return applied{}, err
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE github_issue_link SET status_history_checked_on = NOW() WHERE work_item_id = $1::uuid`, workItemID); err != nil {
-			return 0, fmt.Errorf("stamp status history checked: %w", err)
+			return applied{}, fmt.Errorf("stamp status history checked: %w", err)
 		}
-		return events, nil
+		return a, nil
 	})
+	return out.events, out.changed, err
 }
 
-// CommandAlertCounts implements ProductDiscussionReconcileRepository.
+// CommandAlertCounts implements ProductDiscussionReconcileRepository. Window = (M, T]: M is the
+// marker (65 minutes before T when absent, never more than 24 hours before T), T the database's
+// now. FAILED commands are counted by updated_on, PENDING ones by the instant their two-hour mark
+// fell. The marker moves to T in the same transaction.
 func (r *productDiscussionReconcileRepo) CommandAlertCounts(ctx context.Context) (int, int, error) {
 	ctx = WithSystemIdentity(ctx)
-	var failed, stuck int
-	if err := r.db.QueryRow(ctx, `
-		SELECT COUNT(*) FILTER (WHERE status = 'FAILED' AND updated_on > NOW() - interval '65 minutes'),
-		       COUNT(*) FILTER (WHERE status = 'PENDING' AND created_on <= NOW() - interval '2 hours'
-		                                                  AND created_on > NOW() - interval '185 minutes')
-		  FROM github_command
-		 WHERE (status = 'FAILED' AND updated_on > NOW() - interval '65 minutes')
-		    OR (status = 'PENDING' AND created_on > NOW() - interval '185 minutes')`).Scan(&failed, &stuck); err != nil {
-		return 0, 0, fmt.Errorf("count command alerts: %w", err)
+	type counts struct{ failed, stuck int }
+	out, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (counts, error) {
+		var c counts
+		var now time.Time
+		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+			return c, fmt.Errorf("read database time: %w", err)
+		}
+		from := now.Add(-commandAlertFirstWindow)
+		marker, err := readSyncMarker(ctx, tx, syncMarkerCommandAlerts)
+		if err != nil {
+			return c, err
+		}
+		if marker != nil {
+			from = *marker
+		}
+		if floor := now.Add(-commandAlertMaxLookback); from.Before(floor) {
+			from = floor
+		}
+		if err := tx.QueryRow(ctx, `
+			SELECT COUNT(*) FILTER (WHERE status = 'FAILED'), COUNT(*) FILTER (WHERE status = 'PENDING')
+			  FROM github_command
+			 WHERE (status = 'FAILED' AND updated_on > $1 AND updated_on <= $2)
+			    OR (status = 'PENDING' AND created_on + interval '2 hours' > $1 AND created_on + interval '2 hours' <= $2)`,
+			from, now).Scan(&c.failed, &c.stuck); err != nil {
+			return c, fmt.Errorf("count command alerts: %w", err)
+		}
+		if err := writeSyncMarker(ctx, tx, syncMarkerCommandAlerts, now); err != nil {
+			return c, err
+		}
+		return c, nil
+	})
+	return out.failed, out.stuck, err
+}
+
+// MarkFirstResponseChecked implements ProductDiscussionReconcileRepository.
+func (r *productDiscussionReconcileRepo) MarkFirstResponseChecked(ctx context.Context, workItemID string, checkedOn time.Time) error {
+	ctx = WithSystemIdentity(ctx)
+	_, err := r.db.Exec(ctx, `
+		UPDATE github_issue_link SET first_response_checked_on = $2
+		 WHERE work_item_id = $1::uuid AND (first_response_checked_on IS NULL OR first_response_checked_on < $2)`, workItemID, checkedOn)
+	if err != nil {
+		return fmt.Errorf("stamp first response checked: %w", err)
 	}
-	return failed, stuck, nil
+	return nil
 }
 
 // ReconcileLink implements ProductDiscussionReconcileRepository.
@@ -718,7 +814,8 @@ func applyBoardSync(ctx context.Context, tx pgx.Tx, workItemID string, b BoardSy
 	differs := storedRaw == nil || !strings.EqualFold(strings.TrimSpace(*storedRaw), current) ||
 		storedProject == nil || *storedProject != b.ProjectNumber
 	if b.Mode == BoardCurrentIfUnset {
-		differs = storedRaw == nil
+		// Only while the link has no column, and never onto another board than the one it sits on.
+		differs = storedRaw == nil && (storedProject == nil || *storedProject == b.ProjectNumber)
 	}
 	if !differs {
 		return events, false, nil
@@ -969,7 +1066,7 @@ func (r *productDiscussionReconcileRepo) ListLinksForFirstResponse(ctx context.C
 		        OR l.first_response_checked_on < NOW() - interval '24 hours')
 		   AND lower(l.owner) = lower($1)
 		   AND EXISTS (SELECT 1 FROM product_repo_mapping m
-		                WHERE lower(m.owner) = lower(l.owner) AND lower(m.repository) = lower(l.repository)
+		                WHERE lower(btrim(m.owner)) = lower(btrim(l.owner)) AND lower(btrim(m.repository)) = lower(btrim(l.repository))
 		                  AND m.board_project_number = $2)
 		   AND (l.board_project_number IS NULL OR l.board_project_number = $2)
 		   AND (l.github_state = 'OPEN' OR (l.github_state = 'CLOSED' AND COALESCE(l.github_closed_on, l.github_updated_on) >= $3::timestamptz - interval '7 days'))
@@ -1047,10 +1144,13 @@ func (r *productDiscussionReconcileRepo) FinishFirstResponseRead(ctx context.Con
 			out.Inactive = true
 			return out, nil
 		}
+		adopted := false
 		for _, a := range in.Adopt {
-			if _, err := AdoptPendingPortalCommand(ctx, tx, in.WorkItemID, a.Body, a.CommentID); err != nil {
+			ok, err := AdoptPendingPortalCommand(ctx, tx, in.WorkItemID, a.Body, a.CommentID)
+			if err != nil {
 				return out, err
 			}
+			adopted = adopted || ok
 		}
 		if in.Reply != nil {
 			c := *in.Reply
@@ -1065,10 +1165,14 @@ func (r *productDiscussionReconcileRepo) FinishFirstResponseRead(ctx context.Con
 			}
 			out.Changed = res.Changed
 		}
+		// An adoption stamps content_changed_on = NOW(), later than CheckedOn: the watermark takes
+		// that instant too, or the next run would read the link again for its own adoption.
 		if _, err := tx.Exec(ctx, `
-			UPDATE github_issue_link SET first_response_checked_on = $2
-			 WHERE work_item_id = $1::uuid AND (first_response_checked_on IS NULL OR first_response_checked_on < $2)`,
-			in.WorkItemID, in.CheckedOn); err != nil {
+			UPDATE github_issue_link l SET first_response_checked_on = v.t
+			  FROM (SELECT GREATEST($2::timestamptz, CASE WHEN $3::boolean THEN content_changed_on END) AS t
+			          FROM github_issue_link WHERE work_item_id = $1::uuid) v
+			 WHERE l.work_item_id = $1::uuid AND (l.first_response_checked_on IS NULL OR l.first_response_checked_on < v.t)`,
+			in.WorkItemID, in.CheckedOn, adopted); err != nil {
 			return out, fmt.Errorf("stamp first response checked: %w", err)
 		}
 		return out, nil
