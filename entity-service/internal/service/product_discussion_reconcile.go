@@ -85,6 +85,8 @@ const (
 	// a read that reaches the cap without a short page is a failure, never a partial result.
 	reconcileCommentPageSize = 100
 	reconcileMaxCommentPages = 200
+	// reconcileCreationsPerCall bounds the creation requests one call recovers.
+	reconcileCreationsPerCall = 20
 
 	backfillDefaultMaxIssues = 25
 	backfillMaxIssues        = 100
@@ -111,6 +113,8 @@ const (
 	phaseBoardless = "boardless"
 	phaseRecover   = "recover"
 	phaseHistory   = "history"
+	// phaseCreations finishes creation requests left unfinished (a lost create answer).
+	phaseCreations = "creations"
 	phaseOpen      = "open"
 	phaseClosed    = "closed"
 )
@@ -139,6 +143,8 @@ type productDiscussionSync struct {
 	// mirror their comments, as the webhook path does not.
 	bots map[string]bool
 	fx   productDiscussionEffects
+	// creations recovers unfinished creation requests; nil skips that phase.
+	creations ProductCreationRecovery
 
 	// Overridable in tests.
 	now           func() time.Time
@@ -159,6 +165,17 @@ func NewProductDiscussionSyncService(eng productDiscussionSyncEngineering, repo 
 func WithWorkItemSLA(svc ProductDiscussionSyncService, sla WorkItemSLAEngine, tags ProductDiscussionCaseTagRule) ProductDiscussionSyncService {
 	if s, ok := svc.(*productDiscussionSync); ok {
 		s.fx = productDiscussionEffects{sla: sla, tags: tags}
+	}
+	return svc
+}
+
+// WithProductCreationRecovery makes reconciliation finish creation requests left
+// unfinished (the create's answer lost). svc must be the service
+// NewProductDiscussionSyncService returned; any other is returned unchanged, and a
+// nil recovery leaves the phase off.
+func WithProductCreationRecovery(svc ProductDiscussionSyncService, rec ProductCreationRecovery) ProductDiscussionSyncService {
+	if s, ok := svc.(*productDiscussionSync); ok && rec != nil {
+		s.creations = rec
 	}
 	return svc
 }
@@ -252,7 +269,7 @@ type reconcileCursor struct {
 }
 
 func isGlobalPhase(p string) bool {
-	return p == phaseBoardless || p == phaseRecover || p == phaseHistory
+	return p == phaseBoardless || p == phaseRecover || p == phaseHistory || p == phaseCreations
 }
 
 type reconcileRun struct {
@@ -260,6 +277,8 @@ type reconcileRun struct {
 	budget syncBudget
 	work   int
 	limit  int
+	// creations counts the creation requests this call worked on.
+	creations int
 }
 
 // stop reports whether the call must stop before starting more work. The first
@@ -387,7 +406,7 @@ func (s *productDiscussionSync) finishRun(ctx context.Context, resp *domain.Prod
 // where a resumed run stands; "" starts at the first). It returns where to resume (nil: all
 // done) and, on a 429, how long to wait.
 func (s *productDiscussionSync) reconcileGlobal(ctx context.Context, run *reconcileRun, pos *reconcileCursor) (*reconcileCursor, time.Duration, error) {
-	stages := []string{phaseBoardless, phaseRecover, phaseHistory}
+	stages := []string{phaseBoardless, phaseRecover, phaseHistory, phaseCreations}
 	from := 0
 	for i, st := range stages {
 		if st == pos.Phase {
@@ -408,8 +427,10 @@ func (s *productDiscussionSync) reconcileGlobal(ctx context.Context, run *reconc
 			next, wait, err = s.boardlessPhase(ctx, run, pos)
 		case phaseRecover:
 			next, wait, err = s.recoverPhase(ctx, run, pos, fresh)
-		default:
+		case phaseHistory:
 			next, wait, err = s.historyPhase(ctx, run, pos)
+		default:
+			next, wait, err = s.creationsPhase(ctx, run, pos)
 		}
 		if err != nil || next != nil {
 			return next, wait, err
@@ -581,6 +602,59 @@ func (s *productDiscussionSync) historyPhase(ctx context.Context, run *reconcile
 				return resumeAt(pos, lastID), wait, nil
 			}
 			lastID = l.WorkItemID
+		}
+	}
+}
+
+// creationsPhase finishes the creation requests left unfinished for more than 10
+// minutes and less than 7 days (a create whose answer was lost, a process that
+// died between GitHub and the database): the earlier-issue search runs for each;
+// an issue found is registered as the create path would have, none found marks the
+// request FAILED so it is not looked at again. At most reconcileCreationsPerCall
+// requests per call; the cursor continues after the last one. Skipped when no
+// recovery is wired.
+func (s *productDiscussionSync) creationsPhase(ctx context.Context, run *reconcileRun, pos *reconcileCursor) (*reconcileCursor, time.Duration, error) {
+	if s.creations == nil {
+		return nil, 0, nil
+	}
+	lastID := pos.LastID
+	for {
+		if run.stop(ctx) {
+			return resumeAt(pos, lastID), 0, nil
+		}
+		stale, err := s.creations.ListStaleCreations(ctx, lastID, reconcileCreationsPerCall)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(stale) == 0 {
+			return nil, 0, nil
+		}
+		for _, cr := range stale {
+			if run.stop(ctx) || run.creations >= reconcileCreationsPerCall {
+				return resumeAt(pos, lastID), 0, nil
+			}
+			run.work++
+			run.creations++
+			outcome, err := s.creations.RecoverCreation(ctx, cr)
+			if err != nil {
+				if wait, ok := rateLimited(err); ok {
+					return resumeAt(pos, lastID), wait, nil
+				}
+				if ctx.Err() != nil {
+					return resumeAt(pos, lastID), 0, nil
+				}
+				slog.WarnContext(ctx, "product discussion reconcile: finishing an unfinished creation request failed; tried again by the next run",
+					"requestId", cr.ID, "caseId", cr.CaseID, "err", err)
+				run.resp.Failed++
+			} else {
+				switch outcome {
+				case CreationRecovered:
+					run.resp.CreationsRecovered++
+				case CreationAbandoned:
+					run.resp.CreationsAbandoned++
+				}
+			}
+			lastID = cr.ID
 		}
 	}
 }

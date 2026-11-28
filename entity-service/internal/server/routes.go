@@ -2866,12 +2866,13 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		// s_dip ("waiting on a product team") follows the case's linked product discussions;
 		// it adds and removes the tag through the same case service.
 		productCaseTagRule := gitInternalsTagRule
-		productWorkItemHandler := handler.NewProductWorkItemHandler(service.WithProductWorkItemSLA(service.WithProductCaseTagRule(service.NewProductWorkItemService(
+		productWorkItemSvc := service.WithProductWorkItemSLA(service.WithProductCaseTagRule(service.NewProductWorkItemService(
 			engineeringClient,
 			repository.NewProductWorkItemRepository(repository.NewScoped(db)),
 			repository.NewProductRepoMappingRepository(db),
 			activeCaseSvc, // the service POST /cases/{id}/comments and /tags use (dual-write aware)
-			accessSvc), productCaseTagRule), gitInternalsSLA))
+			accessSvc), productCaseTagRule), gitInternalsSLA)
+		productWorkItemHandler := handler.NewProductWorkItemHandler(productWorkItemSvc)
 		mux.HandleFunc("POST /cases/{id}/product-work-items", internalOnly(accessSvc, productWorkItemHandler.CreateProductWorkItem))
 		// Reads, manual link and unlink of product discussions (internal callers only).
 		productDiscussionHandler := handler.NewProductDiscussionHandler(service.WithProductDiscussionLinkEffects(service.WithProductDiscussionSLA(service.WithProductDiscussionCaseTagRule(service.WithProductDiscussionBotLogins(service.NewProductDiscussionService(
@@ -2908,11 +2909,16 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		// Reconciliation and backfill: an internal service credential only (the daily
 		// scheduled task, an operator's service client); a user token is refused,
 		// since each call writes to every linked issue or creates work items.
-		productDiscussionSyncHandler := handler.NewProductDiscussionSyncHandler(service.WithWorkItemSLA(service.NewProductDiscussionSyncService(
+		productDiscussionSyncHandler := handler.NewProductDiscussionSyncHandler(service.WithProductCreationRecovery(service.WithWorkItemSLA(service.NewProductDiscussionSyncService(
 			engineeringClient, repository.NewProductDiscussionReconcileRepository(repository.NewScoped(db)), cfg.GitInternalsBotLogins),
-			gitInternalsSLA, gitInternalsTagRule))
+			gitInternalsSLA, gitInternalsTagRule), service.AsProductCreationRecovery(productWorkItemSvc)))
 		mux.HandleFunc("POST /product-work-items/reconcile", serviceOnly(accessSvc, productDiscussionSyncHandler.Reconcile))
 		mux.HandleFunc("POST /product-work-items/backfill", serviceOnly(accessSvc, productDiscussionSyncHandler.Backfill))
+		// Asks GitHub to deliver again the failed webhook deliveries about product
+		// discussions (GIT_INTERNALS_WEBHOOK_HOOKS; "not_configured" while it is empty).
+		productWebhookRedeliveryHandler := handler.NewProductWebhookRedeliveryHandler(service.NewProductWebhookRedeliveryService(
+			engineeringClient, repository.NewProductWebhookRedeliveryRepository(repository.NewScoped(db)), cfg.WebhookHooks()))
+		mux.HandleFunc("POST /product-work-items/webhook-redeliveries", serviceOnly(accessSvc, productWebhookRedeliveryHandler.Redeliver))
 	}
 
 	mux.HandleFunc("GET /cases/{id}/escalations", guardCaseID(caseEscalationHandler.SearchCaseEscalations))

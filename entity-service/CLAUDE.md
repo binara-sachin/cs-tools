@@ -67,6 +67,7 @@ The server loads `.env` automatically on startup (silently ignored if absent). P
 | `SALES_ENTITY_SCOPES` | no | — | Optional space-separated OAuth2 scopes for REST `sales/sales-entity-service` |
 | `GIT_INTERNALS_ENABLED` | no | `false` | Must be `"true"` to register the git-internals routes (`POST /cases/{id}/product-work-items`, internal only). Also needs a pool and `ENGINEERING_ENTITY_BASE_URL`. Off means the routes are **not registered at all** |
 | `GIT_INTERNALS_BOT_LOGINS` | no | — | Comma-separated GitHub logins of the portal's own accounts. A comment they post on a linked product discussion never counts as its first response (comments only; their issue and board events are applied). Echoes of portal comments are also recognised through `github_command`, so the list is a second guard; **set it to the bot account(s) the engineering entity writes as** (startup logs a WARN while it is empty and git internals is active). `github-project-automation[bot]` is never ignored even if listed. Entries with spaces or `<>"'@/\` refuse to start |
+| `GIT_INTERNALS_WEBHOOK_HOOKS` | no | — | Comma-separated `org/hookId` pairs (for example `wso2-enterprise/123456789`) of the GitHub organisation webhooks whose failed deliveries `POST /product-work-items/webhook-redeliveries` asks GitHub to deliver again. Empty = not configured (that route answers `{"skipped":"not_configured"}`). Blank entries are ignored; an entry with no slash, a non-numeric or non-positive id, an empty org, or characters outside `[A-Za-z0-9._-]` in the org refuses to start |
 | `GIT_INTERNALS_COMMAND_INTERVAL` | no | `10s` | How often the git-internals write-back worker delivers queued portal actions (comment, move to WOW, close) to GitHub. Runs only where the git-internals routes are registered |
 | `GIT_INTERNALS_CONTENT_CACHE_TTL` | no | `15m` | How long `GET /product-work-items/{id}/content` keeps a discussion's live GitHub content (issue body, comments) in memory, per process. `0` turns the cache off (every read goes to GitHub, no stale fallback). Negative or unparseable gives the default with a startup WARN. Delivery and webhooks evict an entry early through `github_issue_link.content_changed_on` |
 | `ENGINEERING_ENTITY_BASE_URL` | no* | — | WSO2 engineering entity service base URL. *Required when the gate is on or any `ENGINEERING_ENTITY_*` var is set |
@@ -13319,7 +13320,18 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   that is in flight (no note) is leased 2 minutes, an ambiguous one 60 seconds since its last write
   (`productRequestLease`, `productAmbiguousLease`; 409 `request_in_progress` meanwhile). Only a
   row this attempt inserted or retried after FAILED is ever marked FAILED; a refusal on an
-  inherited PENDING row keeps it PENDING. Footer and labels are in
+  inherited PENDING row keeps it PENDING. **A lost answer and a new key:** an unfinished row keeps the canonical
+  request (`productRequestSnapshot`, the hashed JSON) in its `response` column (the answer replaces it at
+  COMPLETED; rows from before this carry none). Before a PENDING row goes to GitHub, `serveFromDuplicate` looks for
+  another unfinished (PENDING or GITHUB_CREATED) row of the same requester (`created_by`), case, kind and stored title
+  created less than 15 minutes ago, claims it under its own key (same lease logic: in flight is 409
+  `request_in_progress`), continues it (search, else create) and answers the new key with its result; the new key's row
+  is stored COMPLETED with the same answer and `work_item_id` (`error` says `served by creation request <id>`, `github_*`
+  stay NULL so the other request's adoption is not blocked). A finished earlier request is never a duplicate. **Orphans:**
+  the reconcile's last phase `creations` (`ProductCreationRecovery`, implemented by this service) takes unfinished rows
+  written over 10 minutes ago and created under 7 days ago, 20 per call: an issue found is registered through
+  `finishCreation` (the create path's own tail), none found marks the row FAILED; it never creates. Counters
+  `creationsRecovered`, `creationsAbandoned`. Footer and labels are in
   `service/product_discussion_github_body.go` (the footer is parsed by workflows in the product
   repositories: keep its seven lines; O19 labels `Type/Patch` only, `Affected/Onboarding`).
   Labels and body match the CSM backend's engineering path byte for byte (priority labels
@@ -13468,6 +13480,17 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     two calls can shift the page offset, so a status correction may wait for the next hourly run. The REST board
     listing does not return archived items (checked live: also not with `q=is:archived`), so an archived item is covered
     only by the missing phase, which refreshes its issue fields, not its board status.
+  - `POST /product-work-items/webhook-redeliveries` (service credential only, no body; `service/product_discussion_webhook_redelivery.go`)
+    asks GitHub to deliver again the webhook deliveries that failed, since GitHub never retries one by itself. For each
+    `GIT_INTERNALS_WEBHOOK_HOOKS` hook it lists the last 24 hours of deliveries through the engineering entity, groups the
+    attempts by `guid` and redelivers the newest attempt of each event whose newest attempt is outside 200-299, for the events
+    `issues`, `issue_comment` and `projects_v2_item` and only for a product repository (`github_issue_link.repository_id`, learned
+    from the `repository.id` of any webhook delivery for a linked issue, stored in that delivery's own transaction; the create,
+    manual link and backfill have no repository id at hand and leave it NULL) or a `projects_v2_item`; the customer-repository sync's
+    deliveries are untouched. An event redelivered 3 times is given up (`failed`); at most 200 redeliveries per call. Answers
+    `{checked, redelivered, skipped, failed}` or `{"skipped":"not_configured"}`; a 429 stops with the counts so far; a second
+    concurrent call gets 409 `redelivery_in_progress` (session advisory lock). Nothing is persisted. The engineering entity's
+    GitHub token needs the `admin:org_hook` scope. Driven hourly by csm-scheduled-tasks' `product_discussion_webhook_redelivery`.
   - `POST /product-work-items/backfill` `{owner, repository, dryRun, cursor?, maxIssues?, sinceDays?}` is an operator's
     tool (no scheduled task): call it with `dryRun: true` first, then without, repeating with the answer's `nextCursor`
     while `more` is true (default 25 issues a call, max 100; `sinceDays` default 180, fixed by the first call). The

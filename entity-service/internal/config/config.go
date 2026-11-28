@@ -884,6 +884,12 @@ type Config struct {
 	// mirrored back as a new comment. github-project-automation[bot] is never
 	// ignored, even if listed (it sets every new issue's initial board status).
 	GitInternalsBotLogins []string
+	// GitInternalsWebhookHooks is GIT_INTERNALS_WEBHOOK_HOOKS: comma-separated
+	// "org/hookId" pairs of the GitHub organisation webhooks whose failed deliveries
+	// POST /product-work-items/webhook-redeliveries asks GitHub to deliver again.
+	// Empty: that route answers "not_configured". Validate refuses a bad entry;
+	// WebhookHooks parses them.
+	GitInternalsWebhookHooks []string
 	// EngineeringEntity* is the connection to the WSO2 engineering entity
 	// service (GitHub issues and projects). The three token fields are
 	// all-or-none; with none of them set the client sends no Authorization
@@ -1141,6 +1147,7 @@ func Load() *Config {
 		GitInternalsCommandInterval:                   envDuration("GIT_INTERNALS_COMMAND_INTERVAL", 10*time.Second),
 		GitInternalsContentCacheTTL:                   envDurationAllowZero("GIT_INTERNALS_CONTENT_CACHE_TTL", 15*time.Minute),
 		GitInternalsBotLogins:                         splitLoginList(os.Getenv("GIT_INTERNALS_BOT_LOGINS")),
+		GitInternalsWebhookHooks:                      splitLoginList(os.Getenv("GIT_INTERNALS_WEBHOOK_HOOKS")),
 		EngineeringEntityBaseURL:                      strings.TrimSpace(os.Getenv("ENGINEERING_ENTITY_BASE_URL")),
 		EngineeringEntityTokenURL:                     strings.TrimSpace(os.Getenv("ENGINEERING_ENTITY_TOKEN_URL")),
 		EngineeringEntityClientID:                     strings.TrimSpace(os.Getenv("ENGINEERING_ENTITY_CLIENT_ID")),
@@ -1542,6 +1549,9 @@ func (c *Config) Validate() error {
 		if strings.ContainsAny(login, " \t\r\n\"'<>@/\\") {
 			return fmt.Errorf("GIT_INTERNALS_BOT_LOGINS must be a comma-separated list of GitHub logins; %q is not one", login)
 		}
+	}
+	if _, err := ParseWebhookHooks(c.GitInternalsWebhookHooks); err != nil {
+		return err
 	}
 	scimSet := c.SCIMBaseURL != "" || c.SCIMTokenURL != "" || c.SCIMClientID != "" || c.SCIMClientSecret != "" || c.SCIMScopes != ""
 	if scimSet && !c.SCIMConfigured() {
@@ -2006,6 +2016,38 @@ func (c *Config) applySREEventHubTopic() {
 
 // splitLoginList splits a comma-separated list of logins, trimming each and
 // dropping empty entries.
+// WebhookHook is one organisation webhook named in GIT_INTERNALS_WEBHOOK_HOOKS.
+type WebhookHook struct {
+	Org    string
+	HookID int64
+}
+
+// WebhookHooks returns the configured webhooks (the entries are checked by Validate).
+func (c *Config) WebhookHooks() []WebhookHook {
+	hooks, _ := ParseWebhookHooks(c.GitInternalsWebhookHooks)
+	return hooks
+}
+
+// ParseWebhookHooks reads "org/hookId" entries: a non-empty organisation of
+// [A-Za-z0-9._-] only, and a positive numeric hook id. Blank entries are ignored
+// (splitLoginList drops them before). Any other entry is an error.
+func ParseWebhookHooks(entries []string) ([]WebhookHook, error) {
+	var out []WebhookHook
+	for _, e := range entries {
+		e = strings.TrimSpace(e)
+		if e == "" {
+			continue
+		}
+		org, idText, ok := strings.Cut(e, "/")
+		id, err := strconv.ParseInt(idText, 10, 64)
+		if !ok || org == "" || err != nil || id <= 0 || strings.Trim(org, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") != "" {
+			return nil, fmt.Errorf("GIT_INTERNALS_WEBHOOK_HOOKS must be a comma-separated list of org/hookId (for example wso2-enterprise/123456789); %q is not one", e)
+		}
+		out = append(out, WebhookHook{Org: org, HookID: id})
+	}
+	return out, nil
+}
+
 func splitLoginList(v string) []string {
 	var out []string
 	for _, p := range strings.Split(v, ",") {

@@ -547,6 +547,46 @@ func (c *Client) ListProjectItems(ctx context.Context, org string, projectNumber
 	return out, err
 }
 
+// HookDelivery is one delivery attempt of an organisation webhook. ID is GitHub's
+// delivery id (digits, as a string), GUID is shared by every attempt of one event
+// (a redelivery keeps it), Redelivery is true for an attempt made on request.
+// RepositoryID is nil for events that carry no repository (a project item).
+type HookDelivery struct {
+	ID           string    `json:"id"`
+	GUID         string    `json:"guid"`
+	Event        string    `json:"event"`
+	Action       *string   `json:"action"`
+	StatusCode   int       `json:"statusCode"`
+	Status       string    `json:"status"`
+	DeliveredAt  time.Time `json:"deliveredAt"`
+	Redelivery   bool      `json:"redelivery"`
+	RepositoryID *int64    `json:"repositoryId"`
+}
+
+// HookDeliveries is the answer of ListHookDeliveries, newest first. Truncated is
+// true when the engineering entity stopped listing before reaching since.
+type HookDeliveries struct {
+	Deliveries []HookDelivery `json:"deliveries"`
+	Truncated  bool           `json:"truncated"`
+}
+
+// ListHookDeliveries lists the delivery attempts of an organisation webhook made at
+// or after since (GET /orgs/{org}/hooks/{hookId}/deliveries), newest first. The
+// engineering entity's token needs the admin:org_hook scope.
+func (c *Client) ListHookDeliveries(ctx context.Context, org string, hookID int64, since time.Time) (HookDeliveries, error) {
+	v := url.Values{}
+	v.Set("since", since.UTC().Format(time.RFC3339))
+	var out HookDeliveries
+	err := c.do(ctx, http.MethodGet, "/orgs/"+url.PathEscape(org)+"/hooks/"+strconv.FormatInt(hookID, 10)+"/deliveries", v, nil, &out)
+	return out, err
+}
+
+// RedeliverHookDelivery asks GitHub to deliver one attempt again
+// (POST /orgs/{org}/hooks/{hookId}/deliveries/{deliveryId}/attempts, 202 and no body).
+func (c *Client) RedeliverHookDelivery(ctx context.Context, org string, hookID int64, deliveryID string) error {
+	return c.do(ctx, http.MethodPost, "/orgs/"+url.PathEscape(org)+"/hooks/"+strconv.FormatInt(hookID, 10)+"/deliveries/"+url.PathEscape(deliveryID)+"/attempts", nil, nil, nil)
+}
+
 type projectFieldUpdate struct {
 	ID    int64  `json:"id"`
 	Value string `json:"value"`

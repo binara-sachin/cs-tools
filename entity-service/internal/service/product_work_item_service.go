@@ -75,6 +75,15 @@ const (
 	// issues updated since the request was first made.
 	adoptionMaxPages = 5
 	adoptionPageSize = 100
+
+	// productDuplicateWindow is how recent an unfinished creation request of the same
+	// requester, case and title must be for a new key to continue it (a lost answer,
+	// a reopened dialog) instead of filing a second issue.
+	productDuplicateWindow = 15 * time.Minute
+	// productRecoverAfter and productRecoverWithin bound the reconcile's recovery of
+	// creation requests left unfinished: older than the first, younger than the second.
+	productRecoverAfter  = 10 * time.Minute
+	productRecoverWithin = 7 * 24 * time.Hour
 )
 
 // UpstreamFailureError is a refusal that is the engineering entity's (and so
@@ -161,6 +170,15 @@ type productRequestFingerprint struct {
 }
 
 func hashProductRequest(req domain.CreateProductWorkItemRequest) string {
+	sum := sha256.Sum256(productRequestSnapshot(req))
+	return hex.EncodeToString(sum[:])
+}
+
+// productRequestSnapshot is the canonical encoding of a request that the hash is
+// taken over. It is also stored in the creation request's response column while
+// the request is unfinished, so a retry under a new key and the reconcile can
+// rebuild the request (requestFromSnapshot).
+func productRequestSnapshot(req domain.CreateProductWorkItemRequest) []byte {
 	b, _ := json.Marshal(productRequestFingerprint{
 		Title: req.Title, Description: req.Description, Reason: strings.TrimSpace(req.Reason),
 		UpdateLevel: req.UpdateLevel, PublicIssueURL: req.PublicIssueURL,
@@ -174,8 +192,28 @@ func hashProductRequest(req domain.CreateProductWorkItemRequest) string {
 		BusinessUseCase:       strings.TrimSpace(req.BusinessUseCase),
 		RelatedGitIssues:      strings.TrimSpace(req.RelatedGitIssues),
 	})
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return b
+}
+
+// requestFromSnapshot rebuilds the request a snapshot was taken of. The case id and
+// the idempotency key are the creation request row's own.
+func requestFromSnapshot(raw []byte, caseID, key string) (domain.CreateProductWorkItemRequest, error) {
+	var f productRequestFingerprint
+	if len(raw) == 0 {
+		return domain.CreateProductWorkItemRequest{}, errors.New("the creation request carries no stored request")
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return domain.CreateProductWorkItemRequest{}, fmt.Errorf("stored request of a creation request: %w", err)
+	}
+	return domain.CreateProductWorkItemRequest{
+		CaseID: caseID, IdempotencyKey: key,
+		Title: f.Title, Description: f.Description, Reason: f.Reason, UpdateLevel: f.UpdateLevel,
+		PublicIssueURL: f.PublicIssueURL, Regression: f.Regression, HotFixRequired: f.HotFixRequired,
+		IssueTypeLabel: f.IssueTypeLabel, PriorityLevel: f.PriorityLevel, OnboardingInProgress: f.OnboardingInProgress,
+		PriorityJustification: f.PriorityJustification, ReproducingSteps: f.ReproducingSteps,
+		HotFixReason: f.HotFixReason, RelatedInternalIssues: f.RelatedInternalIssues,
+		BusinessUseCase: f.BusinessUseCase, RelatedGitIssues: f.RelatedGitIssues,
+	}, nil
 }
 
 // productWorkItemKind is the kind a request creates: only Type/Patch is
@@ -240,7 +278,7 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 	kind := productWorkItemKind(req)
 	cr, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
 		CaseID: req.CaseID, Key: req.IdempotencyKey, Hash: hashProductRequest(req), Kind: kind, Actor: email,
-		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease,
+		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease, Snapshot: productRequestSnapshot(req),
 	})
 	if err != nil {
 		return domain.CreateProductWorkItemResponse{}, false, err
@@ -261,6 +299,21 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 			Msg: "A request with this idempotency key is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
 	}
 
+	// A new key for what an unfinished earlier request of this user already files
+	// (the answer was lost and the dialog reopened): continue that request instead.
+	if cr.Status == repository.CreationStatusPending {
+		if resp, served, err := s.serveFromDuplicate(ctx, req, kase, kind, cr, email); served || err != nil {
+			return resp, served, err
+		}
+	}
+	return s.runCreation(ctx, req, kase, kind, cr, email)
+}
+
+// runCreation finishes a creation request this call holds: the GitHub issue (an
+// earlier attempt's, adopted, or a new one), then the registration.
+func (s *productWorkItemService) runCreation(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
+	kind string, cr repository.CreationRequest, email string) (domain.CreateProductWorkItemResponse, bool, error) {
+	var err error
 	mapping, mappingLabel, mapErr := s.resolveRepository(ctx, kase)
 	err = mapErr
 	var ref repository.GitHubIssueRef
@@ -283,6 +336,15 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 		}
 	}
 
+	return s.finishCreation(ctx, req, kase, kind, cr, email, ref, mapping, mapErr)
+}
+
+// finishCreation registers the GitHub issue ref of a creation request: the work
+// item, its links, the work note and the case tag, then COMPLETED. The create
+// path, a retry under a new key and the reconcile's recovery all end here.
+func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
+	kind string, cr repository.CreationRequest, email string, ref repository.GitHubIssueRef,
+	mapping domain.ProductRepoMapping, mapErr error) (domain.CreateProductWorkItemResponse, bool, error) {
 	// Best effort: node id, canonical URL and timestamp. A failed read costs
 	// nothing that matters; a later sync fills node_id.
 	var createdOn *time.Time
@@ -414,6 +476,182 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 		applyCaseTagRule(ctx, s.tagRule, req.CaseID)
 	}
 	return resp, created, err
+}
+
+// serveFromDuplicate looks, before a creation request goes to GitHub, for another
+// unfinished request of the same requester for the same case and title younger
+// than productDuplicateWindow: the user's earlier attempt whose answer was lost.
+// The webapp reuses its idempotency key only while the dialog stays open, so a
+// reopened dialog sends a new key and would file a second issue. When one exists
+// it is claimed under its own key and continued with the ordinary adopt-or-create
+// logic, and this call (cr, the new key's row) is answered with its result and
+// recorded COMPLETED with the same answer and work item, so a replay of the new
+// key returns it too. served is false when there is no such request (or it was
+// finished meanwhile): the caller carries on with its own. A request another
+// attempt is working on is a 409 request_in_progress.
+func (s *productWorkItemService) serveFromDuplicate(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
+	kind string, cr repository.CreationRequest, email string) (domain.CreateProductWorkItemResponse, bool, error) {
+	dup, err := s.repo.FindDuplicateCreation(ctx, repository.DuplicateCreationParams{
+		CaseID: req.CaseID, Requester: email, Kind: kind, Title: req.Title, ExcludeID: cr.ID, Within: productDuplicateWindow,
+	})
+	if err != nil {
+		return domain.CreateProductWorkItemResponse{}, false, err
+	}
+	if dup == nil {
+		return domain.CreateProductWorkItemResponse{}, false, nil
+	}
+	// Claim it with the lease logic of any attempt for its key.
+	other, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
+		CaseID: dup.CaseID, Key: dup.IdempotencyKey, Hash: dup.RequestHash, Kind: dup.Kind, Actor: email,
+		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease,
+	})
+	if err != nil {
+		return domain.CreateProductWorkItemResponse{}, false, err
+	}
+	switch {
+	case other.Status == repository.CreationStatusCompleted:
+		return domain.CreateProductWorkItemResponse{}, false, nil // finished meanwhile: not a duplicate
+	case other.RetryOfFailed:
+		// It failed definitely meanwhile and the claim took it for a retry: give it back.
+		s.recordOutcome(ctx, other.ID, email, "returned: failed definitely before a duplicate check claimed it", true)
+		return domain.CreateProductWorkItemResponse{}, false, nil
+	case other.InFlight:
+		// Shorten this row's own lease to the ambiguous one so its replay is not held up.
+		s.recordOutcome(ctx, cr.ID, email, "an earlier request for the same case and title is still being processed", false)
+		return domain.CreateProductWorkItemResponse{}, false, &apierror.ConflictError{
+			Msg: "A request for the same title is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
+	}
+	otherReq, err := requestFromSnapshot(other.Response, other.CaseID, other.IdempotencyKey)
+	if err != nil {
+		// Cannot continue it; hand the claim back and carry on with this request.
+		s.recordOutcome(ctx, other.ID, email, "duplicate check could not read the stored request: "+err.Error(), false)
+		return domain.CreateProductWorkItemResponse{}, false, nil
+	}
+	slog.InfoContext(ctx, "product work item: a new key repeats an unfinished request; continuing that one",
+		"caseId", req.CaseID, "request", other.ID, "newRequest", cr.ID)
+	resp, _, err := s.runCreation(ctx, otherReq, kase, other.Kind, other, email)
+	if err != nil {
+		// The new key's row stays PENDING: its replay runs this check again.
+		return domain.CreateProductWorkItemResponse{}, false, err
+	}
+	// Record the answer on the new key. A failure here is logged only: the work is
+	// done and the other request holds it.
+	answer, merr := json.Marshal(resp)
+	if merr == nil {
+		var workItemID *string
+		if resp.WorkItem != nil && resp.WorkItem.ID != "" {
+			workItemID = &resp.WorkItem.ID
+		}
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
+		merr = s.repo.CompleteServedRequest(dbCtx, cr.ID, email, other.ID, workItemID, answer)
+		cancel()
+	}
+	if merr != nil {
+		slog.ErrorContext(ctx, "product work item: a request served by another could not be recorded; a replay of its key may file the issue again",
+			"caseId", req.CaseID, "request", cr.ID, "servedBy", other.ID, "err", merr)
+	}
+	return resp, true, nil
+}
+
+// CreationRecoveryOutcome is what the reconcile's recovery did with one request.
+type CreationRecoveryOutcome int
+
+const (
+	// CreationSkipped: nothing done (finished, or another attempt holds it).
+	CreationSkipped CreationRecoveryOutcome = iota
+	// CreationRecovered: the issue was found (or already known) and registered.
+	CreationRecovered
+	// CreationAbandoned: no issue exists; the request is FAILED.
+	CreationAbandoned
+)
+
+// ProductCreationRecovery finishes creation requests left unfinished (the answer
+// lost, the process gone) for the product discussion reconcile.
+type ProductCreationRecovery interface {
+	// ListStaleCreations lists unfinished requests last written more than 10
+	// minutes ago and created less than 7 days ago, by id after afterID.
+	ListStaleCreations(ctx context.Context, afterID string, limit int) ([]repository.CreationRequest, error)
+	// RecoverCreation runs the earlier-issue search for one: an issue found is
+	// registered exactly as the create path does, none found marks the request
+	// FAILED. It never creates an issue. An engineering failure is returned (the
+	// request stays as it is).
+	RecoverCreation(ctx context.Context, stale repository.CreationRequest) (CreationRecoveryOutcome, error)
+}
+
+// AsProductCreationRecovery returns the recovery side of a service built by
+// NewProductWorkItemService, nil for any other.
+func AsProductCreationRecovery(svc ProductWorkItemService) ProductCreationRecovery {
+	if s, ok := svc.(*productWorkItemService); ok {
+		return s
+	}
+	return nil
+}
+
+// ListStaleCreations implements ProductCreationRecovery.
+func (s *productWorkItemService) ListStaleCreations(ctx context.Context, afterID string, limit int) ([]repository.CreationRequest, error) {
+	return s.repo.ListStaleCreations(ctx, afterID, productRecoverAfter, productRecoverWithin, limit)
+}
+
+// RecoverCreation implements ProductCreationRecovery.
+func (s *productWorkItemService) RecoverCreation(ctx context.Context, stale repository.CreationRequest) (CreationRecoveryOutcome, error) {
+	// The caller is the reconcile's service credential; the work is the requester's,
+	// written under their email, so the database steps run with the system scope.
+	ctx = repository.WithSystemIdentity(ctx)
+	email := strings.TrimSpace(stale.CreatedBy)
+	req, err := requestFromSnapshot(stale.Response, stale.CaseID, stale.IdempotencyKey)
+	if err != nil {
+		return CreationSkipped, err
+	}
+	// Claimed under its own key with the lease logic of any attempt.
+	cr, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
+		CaseID: stale.CaseID, Key: stale.IdempotencyKey, Hash: stale.RequestHash, Kind: stale.Kind, Actor: email,
+		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease,
+	})
+	if err != nil {
+		return CreationSkipped, err
+	}
+	switch {
+	case cr.Status == repository.CreationStatusCompleted || cr.InFlight:
+		return CreationSkipped, nil
+	case cr.RetryOfFailed:
+		s.recordOutcome(ctx, cr.ID, email, "returned: failed definitely before the recovery claimed it", true)
+		return CreationSkipped, nil
+	}
+	kase, err := s.repo.LoadCase(ctx, cr.CaseID)
+	if err != nil {
+		return CreationSkipped, err
+	}
+	mapping, _, mapErr := s.resolveRepository(ctx, kase)
+	var ref repository.GitHubIssueRef
+	if cr.Status == repository.CreationStatusGitHubCreated && cr.GitHubNumber != nil && cr.GitHubOwner != nil && cr.GitHubRepository != nil {
+		ref = repository.GitHubIssueRef{Owner: *cr.GitHubOwner, Repository: *cr.GitHubRepository, Number: *cr.GitHubNumber,
+			NodeID: derefString(cr.GitHubNodeID), HTMLURL: derefString(cr.GitHubHTMLURL)}
+	} else {
+		if mapErr != nil {
+			s.recordOutcome(ctx, cr.ID, email, "recovery could not resolve the repository: "+mapErr.Error(), false)
+			return CreationSkipped, mapErr
+		}
+		phaseCtx, cancel := context.WithTimeout(ctx, productGitHubPhaseTimeout)
+		defer cancel()
+		found, err := s.findEarlierIssue(phaseCtx, mapping.Owner, mapping.Repository, cr, req.Title, kase.InternalID, email)
+		if err != nil {
+			s.recordOutcome(ctx, cr.ID, email, "recovery search failed: "+err.Error(), false)
+			return CreationSkipped, err
+		}
+		if found == nil {
+			s.recordOutcome(ctx, cr.ID, email, "abandoned by the reconcile: no GitHub issue was found for it", true)
+			return CreationAbandoned, nil
+		}
+		ref, err = s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{
+			Owner: mapping.Owner, Repository: mapping.Repository, Number: found.Number, NodeID: found.NodeID, HTMLURL: found.HTMLURL}, cr.CaseID)
+		if err != nil {
+			return CreationSkipped, err
+		}
+	}
+	if _, _, err := s.finishCreation(ctx, req, kase, cr.Kind, cr, email, ref, mapping, mapErr); err != nil {
+		return CreationSkipped, err
+	}
+	return CreationRecovered, nil
 }
 
 func (s *productWorkItemService) storedResponse(out repository.RegisterOutcome, created bool, requestID string) (domain.CreateProductWorkItemResponse, bool, error) {

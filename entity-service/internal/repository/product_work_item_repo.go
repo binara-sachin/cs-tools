@@ -78,6 +78,8 @@ type CreationRequest struct {
 	Error            *string
 	CreatedOn        time.Time
 	UpdatedOn        time.Time
+	// CreatedBy is the requester's email (the actor that inserted the row).
+	CreatedBy string
 
 	// Inserted is true when this call created the row.
 	Inserted bool
@@ -100,6 +102,11 @@ type BeginCreationParams struct {
 	// that carries an ambiguity note (Error set) may be resumed by another
 	// attempt; shorter than that it counts as in flight. Zero disables the gate.
 	AmbiguousLease time.Duration
+	// Snapshot is the canonical request (productRequestFingerprint JSON), stored in
+	// the row's response column while the request is unfinished so a later attempt
+	// (a retry under a new key, the reconcile's recovery) can rebuild the request.
+	// COMPLETED replaces it with the answer. Used by the insert only.
+	Snapshot []byte
 }
 
 // GitHubIssueRef is the GitHub issue a creation request recorded.
@@ -170,6 +177,25 @@ type ProductWorkItemRepository interface {
 	// CompleteRequest marks the request COMPLETED with the stored response, after the
 	// case's work note (and patch tag) were written through the case service.
 	CompleteRequest(ctx context.Context, p RegisterParams) (RegisterOutcome, error)
+	// FindDuplicateCreation returns the oldest other creation request of the same
+	// requester for the same case and kind with the same stored title that is
+	// unfinished (PENDING or GITHUB_CREATED) and was created less than Within ago;
+	// nil when there is none. It only reads: the caller claims it with
+	// BeginCreationRequest under that request's own key.
+	FindDuplicateCreation(ctx context.Context, p DuplicateCreationParams) (*CreationRequest, error)
+	// CompleteServedRequest marks a PENDING request COMPLETED with the answer (and
+	// work item) of the request that served it; servedBy is that request's id.
+	CompleteServedRequest(ctx context.Context, requestID, actor, servedBy string, workItemID *string, response json.RawMessage) error
+	// ListStaleCreations lists, by id after afterID, the unfinished creation requests
+	// that carry a stored request, were last written more than olderThan ago and
+	// created less than newerThan ago.
+	ListStaleCreations(ctx context.Context, afterID string, olderThan, newerThan time.Duration, limit int) ([]CreationRequest, error)
+}
+
+// DuplicateCreationParams are the arguments of FindDuplicateCreation.
+type DuplicateCreationParams struct {
+	CaseID, Requester, Kind, Title, ExcludeID string
+	Within                                    time.Duration
 }
 
 type productWorkItemRepo struct {
@@ -224,14 +250,14 @@ func (r *productWorkItemRepo) LoadCase(ctx context.Context, caseID string) (Prod
 
 const creationRequestColumns = `id::TEXT, case_id::TEXT, idempotency_key, request_hash, kind, status,
 	github_owner, github_repository, github_issue_number, github_node_id, github_html_url,
-	work_item_id::TEXT, response, error, created_on, updated_on`
+	work_item_id::TEXT, response, error, created_on, updated_on, created_by`
 
 func scanCreationRequest(row pgx.Row) (CreationRequest, error) {
 	var cr CreationRequest
 	var resp []byte
 	err := row.Scan(&cr.ID, &cr.CaseID, &cr.IdempotencyKey, &cr.RequestHash, &cr.Kind, &cr.Status,
 		&cr.GitHubOwner, &cr.GitHubRepository, &cr.GitHubNumber, &cr.GitHubNodeID, &cr.GitHubHTMLURL,
-		&cr.WorkItemID, &resp, &cr.Error, &cr.CreatedOn, &cr.UpdatedOn)
+		&cr.WorkItemID, &resp, &cr.Error, &cr.CreatedOn, &cr.UpdatedOn, &cr.CreatedBy)
 	if len(resp) > 0 {
 		cr.Response = json.RawMessage(resp)
 	}
@@ -256,10 +282,10 @@ func (r *productWorkItemRepo) BeginCreationRequest(ctx context.Context, p BeginC
 			return CreationRequest{}, err
 		}
 		cr, err := scanCreationRequest(tx.QueryRow(ctx, `
-			INSERT INTO work_item_creation_request (idempotency_key, case_id, request_hash, kind, created_by, updated_by)
-			VALUES ($1, $2::uuid, $3, $4, $5, $5)
+			INSERT INTO work_item_creation_request (idempotency_key, case_id, request_hash, kind, created_by, updated_by, response)
+			VALUES ($1, $2::uuid, $3, $4, $5, $5, $6::jsonb)
 			ON CONFLICT (case_id, idempotency_key) DO NOTHING
-			RETURNING `+creationRequestColumns, p.Key, p.CaseID, p.Hash, p.Kind, p.Actor))
+			RETURNING `+creationRequestColumns, p.Key, p.CaseID, p.Hash, p.Kind, p.Actor, snapshotArg(p.Snapshot)))
 		if err == nil {
 			cr.Inserted = true
 			return cr, nil
@@ -462,6 +488,74 @@ func (r *productWorkItemRepo) CompleteRequest(ctx context.Context, p RegisterPar
 		}
 		return RegisterOutcome{Response: response, WorkItemID: existing, Number: number}, nil
 	})
+}
+
+// snapshotArg is the jsonb argument for a snapshot: NULL when there is none.
+func snapshotArg(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return string(b)
+}
+
+// FindDuplicateCreation implements ProductWorkItemRepository.
+func (r *productWorkItemRepo) FindDuplicateCreation(ctx context.Context, p DuplicateCreationParams) (*CreationRequest, error) {
+	ctx = WithSystemIdentity(ctx)
+	cr, err := scanCreationRequest(r.db.QueryRow(ctx, `
+		SELECT `+creationRequestColumns+` FROM work_item_creation_request
+		 WHERE case_id = $1::uuid AND created_by = $2 AND kind = $3 AND id <> $4::uuid
+		   AND status IN ('PENDING', 'GITHUB_CREATED')
+		   AND response IS NOT NULL AND response ->> 'title' = $5
+		   AND created_on > NOW() - make_interval(secs => $6)
+		 ORDER BY created_on, id LIMIT 1`,
+		p.CaseID, p.Requester, p.Kind, p.ExcludeID, p.Title, p.Within.Seconds()))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find duplicate creation request: %w", err)
+	}
+	return &cr, nil
+}
+
+// CompleteServedRequest implements ProductWorkItemRepository.
+func (r *productWorkItemRepo) CompleteServedRequest(ctx context.Context, requestID, actor, servedBy string, workItemID *string, response json.RawMessage) error {
+	ctx = WithSystemIdentity(ctx)
+	_, err := r.db.Exec(ctx, `
+		UPDATE work_item_creation_request
+		   SET status = 'COMPLETED', work_item_id = $2::uuid, response = $3::jsonb, error = $4,
+		       updated_on = NOW(), updated_by = $5
+		 WHERE id = $1::uuid AND status = 'PENDING'`,
+		requestID, workItemID, string(response), "served by creation request "+servedBy, actor)
+	if err != nil {
+		return fmt.Errorf("complete served creation request: %w", err)
+	}
+	return nil
+}
+
+// ListStaleCreations implements ProductWorkItemRepository.
+func (r *productWorkItemRepo) ListStaleCreations(ctx context.Context, afterID string, olderThan, newerThan time.Duration, limit int) ([]CreationRequest, error) {
+	ctx = WithSystemIdentity(ctx)
+	rows, err := r.db.Query(ctx, `
+		SELECT `+creationRequestColumns+` FROM work_item_creation_request
+		 WHERE status IN ('PENDING', 'GITHUB_CREATED') AND response IS NOT NULL
+		   AND updated_on < NOW() - make_interval(secs => $2)
+		   AND created_on > NOW() - make_interval(secs => $3)
+		   AND ($1::text = '' OR id > NULLIF($1::text, '')::uuid)
+		 ORDER BY id LIMIT $4`, afterID, olderThan.Seconds(), newerThan.Seconds(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list stale creation requests: %w", err)
+	}
+	defer rows.Close()
+	var out []CreationRequest
+	for rows.Next() {
+		cr, err := scanCreationRequest(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan stale creation request: %w", err)
+		}
+		out = append(out, cr)
+	}
+	return out, rows.Err()
 }
 
 // ErrGitHubIssueAlreadyLinked is returned by insertProductDiscussionRows when the

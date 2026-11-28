@@ -131,6 +131,15 @@ func (f *fakePWRepo) RegisterProductDiscussion(_ context.Context, p repository.R
 	}
 	return repository.RegisterOutcome{WorkItemID: "0190a4b0-0000-7000-8000-0000000000aa", Number: "PD0000001"}, nil
 }
+func (f *fakePWRepo) FindDuplicateCreation(context.Context, repository.DuplicateCreationParams) (*repository.CreationRequest, error) {
+	return nil, nil
+}
+func (f *fakePWRepo) CompleteServedRequest(context.Context, string, string, string, *string, json.RawMessage) error {
+	return nil
+}
+func (f *fakePWRepo) ListStaleCreations(context.Context, string, time.Duration, time.Duration, int) ([]repository.CreationRequest, error) {
+	return nil, nil
+}
 func (f *fakePWRepo) CompleteRequest(_ context.Context, p repository.RegisterParams) (repository.RegisterOutcome, error) {
 	f.completed = append(f.completed, p)
 	if f.completeErr != nil {

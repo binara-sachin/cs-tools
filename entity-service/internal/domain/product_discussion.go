@@ -16,7 +16,10 @@
 
 package domain
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Product discussion (work item type PRODUCT_DISCUSSION) read and link models. Everything
 // here is internal-only: no customer-facing route returns these shapes.
@@ -346,7 +349,9 @@ type ProductDiscussionReconcileRequest struct {
 // reported in the first run of a UTC day that rechecked an INACCESSIBLE link (0
 // otherwise); CommandsFailed the portal commands that went FAILED in the last 65
 // minutes; CommandsStuck the commands still PENDING that crossed two hours of age
-// since the previous hourly run.
+// since the previous hourly run. CreationsRecovered counts the unfinished creation
+// requests (a create whose answer was lost) whose GitHub issue was found and
+// registered, CreationsAbandoned those for which none exists (marked FAILED).
 type ProductDiscussionReconcileResponse struct {
 	Boards                 int    `json:"boards"`
 	ItemsChecked           int    `json:"itemsChecked"`
@@ -361,6 +366,8 @@ type ProductDiscussionReconcileResponse struct {
 	LinksNeedingAttention  int    `json:"linksNeedingAttention"`
 	CommandsFailed         int    `json:"commandsFailed"`
 	CommandsStuck          int    `json:"commandsStuck"`
+	CreationsRecovered     int    `json:"creationsRecovered"`
+	CreationsAbandoned     int    `json:"creationsAbandoned"`
 	Failed                 int    `json:"failed"`
 	NextCursor             string `json:"nextCursor"`
 	More                   bool   `json:"more"`
@@ -442,4 +449,27 @@ type ProductDiscussionContentComment struct {
 	Author *string `json:"author"`
 	// CommandID is the write-back command that posted it; PORTAL comments only.
 	CommandID *string `json:"commandId"`
+}
+
+// ProductWebhookRedeliveryResponse is the answer of POST
+// /product-work-items/webhook-redeliveries. NotConfigured (no hook configured) is
+// answered as {"skipped":"not_configured"}. Otherwise Checked counts the events
+// (guids) examined, Redelivered the redeliveries requested, Skipped the events
+// filtered out or left for the next call (the cap), Failed the redelivery or
+// listing calls that failed plus the events given up on.
+type ProductWebhookRedeliveryResponse struct {
+	NotConfigured bool `json:"-"`
+	Checked       int  `json:"checked"`
+	Redelivered   int  `json:"redelivered"`
+	Skipped       int  `json:"skipped"`
+	Failed        int  `json:"failed"`
+}
+
+// MarshalJSON writes the not-configured shape or the counts.
+func (r ProductWebhookRedeliveryResponse) MarshalJSON() ([]byte, error) {
+	if r.NotConfigured {
+		return []byte(`{"skipped":"not_configured"}`), nil
+	}
+	type counts ProductWebhookRedeliveryResponse
+	return json.Marshal(counts(r))
 }

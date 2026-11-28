@@ -58,7 +58,15 @@ const (
 var ErrProductDiscussionLinkNotFound = errors.New("product discussion: no github issue link for the work item")
 
 // DeliveryClaim is the webhook delivery a write belongs to.
-type DeliveryClaim struct{ ID, Event, Action string }
+//
+// RepositoryID, when set with WorkItemID, is the GitHub repository id the delivery's
+// payload carried for the linked issue; the claim's transaction stores it on the
+// link (claimDeliveryInTx) when the link has none or another one.
+type DeliveryClaim struct {
+	ID, Event, Action string
+	WorkItemID        string
+	RepositoryID      int64
+}
 
 type deliveryClaimKey struct{}
 
@@ -92,6 +100,14 @@ func claimDeliveryInTx(ctx context.Context, tx pgx.Tx) error {
 	if tag.RowsAffected() == 0 {
 		return ErrDeliverySeen
 	}
+	if c.RepositoryID > 0 && c.WorkItemID != "" {
+		// The link row only, and the writer locks it next anyway: no new lock order.
+		if _, err := tx.Exec(ctx, `
+			UPDATE github_issue_link SET repository_id = $2
+			 WHERE work_item_id = $1::uuid AND repository_id IS DISTINCT FROM $2`, c.WorkItemID, c.RepositoryID); err != nil {
+			return fmt.Errorf("github: store the repository id of a linked issue: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -108,6 +124,9 @@ type LinkedIssue struct {
 	BoardStatusRaw     *string
 	BoardProjectNumber *int
 	GitHubUpdatedOn    *time.Time
+	// RepositoryID is GitHub's id of the issue's repository, nil until a delivery
+	// (or the create, link or backfill) taught it.
+	RepositoryID *int64
 }
 
 // IssueSnapshot is the issue as an issues delivery reports it.
@@ -229,12 +248,12 @@ func NewProductDiscussionSyncRepository(db *Scoped) ProductDiscussionSyncReposit
 }
 
 const linkedIssueColumns = `work_item_id::TEXT, owner, repository, issue_number, node_id, link_state, github_state,
-		board_status, board_status_raw, board_project_number, github_updated_on`
+		board_status, board_status_raw, board_project_number, github_updated_on, repository_id`
 
 func scanLinkedIssue(row pgx.Row) (*LinkedIssue, error) {
 	var l LinkedIssue
 	err := row.Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.NodeID, &l.LinkState, &l.GitHubState,
-		&l.BoardStatus, &l.BoardStatusRaw, &l.BoardProjectNumber, &l.GitHubUpdatedOn)
+		&l.BoardStatus, &l.BoardStatusRaw, &l.BoardProjectNumber, &l.GitHubUpdatedOn, &l.RepositoryID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

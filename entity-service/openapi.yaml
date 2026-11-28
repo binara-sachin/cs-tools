@@ -10242,6 +10242,14 @@ paths:
         The call that ends the run (`more` false) also carries three alert counts, 0 in every other call:
         `linksNeedingAttention`, `commandsFailed` and `commandsStuck`.
 
+        A last phase, creations, finishes the create requests of `POST /cases/{id}/product-work-items`
+        left unfinished (the answer was lost, or the process died between GitHub and the database) for
+        more than 10 minutes and less than 7 days, at most 20 per call (the cursor continues). It runs the
+        create's earlier-issue search (title and footer lines): an issue found is registered exactly as the
+        create would have (work item, links, work note, case tag; `creationsRecovered`), none found marks
+        the request FAILED so it is not looked at again (`creationsAbandoned`). It never creates an issue.
+        Requests made before this phase existed carry no stored request and are not touched.
+
         One call runs at a time (a session advisory lock): a second one gets 409 `reconcile_in_progress`.
       operationId: reconcileProductWorkItems
       security:
@@ -10279,6 +10287,71 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         "409":
           description: Another reconciliation call is running (errorCode `reconcile_in_progress`); nothing was done, call again shortly.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "500":
+          description: A database failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "503":
+          description: The caller's identity could not be verified.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /product-work-items/webhook-redeliveries:
+    post:
+      summary: >-
+        Ask GitHub to deliver again the failed webhook deliveries about product discussions (service
+        credential only; present only when GIT_INTERNALS_ENABLED=true).
+      description: >-
+        GitHub does not redeliver a failed webhook delivery by itself. For each organisation webhook in
+        GIT_INTERNALS_WEBHOOK_HOOKS (`org/hookId` pairs) the call lists the hook's deliveries of the last
+        24 hours through the engineering entity, groups the attempts of one event by `guid`, and for each
+        event whose newest attempt (by `deliveredAt`) has a status code outside 200-299 requests ONE
+        redelivery of that attempt. Only the events `issues`, `issue_comment` and `projects_v2_item` are
+        considered, and of those only deliveries of a product repository (a repository id stored on a
+        github_issue_link) or a `projects_v2_item`, which carries no repository; deliveries of other
+        repositories (the customer repository sync) are left alone. An event already redelivered 3 times in
+        the window is given up (counted in `failed`). At most 200 redeliveries per call; the rest wait for
+        the next call (counted in `skipped`). A truncated listing is logged and the call goes on with what
+        was returned. A 429 from the engineering entity stops the call and the counts so far are answered
+        (no error status); a listing that fails counts 1 in `failed` and the next hook is processed. With no
+        hook configured the answer is `{"skipped":"not_configured"}`. One call runs at a time (a session
+        advisory lock): a second one gets 409 `redelivery_in_progress`. The engineering entity's GitHub
+        token needs the `admin:org_hook` scope. The route takes no request body; its caller is
+        csm-scheduled-tasks (`product_discussion_webhook_redelivery`), hourly.
+      operationId: redeliverProductWebhookDeliveries
+      security:
+        - clientAssertion: []
+      responses:
+        "200":
+          description: What the call did, or that no hook is configured.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/ProductWebhookRedeliveryResponse'
+                  - $ref: '#/components/schemas/ProductWebhookRedeliveryNotConfigured'
+        "401":
+          description: No valid credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Caller is not an internal service credential (a user token is refused).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "409":
+          description: Another redelivery call is running (errorCode `redelivery_in_progress`); nothing was done, call again shortly.
           content:
             application/json:
               schema:
@@ -46629,7 +46702,7 @@ components:
           description: The most board items and linked issues one call works on.
     ProductDiscussionReconcileResponse:
       type: object
-      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, firstResponsesSet, linksRecovered, statusHistoriesChecked, statusEventsRecovered, linksNeedingAttention, commandsFailed, commandsStuck, failed, nextCursor, more]
+      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, firstResponsesSet, linksRecovered, statusHistoriesChecked, statusEventsRecovered, linksNeedingAttention, commandsFailed, commandsStuck, creationsRecovered, creationsAbandoned, failed, nextCursor, more]
       properties:
         boards:
           type: integer
@@ -46672,6 +46745,12 @@ components:
         commandsStuck:
           type: integer
           description: Portal commands still PENDING that crossed two hours of age within the last 65 minutes (each stuck command is reported once by the hourly run). Only in the call that ends a run; 0 otherwise.
+        creationsRecovered:
+          type: integer
+          description: Unfinished create requests whose GitHub issue was found and registered (the creations phase).
+        creationsAbandoned:
+          type: integer
+          description: Unfinished create requests for which no GitHub issue exists; marked FAILED (the creations phase).
         failed:
           type: integer
           description: Boards or issues that could not be processed (the cause is logged; the next run tries again).
@@ -46684,6 +46763,30 @@ components:
         retryAfterSeconds:
           type: integer
           description: Present when the engineering entity answered 429; the call stopped and the caller should wait this long or give up for the day.
+    ProductWebhookRedeliveryResponse:
+      type: object
+      required: [checked, redelivered, skipped, failed]
+      properties:
+        checked:
+          type: integer
+          description: Events (guids) examined across the configured hooks.
+        redelivered:
+          type: integer
+          description: Redeliveries requested.
+        skipped:
+          type: integer
+          description: Failed events filtered out (other event type, or a repository that is not a product repository) or left for the next call by the cap of 200.
+        failed:
+          type: integer
+          description: Redelivery calls that errored, listings that failed, and events given up after 3 redeliveries.
+    ProductWebhookRedeliveryNotConfigured:
+      type: object
+      required: [skipped]
+      properties:
+        skipped:
+          type: string
+          enum: [not_configured]
+          description: GIT_INTERNALS_WEBHOOK_HOOKS is empty; nothing was done.
     ProductDiscussionBackfillRequest:
       type: object
       additionalProperties: false

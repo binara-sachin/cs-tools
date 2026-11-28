@@ -247,3 +247,7 @@ const (
 // CodeReconcileInProgress: another POST /product-work-items/reconcile call holds the
 // reconciliation lock; call again shortly. Nothing was done.
 const CodeReconcileInProgress = "reconcile_in_progress"
+
+// CodeRedeliveryInProgress: another POST /product-work-items/webhook-redeliveries call
+// holds the redelivery lock; call again shortly. Nothing was done.
+const CodeRedeliveryInProgress = "redelivery_in_progress"

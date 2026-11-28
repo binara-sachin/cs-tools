@@ -1800,3 +1800,33 @@ func TestConfig_Validate_GitInternalsRequiresEngineeringBaseURL(t *testing.T) {
 		t.Fatalf("Validate() with the base URL set = %v, want nil", err)
 	}
 }
+
+func TestParseWebhookHooks(t *testing.T) {
+	got, err := ParseWebhookHooks(splitLoginList(" wso2-enterprise/123456789 , ,my.org_1/7 "))
+	if err != nil || len(got) != 2 || got[0] != (WebhookHook{Org: "wso2-enterprise", HookID: 123456789}) || got[1] != (WebhookHook{Org: "my.org_1", HookID: 7}) {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	if got, err := ParseWebhookHooks(nil); err != nil || got != nil {
+		t.Errorf("empty = %+v err=%v, want none", got, err)
+	}
+	for _, bad := range []string{"noslash", "org/abc", "/123", "org/", "org/0", "org/-5", "or g/1", "org$/1", "org/1/2", "org/12x", "a@b/1"} {
+		if _, err := ParseWebhookHooks([]string{bad}); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestConfig_Validate_RejectsABadWebhookHook(t *testing.T) {
+	c := baseValidConfig()
+	c.GitInternalsWebhookHooks = []string{"wso2-enterprise/1", "org/x"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "GIT_INTERNALS_WEBHOOK_HOOKS") {
+		t.Fatalf("err = %v", err)
+	}
+	c.GitInternalsWebhookHooks = []string{"wso2-enterprise/1"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid hook refused: %v", err)
+	}
+	if h := c.WebhookHooks(); len(h) != 1 || h[0].Org != "wso2-enterprise" || h[0].HookID != 1 {
+		t.Errorf("hooks = %+v", h)
+	}
+}
