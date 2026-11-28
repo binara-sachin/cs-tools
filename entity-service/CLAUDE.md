@@ -13286,12 +13286,18 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   `link_not_active`). A comment is `origin: PORTAL` when its id is the `github_comment_id` of an ADD_COMMENT command of the item
   (then `author` = the command's requester e-mail, `commandId` set, and the `**name** (CS) wrote:` line is removed by shape,
   `stripPortalAttribution`, because the display name is not stored); else `GITHUB`. An in-memory cache per process (never persisted)
-  holds 500 entries, LRU, keyed by work item id; an entry is served while younger than `GIT_INTERNALS_CONTENT_CACHE_TTL` and
-  read after the link's `content_changed_on` (read from the database on every request, so a webhook or a delivered portal command
-  on any replica evicts it; `fetchedOn` is the time the upstream call began). One upstream call per id at a time. When GitHub fails and
-  an entry exists it is served with `stale: true`; with none the answer is 503 `github_unavailable` (with `Retry-After` on a
-  rate limit); an upstream 404 drops the entry and answers 404 `github_issue_not_found`. The cache keeps the bodies as GitHub
-  sent them (the asset check needs the originals); bodies are never logged.
+  holds 500 entries, LRU, keyed by work item id, and at most 64 MiB of body text (least recently used go first; a read over 4 MiB is
+  served but never cached, so it has no stale copy). An entry is served while younger than `GIT_INTERNALS_CONTENT_CACHE_TTL`
+  (app monotonic clock) and read after the link's `content_changed_on`: both compared on the database's clock, the entry carrying the
+  `clock_timestamp()` returned with the link read that preceded its upstream call (also its `fetchedOn`); a stamp is `NOW()`, the start of
+  the stamping transaction, so stamping transactions must start after the GitHub change. The link is read on every request, so a webhook
+  or delivered portal command on any replica evicts it. One upstream call per id at a time (also with TTL 0, which stores nothing); a
+  request whose stamp is newer than the running call shares one follow-up call; a panic in the call is an error for its waiters. When
+  GitHub fails and an entry younger than 24 hours exists it is served with `stale: true` (older entries are removed); with none the
+  answer is 503 `github_unavailable`, with `Retry-After` (1..3600 s) only on a rate limit; a read over the client's 8 MB limit is that
+  503 too, with a WARN "content larger than the read limit"; an upstream 404 drops the entry and answers 404 `github_issue_not_found`.
+  The cache keeps the bodies as GitHub sent them (the asset check needs the originals, and matches a URL only as a whole: followed by
+  end of text, white space or one of `) ] > < " ' \``); bodies are never logged.
 - `product_repo_mapping.board_project_number` / `is_internal` say which board tracks a
   product's issues and whether its repository is internal; rows are maintained by hand.
 - **Create endpoint** `POST /cases/{id}/product-work-items` (`GIT_INTERNALS_ENABLED=true`, an

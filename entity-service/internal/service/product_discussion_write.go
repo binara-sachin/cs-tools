@@ -83,7 +83,16 @@ func NewProductDiscussionWriteService(repo repository.GitHubCommandRepository, a
 }
 
 // productDiscussionCommentBody is the text sent to GitHub for a portal comment (P6).
+//
+// The name is made safe here too, because the attribution line is only removed again
+// when it has the shape stripPortalAttribution looks for: a bold, non-empty name on
+// one line with no "*". A name that is empty once cleaned (callers pass the e-mail when
+// no display name is known, and that is not cleaned) becomes "CS".
 func productDiscussionCommentBody(displayName, text string) string {
+	displayName = strings.Join(strings.Fields(strings.NewReplacer("*", "", "\r", " ", "\n", " ", "\t", " ").Replace(displayName)), " ")
+	if displayName == "" {
+		displayName = "CS"
+	}
 	return "**" + displayName + "** " + productDiscussionCommentNote + "\n\n" + text
 }
 

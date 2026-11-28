@@ -72,13 +72,17 @@ type Error struct {
 	// StatusCode is the HTTP status of the answer; 0 when no answer arrived
 	// (network failure or timeout).
 	StatusCode int
-	// RetryAfter is the parsed Retry-After header (seconds form); 0 if absent.
+	// RetryAfter is the parsed Retry-After header (seconds form), 1s to maxRetryAfter;
+	// 0 if absent, not positive or not a number.
 	RetryAfter time.Duration
 	// GitHubStatus is GitHub's own status code when the failure is an answer from
 	// GitHub, from the X-GitHub-Status response header; 0 when absent (the
 	// engineering entity failed without a GitHub answer, or nothing answered).
 	GitHubStatus int
-	Message      string
+	// ResponseTooLarge is true when a 2xx answer was longer than the read limit, so it
+	// was cut off and cannot be read: a retry fails the same way.
+	ResponseTooLarge bool
+	Message          string
 }
 
 func (e *Error) Error() string {
@@ -621,11 +625,7 @@ func (c *Client) assetSend(ctx context.Context, token, path string, query url.Va
 			e.GitHubStatus = code
 		}
 	}
-	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
-		if secs, perr := strconv.Atoi(ra); perr == nil && secs > 0 {
-			e.RetryAfter = time.Duration(secs) * time.Second
-		}
-	}
+	e.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
 	return IssueAsset{}, e
 }
 
@@ -686,13 +686,18 @@ func (c *Client) send(ctx context.Context, token, method, path string, query url
 		return transportError(err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes))
+	// One byte more than the limit tells a body that fits from one that was cut off.
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	if err != nil {
 		return &Error{Message: "read response: " + redactErr(err)}
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if out == nil {
 			return nil
+		}
+		if len(raw) > maxBodyBytes {
+			return &Error{StatusCode: http.StatusBadGateway, ResponseTooLarge: true,
+				Message: fmt.Sprintf("response larger than the read limit (%d bytes)", maxBodyBytes)}
 		}
 		if err := json.Unmarshal(raw, out); err != nil {
 			// A 2xx we cannot parse: the call may have succeeded upstream.
@@ -706,12 +711,35 @@ func (c *Client) send(ctx context.Context, token, method, path string, query url
 			e.GitHubStatus = code
 		}
 	}
-	if ra := strings.TrimSpace(resp.Header.Get("Retry-After")); ra != "" {
-		if secs, perr := strconv.Atoi(ra); perr == nil && secs > 0 {
-			e.RetryAfter = time.Duration(secs) * time.Second
-		}
-	}
+	e.RetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"))
 	return e
+}
+
+// maxRetryAfter is the longest Retry-After the client reports.
+const maxRetryAfter = time.Hour
+
+// parseRetryAfter reads a Retry-After header in its seconds form. The result is within
+// 1s..maxRetryAfter; a value that is not positive or not a whole number gives 0 (none),
+// and one too large for an integer is the maximum.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && secs > 0 {
+			return maxRetryAfter
+		}
+		return 0
+	}
+	if secs <= 0 {
+		return 0
+	}
+	if secs >= int64(maxRetryAfter/time.Second) {
+		return maxRetryAfter
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // transportError maps a network failure or timeout to an *Error with status 0.

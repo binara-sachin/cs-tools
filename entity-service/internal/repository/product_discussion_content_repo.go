@@ -35,7 +35,12 @@ type ProductDiscussionContentLink struct {
 	Owner, Repository string
 	IssueNumber       int
 	LinkState         string
-	ContentChangedOn  *time.Time
+	// ContentChangedOn is stamped with the database's NOW(), the start of the stamping
+	// transaction.
+	ContentChangedOn *time.Time
+	// DBNow is the database's clock_timestamp() read in the same query. A cached read is
+	// versioned with it, so it and ContentChangedOn are on one clock.
+	DBNow time.Time
 }
 
 // PortalCommentRef is a portal comment that was delivered to GitHub.
@@ -69,12 +74,12 @@ func (r *productDiscussionContentRepo) ContentLink(ctx context.Context, workItem
 		return l, &apierror.NotFoundError{Msg: "product discussion not found"}
 	}
 	err := r.db.QueryRow(ctx, `
-		SELECT wi.id::TEXT, g.owner, g.repository, g.issue_number, g.link_state, g.content_changed_on
+		SELECT wi.id::TEXT, g.owner, g.repository, g.issue_number, g.link_state, g.content_changed_on, clock_timestamp()
 		  FROM work_item wi
 		  JOIN product_discussion pd ON pd.id = wi.id
 		  JOIN github_issue_link g ON g.work_item_id = wi.id
 		 WHERE wi.id = $1::uuid AND wi.type = 'PRODUCT_DISCUSSION'`, workItemID).Scan(
-		&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.LinkState, &l.ContentChangedOn)
+		&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.LinkState, &l.ContentChangedOn, &l.DBNow)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return l, &apierror.NotFoundError{Msg: "product discussion not found"}
 	}

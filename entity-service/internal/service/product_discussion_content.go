@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
@@ -43,6 +45,14 @@ const (
 	contentUpstreamTimeout = 20 * time.Second // under the 60 s request timeout
 	// contentRateLimitWarnBelow is the GitHub rate limit remainder under which a read logs a WARN.
 	contentRateLimitWarnBelow = 500
+
+	// The cache's memory and staleness bounds. Sizes count the bytes of the issue body
+	// and the comment bodies of an entry.
+	contentCacheMaxTotalBytes = 64 << 20 // least recently used entries go until the total fits
+	contentCacheMaxEntryBytes = 4 << 20  // a larger read is served but never cached (no stale copy)
+	contentStaleMaxAge        = 24 * time.Hour
+	// contentRetryAfterMax bounds the Retry-After handed to a caller, in seconds.
+	contentRetryAfterMax = 3600
 
 	msgGitHubContentUnavailable = "The discussion content could not be loaded from GitHub."
 	msgGitHubContentRateLimited = "GitHub is rate limiting requests; try again later."
@@ -73,17 +83,24 @@ type contentEntry struct {
 	raw engineeringentity.IssueContent
 	// portal maps a GitHub comment id to the delivered portal command that posted it.
 	portal map[int64]repository.PortalCommentRef
-	// fetchedOn is when the upstream call began, so a change that landed while it
-	// was running still invalidates the entry.
-	fetchedOn time.Time
+	// version is the database's clock_timestamp() of the link read that came before the
+	// upstream call, so a change stamped while the call was running still invalidates
+	// the entry. It is compared with github_issue_link.content_changed_on, both read
+	// from the database's clock; the app's clock is never compared with either. It is
+	// also the fetchedOn shown to the caller.
+	version time.Time
+	// storedOn is when the entry was cached, by the app's clock (monotonic reading
+	// kept), for the TTL and the stale limit.
+	storedOn time.Time
+	size     int // body bytes: description plus comment bodies
 }
 
 // contentFlight is the one upstream call in progress for a work item.
 type contentFlight struct {
-	startedOn time.Time
-	done      chan struct{}
-	entry     *contentEntry
-	err       error
+	version time.Time // the database instant its link read was taken at
+	done    chan struct{}
+	entry   *contentEntry
+	err     error
 }
 
 // contentDBError marks a database failure inside a read, which is not GitHub's.
@@ -100,10 +117,14 @@ type productDiscussionContentService struct {
 	now    func() time.Time
 	cap    int
 
-	mu      sync.Mutex
-	lru     *list.List // of *contentEntry, most recently used first
-	items   map[string]*list.Element
-	flights map[string]*contentFlight
+	maxTotalBytes int
+	maxEntryBytes int
+
+	mu         sync.Mutex
+	lru        *list.List // of *contentEntry, most recently used first
+	items      map[string]*list.Element
+	totalBytes int
+	flights    map[string]*contentFlight
 }
 
 // NewProductDiscussionContentService constructs the service. ttl is how long a cached
@@ -118,6 +139,7 @@ func newProductDiscussionContentService(eng productDiscussionContentEngineering,
 	}
 	return &productDiscussionContentService{
 		eng: eng, repo: repo, access: access, ttl: ttl, now: now, cap: capacity,
+		maxTotalBytes: contentCacheMaxTotalBytes, maxEntryBytes: contentCacheMaxEntryBytes,
 		lru: list.New(), items: map[string]*list.Element{}, flights: map[string]*contentFlight{},
 	}
 }
@@ -156,15 +178,44 @@ func (s *productDiscussionContentService) ContainsAssetURL(ctx context.Context, 
 	if err != nil {
 		return false, err
 	}
-	if e.raw.Body != nil && strings.Contains(*e.raw.Body, url) {
+	if e.raw.Body != nil && containsBoundedURL(*e.raw.Body, url) {
 		return true, nil
 	}
 	for _, c := range e.raw.Comments {
-		if strings.Contains(c.Body, url) {
+		if containsBoundedURL(c.Body, url) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// containsBoundedURL is true when text holds the URL as a whole: some occurrence is
+// followed by the end of the text or by a character that cannot continue a URL in
+// Markdown or HTML (white space, ) ] > < " ' ` or a backslash). Without that, a URL
+// that is a prefix of a longer one (or of "a.png.evil") would be authorised by it.
+// Later occurrences are tried when an earlier one is cut short. The caller passes
+// the "&amp;" form as its own URL; its boundary is the character after the whole
+// escaped URL.
+func containsBoundedURL(text, url string) bool {
+	if url == "" {
+		return false
+	}
+	for from := 0; from < len(text); {
+		i := strings.Index(text[from:], url)
+		if i < 0 {
+			return false
+		}
+		end := from + i + len(url)
+		if end == len(text) {
+			return true
+		}
+		r, _ := utf8.DecodeRuneInString(text[end:])
+		if unicode.IsSpace(r) || strings.ContainsRune(")]><\"'`\\", r) {
+			return true
+		}
+		from += i + 1
+	}
+	return false
 }
 
 // load returns the content entry for the link: from the cache while it is fresh,
@@ -197,6 +248,10 @@ func (s *productDiscussionContentService) load(ctx context.Context, link reposit
 		slog.InfoContext(ctx, "product discussion content: issue not found on GitHub", "workItemId", id)
 		return nil, false, &apierror.NotFoundError{Msg: msgGitHubIssueGone, Code: apierror.CodeGitHubIssueNotFound}
 	}
+	if ee != nil && ee.ResponseTooLarge {
+		// The read fails for as long as the issue is this big; say so once, plainly.
+		slog.WarnContext(ctx, "product discussion content: content larger than the read limit", "workItemId", id)
+	}
 	if s.ttl > 0 {
 		s.mu.Lock()
 		old := s.peekLocked(id)
@@ -208,52 +263,81 @@ func (s *productDiscussionContentService) load(ctx context.Context, link reposit
 	}
 	slog.WarnContext(ctx, "product discussion content: GitHub read failed", "workItemId", id, "err", err)
 	out := &UpstreamFailureError{Status: http.StatusServiceUnavailable, Msg: msgGitHubContentUnavailable, Code: apierror.CodeGitHubUnavailable}
-	if ee != nil && ee.RetryAfter > 0 {
-		out.RetryAfter = ee.RetryAfter
-		if ee.StatusCode == http.StatusTooManyRequests {
-			out.Msg = msgGitHubContentRateLimited
-		}
+	if ee != nil && contentRateLimited(ee) {
+		out.Msg = msgGitHubContentRateLimited
+		out.RetryAfter = clampRetryAfter(ee.RetryAfter)
 	}
 	return nil, false, out
 }
 
+// contentRateLimited is true when the failure is GitHub's rate limit: a 429, or the
+// engineering entity relaying GitHub's 429, or GitHub's 403 with a Retry-After (the
+// engineering entity answers 500 with GitHub's status in a header, never 429 itself).
+// Retry-After means nothing for any other failure.
+func contentRateLimited(ee *engineeringentity.Error) bool {
+	return ee.StatusCode == http.StatusTooManyRequests || ee.GitHubStatus == http.StatusTooManyRequests ||
+		(ee.GitHubStatus == http.StatusForbidden && ee.RetryAfter > 0)
+}
+
+// clampRetryAfter is d in whole seconds within 1..contentRetryAfterMax, 0 (none) when
+// d is not positive.
+func clampRetryAfter(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	if d >= contentRetryAfterMax*time.Second {
+		return contentRetryAfterMax * time.Second
+	}
+	secs := (d + time.Second - 1) / time.Second
+	return secs * time.Second
+}
+
+// flightServes is true when the call in progress began (by the database's clock) after
+// the link's last content change, so its answer includes that change.
+func flightServes(f *contentFlight, link repository.ProductDiscussionContentLink) bool {
+	return link.ContentChangedOn == nil || f.version.After(*link.ContentChangedOn)
+}
+
 // fetch makes the upstream call, one at a time per work item: callers that arrive
-// while one is running wait for its answer. The call outlives the caller that began
-// it, so that caller going away does not fail the others.
+// while one is running wait for its answer. A caller whose link was stamped after the
+// running call began replaces it as the flight to join with ONE follow-up call that
+// every such caller shares (the older call still answers its own waiters). The call
+// outlives the caller that began it, so that caller going away does not fail the
+// others. With the cache off the calls are still shared; nothing is stored.
 func (s *productDiscussionContentService) fetch(ctx context.Context, link repository.ProductDiscussionContentLink) (*contentEntry, error) {
 	id := link.WorkItemID
-	if s.ttl <= 0 {
-		return s.upstream(ctx, link, s.now())
-	}
 	s.mu.Lock()
-	if f, ok := s.flights[id]; ok {
-		if link.ContentChangedOn == nil || f.startedOn.After(*link.ContentChangedOn) {
-			s.mu.Unlock()
-			return s.wait(ctx, f)
-		}
-		// The call in progress began before the last change: it cannot answer this
-		// request, so this one reads for itself.
-		s.mu.Unlock()
-		e, err := s.upstream(ctx, link, s.now())
-		if err == nil {
-			s.store(e)
-		}
-		return e, err
-	}
 	// A call that just finished may have stored a fresh entry.
 	if hit := s.freshLocked(id, link); hit != nil {
 		s.mu.Unlock()
 		return hit, nil
 	}
-	f := &contentFlight{startedOn: s.now(), done: make(chan struct{})}
+	if f, ok := s.flights[id]; ok && flightServes(f, link) {
+		s.mu.Unlock()
+		return s.wait(ctx, f)
+	}
+	f := &contentFlight{version: link.DBNow, done: make(chan struct{})}
 	s.flights[id] = f
 	s.mu.Unlock()
 
 	bg := context.WithoutCancel(ctx)
-	go func() {
-		e, err := s.upstream(bg, link, f.startedOn)
+	go s.runFlight(bg, link, f)
+	return s.wait(ctx, f)
+}
+
+// runFlight reads upstream for the flight. A panic becomes an error for every waiter:
+// the flight always ends, is always removed, and never takes the process down.
+func (s *productDiscussionContentService) runFlight(ctx context.Context, link repository.ProductDiscussionContentLink, f *contentFlight) {
+	id := link.WorkItemID
+	var e *contentEntry
+	var err error
+	defer func() {
+		if r := recover(); r != nil {
+			slog.ErrorContext(ctx, "product discussion content: the read panicked", "workItemId", id, "panic", fmt.Sprint(r))
+			e, err = nil, errors.New("product discussion content read failed unexpectedly")
+		}
 		s.mu.Lock()
-		if err == nil {
+		if err == nil && e != nil {
 			s.storeLocked(e)
 		}
 		if s.flights[id] == f {
@@ -263,7 +347,7 @@ func (s *productDiscussionContentService) fetch(ctx context.Context, link reposi
 		s.mu.Unlock()
 		close(f.done)
 	}()
-	return s.wait(ctx, f)
+	e, err = s.upstream(ctx, link)
 }
 
 func (s *productDiscussionContentService) wait(ctx context.Context, f *contentFlight) (*contentEntry, error) {
@@ -275,8 +359,18 @@ func (s *productDiscussionContentService) wait(ctx context.Context, f *contentFl
 	}
 }
 
-// upstream reads the issue from GitHub and which comments are the portal's.
-func (s *productDiscussionContentService) upstream(ctx context.Context, link repository.ProductDiscussionContentLink, startedOn time.Time) (*contentEntry, error) {
+// upstream reads the issue from GitHub and which comments are the portal's. The
+// entry's version is the database instant of the link read the caller made before.
+//
+// Why that instant is safe against content_changed_on: a stamp is written with the
+// database's NOW(), which is the START of the stamping transaction. It orders
+// correctly against a read's clock_timestamp() only because the stamping transaction
+// starts after the GitHub change it records (a webhook delivery starts it on arrival,
+// a portal action stamps when its command was delivered). A stamp made in a
+// transaction opened BEFORE the GitHub change, and held open across it, would carry
+// an instant earlier than a read that missed the change. Keep every stamping
+// transaction short and started after the change.
+func (s *productDiscussionContentService) upstream(ctx context.Context, link repository.ProductDiscussionContentLink) (*contentEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, contentUpstreamTimeout)
 	defer cancel()
 	began := time.Now()
@@ -307,60 +401,82 @@ func (s *productDiscussionContentService) upstream(ctx context.Context, link rep
 	for _, r := range refs {
 		portal[r.GitHubCommentID] = r
 	}
-	return &contentEntry{id: link.WorkItemID, raw: raw, portal: portal, fetchedOn: startedOn}, nil
+	size := 0
+	if raw.Body != nil {
+		size += len(*raw.Body)
+	}
+	for _, c := range raw.Comments {
+		size += len(c.Body)
+	}
+	return &contentEntry{id: link.WorkItemID, raw: raw, portal: portal, version: link.DBNow, size: size}, nil
 }
 
 // freshLocked is the cached entry when it may still be served: younger than the TTL
-// and read after the link's last content change.
+// and read (by the database's clock) after the link's last content change.
 func (s *productDiscussionContentService) freshLocked(id string, link repository.ProductDiscussionContentLink) *contentEntry {
+	if s.ttl <= 0 {
+		return nil
+	}
 	e := s.peekLocked(id)
 	if e == nil {
 		return nil
 	}
-	if s.now().Sub(e.fetchedOn) >= s.ttl {
+	if s.now().Sub(e.storedOn) >= s.ttl {
 		return nil
 	}
-	if link.ContentChangedOn != nil && !e.fetchedOn.After(*link.ContentChangedOn) {
+	if link.ContentChangedOn != nil && !e.version.After(*link.ContentChangedOn) {
 		return nil
 	}
 	return e
 }
 
-// peekLocked returns the entry whatever its age, and marks it recently used.
+// peekLocked returns the entry whatever its age up to contentStaleMaxAge, and marks it
+// recently used. An older entry is removed and is no entry at all.
 func (s *productDiscussionContentService) peekLocked(id string) *contentEntry {
 	el, ok := s.items[id]
 	if !ok {
 		return nil
 	}
+	e := el.Value.(*contentEntry)
+	if s.now().Sub(e.storedOn) >= contentStaleMaxAge {
+		s.removeLocked(el)
+		return nil
+	}
 	s.lru.MoveToFront(el)
-	return el.Value.(*contentEntry)
+	return e
 }
 
-func (s *productDiscussionContentService) store(e *contentEntry) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.storeLocked(e)
+func (s *productDiscussionContentService) removeLocked(el *list.Element) {
+	e := s.lru.Remove(el).(*contentEntry)
+	delete(s.items, e.id)
+	s.totalBytes -= e.size
 }
 
 func (s *productDiscussionContentService) storeLocked(e *contentEntry) {
 	if s.ttl <= 0 || s.cap <= 0 {
 		return
 	}
+	if e.size > s.maxEntryBytes {
+		// Served to the caller that asked, never cached: no stale copy either.
+		return
+	}
+	e.storedOn = s.now()
 	if el, ok := s.items[e.id]; ok {
 		// Never replace an entry with an older read.
-		if old := el.Value.(*contentEntry); old.fetchedOn.After(e.fetchedOn) {
+		old := el.Value.(*contentEntry)
+		if old.version.After(e.version) {
 			s.lru.MoveToFront(el)
 			return
 		}
+		s.totalBytes += e.size - old.size
 		el.Value = e
 		s.lru.MoveToFront(el)
-		return
+	} else {
+		s.items[e.id] = s.lru.PushFront(e)
+		s.totalBytes += e.size
 	}
-	s.items[e.id] = s.lru.PushFront(e)
-	for s.lru.Len() > s.cap {
-		last := s.lru.Back()
-		delete(s.items, last.Value.(*contentEntry).id)
-		s.lru.Remove(last)
+	for s.lru.Len() > 1 && (s.lru.Len() > s.cap || s.totalBytes > s.maxTotalBytes) {
+		s.removeLocked(s.lru.Back())
 	}
 }
 
@@ -368,8 +484,7 @@ func (s *productDiscussionContentService) drop(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if el, ok := s.items[id]; ok {
-		s.lru.Remove(el)
-		delete(s.items, id)
+		s.removeLocked(el)
 	}
 }
 
@@ -379,7 +494,7 @@ func buildProductDiscussionContent(e *contentEntry, stale bool) domain.ProductDi
 		DescriptionEditedOn: e.raw.BodyEditedOn,
 		Conversation:        make([]domain.ProductDiscussionContentComment, 0, len(e.raw.Comments)),
 		ConversationTotal:   e.raw.CommentsTotal,
-		FetchedOn:           e.fetchedOn,
+		FetchedOn:           e.version,
 		Stale:               stale,
 	}
 	if e.raw.Body != nil && strings.TrimSpace(*e.raw.Body) != "" {

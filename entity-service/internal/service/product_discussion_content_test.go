@@ -41,10 +41,14 @@ type fakeContentEng struct {
 	gotRepo string
 	gotNum  int
 	gotN    int
+	panicOn any // when set, a call panics with it
 }
 
 func (f *fakeContentEng) GetIssueContent(ctx context.Context, org, owner, repo string, number, comments int) (engineeringentity.IssueContent, error) {
 	f.calls.Add(1)
+	if f.panicOn != nil {
+		panic(f.panicOn)
+	}
 	f.gotOrg, f.gotRepo, f.gotNum, f.gotN = org, repo, number, comments
 	if f.started != nil {
 		f.started <- struct{}{}
@@ -66,12 +70,25 @@ type fakeContentRepo struct {
 	refs     []repository.PortalCommentRef
 	refsErr  error
 	refReads int
+	// clock and skew make the "database clock": the fake Go clock plus skew.
+	clock *fakeClock
+	skew  time.Duration
+}
+
+// dbNow is the database's clock_timestamp() as the fake sees it.
+func (r *fakeContentRepo) dbNow() time.Time {
+	if r.clock == nil {
+		return time.Time{}
+	}
+	return r.clock.now().Add(r.skew)
 }
 
 func (r *fakeContentRepo) ContentLink(context.Context, string) (repository.ProductDiscussionContentLink, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.link, r.linkErr
+	l := r.link
+	l.DBNow = r.dbNow()
+	return l, r.linkErr
 }
 
 func (r *fakeContentRepo) PortalComments(context.Context, string) ([]repository.PortalCommentRef, error) {
@@ -132,6 +149,7 @@ func newContentEnv(ttl time.Duration, capacity int) *contentEnv {
 		refs: []repository.PortalCommentRef{{GitHubCommentID: 12, CommandID: "cmd-1", RequestedBy: "ann@example.com"}},
 	}
 	clock := &fakeClock{t: contentT0.Add(time.Hour)}
+	repo.clock = clock
 	return &contentEnv{svc: newProductDiscussionContentService(eng, repo, internalAccess{}, ttl, clock.now, capacity), eng: eng, repo: repo, clock: clock}
 }
 
