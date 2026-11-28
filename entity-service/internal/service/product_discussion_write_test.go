@@ -49,14 +49,18 @@ type fakeCommandRepo struct {
 	reopens []repository.ReopenInput
 	// beginLeases are the claimed leases BeginAttempt was called with.
 	beginLeases []time.Time
+	// commentErr is what MarkCommentDelivered answers; failedReasons and cancelReasons
+	// are the reasons MarkFailed and MarkCancelled were given.
+	commentErr                   error
+	failedReasons, cancelReasons []string
 }
 
 func newFakeCommandRepo() *fakeCommandRepo {
-	b := "WAITING_ON_CS"
+	b, raw := "WAITING_ON_CS", "WOC"
 	board := 3
 	return &fakeCommandRepo{
 		link: &repository.CommandLink{WorkItemID: pwWI, Owner: "o", Repository: "r", IssueNumber: 5, BoardStatus: &b,
-			GitHubState: "OPEN", LinkState: "ACTIVE", Org: "o", BoardProjectNumber: &board},
+			GitHubState: "OPEN", LinkState: "ACTIVE", Org: "o", BoardProjectNumber: &board, BoardStatusRaw: &raw},
 		cmds: map[string]*repository.GitHubCommand{}, byKey: map[string]string{},
 	}
 }
@@ -81,7 +85,7 @@ func (f *fakeCommandRepo) InsertCommand(_ context.Context, in repository.NewGitH
 	}
 	f.inserts++
 	c := f.add(in.Kind, "PENDING", in.IdempotencyKey)
-	c.Payload, c.RequestedBy = in.Payload, in.RequestedBy
+	c.Payload, c.RequestedBy, c.Expected = in.Payload, in.RequestedBy, in.Expected
 	return *c, false, nil
 }
 func (f *fakeCommandRepo) InsertPortalComment(_ context.Context, in repository.PortalCommentInput) (repository.PortalCommentResult, error) {
@@ -104,7 +108,7 @@ func (f *fakeCommandRepo) InsertReopen(_ context.Context, in repository.ReopenIn
 	f.inserts++
 	f.reopens = append(f.reopens, in)
 	c := f.add(repository.CommandSetState, "PENDING", in.IdempotencyKey)
-	c.Payload, c.RequestedBy = in.StatePayload, in.RequestedBy
+	c.Payload, c.RequestedBy, c.Expected = in.StatePayload, in.RequestedBy, in.StateExpected
 	return *c, false, nil
 }
 func jsonString(s string) string {
@@ -122,12 +126,19 @@ func (f *fakeCommandRepo) ClaimDue(context.Context, int) ([]repository.GitHubCom
 }
 func (f *fakeCommandRepo) MarkDelivered(context.Context, string, int, *int) error { return nil }
 func (f *fakeCommandRepo) MarkCommentDelivered(context.Context, string, int, int64) (bool, error) {
+	if f.commentErr != nil {
+		return false, f.commentErr
+	}
 	return true, nil
 }
-func (f *fakeCommandRepo) MarkFailed(context.Context, string, int, string, *int) error {
+func (f *fakeCommandRepo) MarkFailed(_ context.Context, _ string, _ int, reason string, _ *int) error {
+	f.failedReasons = append(f.failedReasons, reason)
 	return nil
 }
-func (f *fakeCommandRepo) MarkCancelled(context.Context, string, string) error { return nil }
+func (f *fakeCommandRepo) MarkCancelled(_ context.Context, _ string, reason string) error {
+	f.cancelReasons = append(f.cancelReasons, reason)
+	return nil
+}
 func (f *fakeCommandRepo) Reschedule(context.Context, string, int, time.Time, string, *int) error {
 	return nil
 }
@@ -615,5 +626,59 @@ func TestStripPortalAttribution(t *testing.T) {
 				t.Errorf("got %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// A move, close and re-open store what the link looked like when they were requested
+// (GitHub state and board column, as stored then); the worker compares it with GitHub's
+// live state at delivery. A comment stores nothing.
+func TestProductDiscussionWrite_StoresTheExpectedStateAtQueueTime(t *testing.T) {
+	ctx := writeCtx("a@wso2.com")
+	want := func(t *testing.T, got json.RawMessage, state, raw string) {
+		t.Helper()
+		var e struct {
+			GitHubState    *string `json:"githubState"`
+			BoardStatusRaw *string `json:"boardStatusRaw"`
+		}
+		if err := json.Unmarshal(got, &e); err != nil || e.GitHubState == nil || *e.GitHubState != state {
+			t.Fatalf("expected = %s (%v), want githubState %q", got, err, state)
+		}
+		if (raw == "") != (e.BoardStatusRaw == nil) || (raw != "" && *e.BoardStatusRaw != raw) {
+			t.Errorf("expected = %s, want boardStatusRaw %q", got, raw)
+		}
+	}
+
+	f := newFakeCommandRepo() // OPEN, board column "WOC"
+	cmd, _, err := newWriteSvc(f).SetBoardStatus(ctx, pwWI, "", domain.SetProductDiscussionBoardStatusRequest{Status: domain.ProductDiscussionBoardStatusWaitingOnProductTeam})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, f.cmds[cmd.ID].Expected, "OPEN", "WOC")
+
+	f = newFakeCommandRepo()
+	cmd, _, err = newWriteSvc(f).Close(ctx, pwWI, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, f.cmds[cmd.ID].Expected, "OPEN", "WOC")
+
+	f = newFakeCommandRepo()
+	f.link.GitHubState, f.link.BoardStatusRaw = "CLOSED", nil
+	cmd, _, err = newWriteSvc(f).Reopen(ctx, pwWI, "", domain.ReopenProductDiscussionRequest{Reason: "why"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want(t, f.cmds[cmd.ID].Expected, "CLOSED", "")
+	if len(f.reopens) != 1 || len(f.reopens[0].StateExpected) == 0 {
+		t.Errorf("InsertReopen input = %+v", f.reopens)
+	}
+
+	f = newFakeCommandRepo()
+	res, _, err := newWriteSvc(f).AddComment(ctx, pwWI, "", domain.AddProductDiscussionCommentRequest{Body: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.cmds[res.Command.ID].Expected; len(got) != 0 {
+		t.Errorf("a comment stored expected = %s", got)
 	}
 }

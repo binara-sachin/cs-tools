@@ -18,10 +18,14 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/engineeringentity"
+	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 )
 
 // stateEngineering records the issue-state calls and answers with state.
@@ -29,6 +33,15 @@ type stateEngineering struct {
 	ProductDiscussionCommandEngineering
 	closes, reopens int
 	state           string
+	// live is the issue's state GetIssueDetail reports ("" = unknown); liveErr fails it.
+	live    string
+	liveErr error
+	reads   int
+}
+
+func (s *stateEngineering) GetIssueDetail(context.Context, string, string, string, int) (engineeringentity.IssueDetail, error) {
+	s.reads++
+	return engineeringentity.IssueDetail{State: s.live}, s.liveErr
 }
 
 func (s *stateEngineering) CloseIssue(context.Context, string, string, string, int, string) (engineeringentity.IssueState, error) {
@@ -81,10 +94,12 @@ func TestSetState_DispatchesOnThePayloadState(t *testing.T) {
 	}
 }
 
-// countingEngineering fails the test if the worker calls out.
+// countingEngineering answers the live board read with history and counts the writes.
 type countingEngineering struct {
 	ProductDiscussionCommandEngineering
-	updates int
+	updates, historyReads int
+	history               []engineeringentity.ProjectStatusHistory
+	historyErr            error
 }
 
 func (c *countingEngineering) UpdateProjectItemStatus(context.Context, string, int, int64, int64, string) error {
@@ -92,36 +107,189 @@ func (c *countingEngineering) UpdateProjectItemStatus(context.Context, string, i
 	return nil
 }
 
-// F-041: a retry whose earlier attempt already moved the card (the webhook has since stored the
-// new board status) is delivered, not cancelled as "left WOC".
-func TestSetBoardStatus_RetryAfterAmbiguousSuccessRecordsDelivered(t *testing.T) {
+func (c *countingEngineering) GetProjectStatusHistory(context.Context, string, string, string, int) ([]engineeringentity.ProjectStatusHistory, error) {
+	c.historyReads++
+	return c.history, c.historyErr
+}
+
+func (c *countingEngineering) ListProjectFields(context.Context, string, int) ([]engineeringentity.ProjectField, error) {
+	return []engineeringentity.ProjectField{{ID: 11, Name: "Status", DataType: "single_select",
+		Options: []engineeringentity.ProjectFieldOption{{ID: "o1", Name: "WOC"}, {ID: "o2", Name: "WOW"}}}}, nil
+}
+
+// boardAt is the live status history of an issue on board 3 (the fake link's board) in
+// column col ("" = the card has no status).
+func boardAt(project int, col string) []engineeringentity.ProjectStatusHistory {
+	h := engineeringentity.ProjectStatusHistory{ProjectNumber: project, ItemID: "77"}
+	if col != "" {
+		h.CurrentStatus = &col
+	}
+	return []engineeringentity.ProjectStatusHistory{h}
+}
+
+// The move reads the live column before it writes (the stored copy may be behind): in the
+// target column it is delivered without a write, after a newer change on GitHub it is
+// cancelled as superseded, otherwise it is performed. A command without an expectation (an
+// older row) only gets the "already there" check. The stored board status no longer decides.
+func TestSetBoardStatus_LiveColumn(t *testing.T) {
+	woc := `{"githubState":"OPEN","boardStatusRaw":"WOC"}`
+	for name, tc := range map[string]struct {
+		history   []engineeringentity.ProjectStatusHistory
+		expected  string
+		stored    string // stored board_status of the link
+		delivered bool
+		cancel    string // substring of the cancel reason
+		updates   int
+	}{
+		"already in the target column":      {history: boardAt(3, "WOW"), expected: woc, stored: "WAITING_ON_CS", delivered: true},
+		"target compared loosely":           {history: boardAt(3, " wow "), expected: woc, stored: "WAITING_ON_CS", delivered: true},
+		"in the expected column":            {history: boardAt(3, "WOC"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"expected compared loosely":         {history: boardAt(3, " woc"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"moved elsewhere on GitHub":         {history: boardAt(3, "In Review"), expected: woc, stored: "WAITING_ON_CS", cancel: `"In Review"`},
+		"moved to no status":                {history: boardAt(3, ""), expected: woc, stored: "WAITING_ON_CS", cancel: `"no status"`},
+		"no expectation: performed":         {history: boardAt(3, "In Review"), expected: "", stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"no expectation: target is a no-op": {history: boardAt(3, "WOW"), expected: "", stored: "WAITING_ON_CS", delivered: true},
+		"stored copy no longer decides":     {history: boardAt(3, "WOC"), expected: woc, stored: "IN_PROGRESS", delivered: true, updates: 1},
+		"not on the tracking board":         {history: boardAt(9, "In Review"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"no board entry at all":             {history: nil, expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"expected without a column":         {history: boardAt(3, "In Review"), expected: `{"githubState":"OPEN","boardStatusRaw":null}`, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCommandRepo()
+			f.link.BoardStatus = &tc.stored
+			item := "77"
+			f.link.BoardItemID = &item
+			eng := &countingEngineering{history: tc.history}
+			w := NewProductDiscussionCommandWorker(f, eng, time.Second)
+			cmd := f.add("SET_BOARD_STATUS", "PENDING", "")
+			if tc.expected != "" {
+				cmd.Expected = json.RawMessage(tc.expected)
+			}
+			out := w.setBoardStatus(context.Background(), *cmd, &attemptState{})
+			if out.delivered != tc.delivered || (tc.cancel == "") != (out.cancel == "") || !strings.Contains(out.cancel, tc.cancel) {
+				t.Fatalf("outcome = %+v, want delivered=%v cancel~%q", out, tc.delivered, tc.cancel)
+			}
+			if out.cancel != "" && !strings.HasPrefix(out.cancel, "The card was moved on GitHub to ") {
+				t.Errorf("cancel reason = %q", out.cancel)
+			}
+			if eng.updates != tc.updates {
+				t.Errorf("writes = %d, want %d", eng.updates, tc.updates)
+			}
+			if eng.historyReads != 1 || len(f.beginLeases) != 1 {
+				t.Errorf("live reads = %d, attempts begun = %d, want 1 and 1 (the read counts as an attempt)", eng.historyReads, len(f.beginLeases))
+			}
+		})
+	}
+}
+
+// A failed live read is handled like a failed write: counted as an attempt, classified
+// (retryable here), and nothing is written.
+func TestSetBoardStatus_LiveReadFailureIsAnAttempt(t *testing.T) {
 	f := newFakeCommandRepo()
-	moved := "WAITING_ON_PRODUCT_TEAM"
-	f.link.BoardStatus = &moved
+	eng := &countingEngineering{historyErr: &engineeringentity.Error{StatusCode: 500}}
+	w := NewProductDiscussionCommandWorker(f, eng, time.Second)
+	cmd := f.add("SET_BOARD_STATUS", "PENDING", "")
+	st := &attemptState{}
+	out := w.setBoardStatus(context.Background(), *cmd, st)
+	if out.err == nil || out.delivered || out.cancel != "" || eng.updates != 0 || st.attempts != 1 || !st.counted {
+		t.Fatalf("outcome = %+v updates=%d attempts=%d", out, eng.updates, st.attempts)
+	}
+	if cl := classifyCommandError(out.err); cl.permanent {
+		t.Errorf("a 500 on the live read is permanent: %+v", cl)
+	}
+	// A permanent GitHub answer (404 with the GitHub header) fails like a write would.
+	eng.historyErr = &engineeringentity.Error{StatusCode: 502, GitHubStatus: 404}
+	out = w.setBoardStatus(context.Background(), *cmd, &attemptState{})
+	if cl := classifyCommandError(out.err); !cl.permanent {
+		t.Errorf("a GitHub 404 on the live read is not permanent: %+v", cl)
+	}
+}
+
+// An inactive link cancels the move before any read; no tracking board fails it.
+func TestSetBoardStatus_NoReadWhenTheLinkIsInactiveOrUnmapped(t *testing.T) {
+	f := newFakeCommandRepo()
 	eng := &countingEngineering{}
 	w := NewProductDiscussionCommandWorker(f, eng, time.Second)
 	cmd := f.add("SET_BOARD_STATUS", "PENDING", "")
-	cmd.DeliveryAttempted, cmd.Attempts = true, 1
+	f.link.LinkState = "DELETED"
+	if out := w.setBoardStatus(context.Background(), *cmd, &attemptState{}); out.cancel != reasonLeftWOC {
+		t.Errorf("inactive: %+v", out)
+	}
+	f.link.LinkState, f.link.BoardProjectNumber = "ACTIVE", nil
+	if out := w.setBoardStatus(context.Background(), *cmd, &attemptState{}); out.fail != reasonNoBoard {
+		t.Errorf("no board: %+v", out)
+	}
+	if eng.historyReads != 0 || len(f.beginLeases) != 0 {
+		t.Errorf("reads = %d begins = %d, want none", eng.historyReads, len(f.beginLeases))
+	}
+}
 
-	out := w.setBoardStatus(context.Background(), *cmd, &attemptState{attempts: cmd.Attempts})
-	if !out.delivered || out.cancel != "" {
-		t.Fatalf("outcome = %+v, want delivered", out)
-	}
-	if eng.updates != 0 || len(f.beginLeases) != 0 {
-		t.Errorf("the retry called out again: updates=%d begins=%d", eng.updates, len(f.beginLeases))
+// Close and re-open read the live issue state first: already where the command puts it is
+// delivered without a write; a failed read is retried.
+func TestSetState_LiveState(t *testing.T) {
+	for name, tc := range map[string]struct {
+		payload         string
+		live            string
+		closes, reopens int
+	}{
+		"close, already closed": {payload: `{"state":"closed"}`, live: "closed"},
+		"close, closed (case)":  {payload: `{"state":"closed"}`, live: "CLOSED"},
+		"close, open":           {payload: `{"state":"closed"}`, live: "open", closes: 1},
+		"reopen, already open":  {payload: `{"state":"open"}`, live: "open"},
+		"reopen, closed":        {payload: `{"state":"open"}`, live: "closed", reopens: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCommandRepo()
+			// The stored copy says the opposite: only the live state counts.
+			f.link.GitHubState = map[string]string{"open": "CLOSED", "closed": "OPEN"}[strings.ToLower(tc.live)]
+			eng := &stateEngineering{live: tc.live, state: strings.ToLower(tc.live)}
+			if tc.closes == 1 {
+				eng.state = "closed"
+			}
+			if tc.reopens == 1 {
+				eng.state = "open"
+			}
+			w := NewProductDiscussionCommandWorker(f, eng, time.Second)
+			cmd := f.add("SET_STATE", "PENDING", "")
+			cmd.Payload = []byte(tc.payload)
+			out := w.setState(context.Background(), *cmd, &attemptState{})
+			if !out.delivered || eng.closes != tc.closes || eng.reopens != tc.reopens || eng.reads != 1 || len(f.beginLeases) != 1 {
+				t.Errorf("outcome = %+v closes=%d reopens=%d reads=%d begins=%d", out, eng.closes, eng.reopens, eng.reads, len(f.beginLeases))
+			}
+		})
 	}
 
-	// No recorded attempt: someone else moved the issue, the command is cancelled.
-	cmd.DeliveryAttempted = false
-	if out := w.setBoardStatus(context.Background(), *cmd, &attemptState{}); out.cancel != reasonLeftWOC || out.delivered {
-		t.Errorf("without an attempt: outcome = %+v, want cancel %q", out, reasonLeftWOC)
+	f := newFakeCommandRepo()
+	eng := &stateEngineering{liveErr: &engineeringentity.Error{StatusCode: 503}}
+	w := NewProductDiscussionCommandWorker(f, eng, time.Second)
+	cmd := f.add("SET_STATE", "PENDING", "")
+	cmd.Payload = []byte(`{"state":"closed"}`)
+	st := &attemptState{}
+	out := w.setState(context.Background(), *cmd, st)
+	if out.err == nil || eng.closes != 0 || st.attempts != 1 || classifyCommandError(out.err).permanent {
+		t.Errorf("failed live read: outcome %+v closes=%d attempts=%d", out, eng.closes, st.attempts)
 	}
-	// An attempt, but the issue sits on another status than the command's target.
-	other := "IN_PROGRESS"
-	f.link.BoardStatus = &other
-	cmd.DeliveryAttempted = true
-	if out := w.setBoardStatus(context.Background(), *cmd, &attemptState{attempts: 1}); out.cancel != reasonLeftWOC || out.delivered {
-		t.Errorf("another status: outcome = %+v, want cancel %q", out, reasonLeftWOC)
+}
+
+// A posted comment whose id another command already carries fails permanently with a fixed
+// reason (no body): visible with Retry, never retried by itself.
+func TestRecord_CommentIDAlreadyRecordedFailsTheCommand(t *testing.T) {
+	f := newFakeCommandRepo()
+	f.commentErr = repository.ErrGitHubCommentRecorded
+	w := NewProductDiscussionCommandWorker(f, nil, time.Second)
+	cmd := f.add("ADD_COMMENT", "PENDING", "")
+	w.record(context.Background(), *cmd, &attemptState{attempts: 1, counted: true}, outcome{delivered: true, commentID: 777})
+	if len(f.failedReasons) != 1 || f.failedReasons[0] != "the GitHub comment was already recorded for another portal comment" {
+		t.Errorf("failed reasons = %v", f.failedReasons)
+	}
+	if len(f.cancelReasons) != 0 {
+		t.Errorf("cancelled: %v", f.cancelReasons)
+	}
+	// Any other recording error leaves the row for the next claim (no failure recorded).
+	f.failedReasons, f.commentErr = nil, errors.New("boom")
+	w.record(context.Background(), *cmd, &attemptState{attempts: 1, counted: true}, outcome{delivered: true, commentID: 777})
+	if len(f.failedReasons) != 0 {
+		t.Errorf("a database error failed the command: %v", f.failedReasons)
 	}
 }
 

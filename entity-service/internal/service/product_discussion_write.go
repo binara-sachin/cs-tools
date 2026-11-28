@@ -243,6 +243,14 @@ func checkReopen(l *repository.CommandLink) error {
 // when the payload is empty, unparseable or has none (old rows always meant close).
 func setStatePayloadState(payload []byte) string { return repository.SetStatePayloadState(payload) }
 
+// commandExpected is what a move, close or re-open expects GitHub to look like when it is
+// delivered: the link's GitHub state and board column as stored now. The worker compares
+// the live column with it and gives way to a newer change made on GitHub.
+func commandExpected(l *repository.CommandLink) json.RawMessage {
+	b, _ := json.Marshal(map[string]any{"githubState": l.GitHubState, "boardStatusRaw": l.BoardStatusRaw})
+	return b
+}
+
 // insert queues a move or close; ErrCommandPending is the 409 command_pending.
 func (s *productDiscussionWriteService) insert(ctx context.Context, in repository.NewGitHubCommand) (domain.GitHubCommand, bool, error) {
 	c, existed, err := s.repo.InsertCommand(ctx, in)
@@ -284,6 +292,7 @@ func (s *productDiscussionWriteService) SetBoardStatus(ctx context.Context, work
 	payload, _ := json.Marshal(map[string]string{"status": domain.ProductDiscussionBoardStatusWaitingOnProductTeam, "rawStatus": "WOW"})
 	return s.insert(ctx, repository.NewGitHubCommand{
 		WorkItemID: workItemID, Kind: repository.CommandSetBoardStatus, Payload: payload, IdempotencyKey: key, RequestedBy: email,
+		Expected: commandExpected(l),
 	})
 }
 
@@ -313,6 +322,7 @@ func (s *productDiscussionWriteService) Close(ctx context.Context, workItemID, k
 	payload, _ := json.Marshal(map[string]string{"state": "closed", "stateReason": "completed"})
 	c, existed, err := s.repo.InsertCommand(ctx, repository.NewGitHubCommand{
 		WorkItemID: workItemID, Kind: repository.CommandSetState, Payload: payload, IdempotencyKey: key, RequestedBy: email,
+		Expected: commandExpected(l),
 	})
 	switch {
 	case errors.Is(err, repository.ErrCommandPending):
@@ -368,7 +378,7 @@ func (s *productDiscussionWriteService) Reopen(ctx context.Context, workItemID, 
 	payload, _ := json.Marshal(map[string]string{"state": "open", "stateReason": "reopened"})
 	c, existed, err := s.repo.InsertReopen(ctx, repository.ReopenInput{
 		WorkItemID: workItemID, Text: text, GitHubBody: productDiscussionCommentBody(name, text),
-		StatePayload: payload, IdempotencyKey: key, RequestedBy: email,
+		StatePayload: payload, StateExpected: commandExpected(l), IdempotencyKey: key, RequestedBy: email,
 	})
 	switch {
 	case errors.Is(err, repository.ErrCommandPending):

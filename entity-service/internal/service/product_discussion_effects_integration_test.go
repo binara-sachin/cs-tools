@@ -245,6 +245,7 @@ func TestProductDiscussionEffectsIntegration_PortalReopenDeliveredThenWebhook(t 
 	}
 
 	eng := newPwcEng(t)
+	eng.on("GET", pwcDetail, answer(200, `{"id":1,"nodeId":"I","number":1,"title":"t","state":"closed"}`))
 	eng.on("PATCH", pwcIssue, answer(200, `{"id":1,"nodeId":"I","number":1,"state":"open","stateReason":"reopened"}`))
 	eng.on("POST", pwcComments, answer(201, `{"id":9001,"nodeId":"IC","body":"x","createdAt":"2026-11-17T06:00:00Z","updatedAt":"2026-11-17T06:00:01Z"}`))
 	cmds := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
@@ -269,9 +270,16 @@ func TestProductDiscussionEffectsIntegration_PortalReopenDeliveredThenWebhook(t 
 	if n := e.count(`SELECT count(*) FROM github_issue_link WHERE work_item_id = $1::uuid AND github_state = 'CLOSED'`, e.wi1); n != 1 {
 		t.Fatal("the stored GitHub state changed before GitHub confirmed")
 	}
-	// Both are due now (the comment one second later than the state command).
+	// Both are due now; the state command goes first and the reason comment waits for it
+	// (one run each).
 	if _, err := e.pool.Exec(e.ctx, `UPDATE github_command SET next_attempt_on = NOW() - interval '1 second' WHERE work_item_id = $1::uuid`, e.wi1); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := worker.RunOnce(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if eng.count("POST", pwcComments) != 0 {
+		t.Fatal("the reason comment was delivered before the re-open")
 	}
 	if _, err := worker.RunOnce(e.ctx); err != nil {
 		t.Fatal(err)

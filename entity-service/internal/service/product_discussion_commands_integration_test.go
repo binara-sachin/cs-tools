@@ -113,6 +113,8 @@ func answer(status int, body string, headers ...string) http.HandlerFunc {
 const (
 	pwcIssue    = "/orgs/example-org/repos/example-org/example-repo/issues/1"
 	pwcComments = pwcIssue + "/comments"
+	pwcDetail   = "/orgs/example-org/repos/example-org/example-repo/issue-details/1"
+	pwcHistory  = pwcIssue + "/project-status-history"
 	pwcFields   = "/orgs/example-org/projects/1/fields"
 	pwcItems    = "/orgs/example-org/projects/1/items-with-content"
 )
@@ -138,6 +140,31 @@ func (e *pwcEnv) exec(sql string, args ...any) {
 	if _, err := e.pool.Exec(context.Background(), sql, args...); err != nil {
 		e.t.Fatalf("exec %.60s: %v", sql, err)
 	}
+}
+
+// live answers the worker's live reads: the issue's state ("open"/"closed") and its card's
+// column on the tracking board (project 1; "" = the issue is not on that board).
+func (e *pwcEnv) live(state, column string) {
+	e.eng.on("GET", pwcDetail, answer(200, `{"id":1,"nodeId":"I","number":1,"title":"t","state":"`+state+`"}`))
+	hist := `[]`
+	if column != "" {
+		hist = `[{"projectNumber":1,"itemId":"77","isArchived":false,"currentStatus":"` + column + `","changes":[]}]`
+	}
+	e.eng.on("GET", pwcHistory, answer(200, hist))
+}
+
+// enqueueExpecting queues a command with the expected column stored.
+func (e *pwcEnv) enqueueExpecting(kind, expected string) repository.GitHubCommand {
+	e.t.Helper()
+	payload := map[string]string{
+		repository.CommandSetBoardStatus: `{"status":"WAITING_ON_PRODUCT_TEAM","rawStatus":"WOW"}`,
+		repository.CommandSetState:       `{"state":"closed","stateReason":"completed"}`,
+	}[kind]
+	c, _, err := e.repo.InsertCommand(e.ctx, repository.NewGitHubCommand{WorkItemID: e.wi1, Kind: kind, Payload: json.RawMessage(payload), RequestedBy: "a@wso2.com", Expected: json.RawMessage(expected)})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return c
 }
 
 func (e *pwcEnv) waitingOnCS() {
@@ -364,6 +391,8 @@ func TestProductDiscussionCommands_PermanentAndRetryableFailures(t *testing.T) {
 	if r := e.row(res.Command.ID); r.status != "PENDING" {
 		t.Errorf("403 with Retry-After: %+v", r)
 	}
+	// A rescheduled comment holds back the younger ones of its discussion: settle them.
+	e.exec(`UPDATE github_command SET status = 'CANCELLED' WHERE work_item_id = $1::uuid AND status = 'PENDING'`, e.wi1)
 	res = e.comment("403 plain")
 	e.eng.on("POST", pwcComments, answer(502, "", "X-GitHub-Status", "403"))
 	e.run()
@@ -399,20 +428,80 @@ func TestProductDiscussionCommands_GivesUpAfter24Hours(t *testing.T) {
 	}
 }
 
-func TestProductDiscussionCommands_BoardMoveCancelledWhenTheIssueLeftWOC(t *testing.T) {
+func TestProductDiscussionCommands_BoardMoveCancelledWhenTheLinkIsInactive(t *testing.T) {
 	e := pwcSetup(t)
-	c := e.enqueue(repository.CommandSetBoardStatus) // board_status is NULL
-	e.run()
-	if r := e.row(c.ID); r.status != "CANCELLED" || r.lastError != "issue left WOC before delivery" || e.eng.total() != 0 {
-		t.Fatalf("row = %+v calls=%d", r, e.eng.total())
-	}
-	// A link that is no longer active.
 	e.waitingOnCS()
 	e.exec(`UPDATE github_issue_link SET link_state = 'DELETED' WHERE work_item_id = $1::uuid`, e.wi1)
-	c = e.enqueue(repository.CommandSetBoardStatus)
+	c := e.enqueue(repository.CommandSetBoardStatus)
 	e.run()
-	if r := e.row(c.ID); r.status != "CANCELLED" {
-		t.Fatalf("inactive link: %+v", r)
+	if r := e.row(c.ID); r.status != "CANCELLED" || r.lastError != "issue left WOC before delivery" || e.eng.total() != 0 {
+		t.Fatalf("inactive link: %+v calls=%d", r, e.eng.total())
+	}
+}
+
+// The move decides on GitHub's live column. Moved on GitHub after it was requested: CANCELLED
+// as superseded (the live column named, nothing else), no write. Already in the target
+// column: DELIVERED, no write. The reason reaches the user through commands[].lastError.
+func TestProductDiscussionCommands_BoardMoveSupersededByAChangeOnGitHub(t *testing.T) {
+	e := pwcSetup(t)
+	e.waitingOnCS()
+	e.exec(`UPDATE github_issue_link SET board_item_id = '77' WHERE work_item_id = $1::uuid`, e.wi1)
+	e.live("open", "In Review")
+	e.eng.on("GET", pwcFields, answer(200, pwcFieldsAnswer))
+	e.eng.on("PATCH", "/orgs/example-org/projects/1/items/77", answer(200, `{}`))
+	c := e.enqueueExpecting(repository.CommandSetBoardStatus, `{"githubState":"OPEN","boardStatusRaw":"WOC"}`)
+	e.run()
+	r := e.row(c.ID)
+	if r.status != "CANCELLED" || r.lastError != `The card was moved on GitHub to "In Review" after this action was requested.` || r.attempts != 1 {
+		t.Fatalf("superseded: %+v", r)
+	}
+	if e.eng.count("PATCH", "/orgs/example-org/projects/1/items/77") != 0 || e.eng.count("GET", pwcFields) != 0 {
+		t.Error("a superseded move wrote to GitHub")
+	}
+	// The user sees the reason: the cancelled command is listed with it.
+	cmds, err := e.repo.ListForWorkItem(e.ctx, e.wi1)
+	if err != nil || len(cmds) == 0 || cmds[0].Domain().LastError == nil || *cmds[0].Domain().LastError != r.lastError {
+		t.Errorf("listed commands = %+v (%v)", cmds, err)
+	}
+
+	// Already in the target column: delivered, no write.
+	e.live("open", "WOW")
+	c2 := e.enqueueExpecting(repository.CommandSetBoardStatus, `{"githubState":"OPEN","boardStatusRaw":"WOC"}`)
+	e.run()
+	if r := e.row(c2.ID); r.status != "DELIVERED" || e.eng.count("PATCH", "/orgs/example-org/projects/1/items/77") != 0 {
+		t.Fatalf("already in WOW: %+v", r)
+	}
+
+	// An older row (no expectation) is performed whatever the live column.
+	e.live("open", "In Review")
+	c3 := e.enqueue(repository.CommandSetBoardStatus)
+	e.run()
+	if r := e.row(c3.ID); r.status != "DELIVERED" || e.eng.count("PATCH", "/orgs/example-org/projects/1/items/77") != 1 {
+		t.Fatalf("no expectation: %+v", r)
+	}
+}
+
+// A failed live read is retried like a failed write, and writes nothing.
+func TestProductDiscussionCommands_LiveReadFailureIsRetried(t *testing.T) {
+	e := pwcSetup(t)
+	e.waitingOnCS()
+	e.eng.on("GET", pwcHistory, answer(503, "unavailable"))
+	c := e.enqueueExpecting(repository.CommandSetBoardStatus, `{"githubState":"OPEN","boardStatusRaw":"WOC"}`)
+	e.run()
+	r := e.row(c.ID)
+	if r.status != "PENDING" || r.attempts != 1 || r.lastError == "" || !r.next.After(time.Now()) {
+		t.Fatalf("board read: %+v", r)
+	}
+	if e.eng.total() != 1 {
+		t.Errorf("calls after a failed read = %d, want only the read", e.eng.total())
+	}
+
+	e2 := pwcSetup(t)
+	e2.eng.on("GET", pwcDetail, answer(502, "", "X-GitHub-Status", "404"))
+	c2 := e2.enqueue(repository.CommandSetState)
+	e2.run()
+	if r := e2.row(c2.ID); r.status != "FAILED" || r.attempts != 1 || e2.eng.count("PATCH", pwcIssue) != 0 {
+		t.Fatalf("a permanent live read: %+v", r)
 	}
 }
 
@@ -423,6 +512,7 @@ func TestProductDiscussionCommands_BoardMoveFindsItemAndCachesTheOption(t *testi
 	e := pwcSetup(t)
 	e.waitingOnCS()
 	e.exec(`UPDATE github_issue_link SET board_item_id = NULL WHERE work_item_id = $1::uuid`, e.wi1)
+	e.live("open", "WOC")
 	e.eng.on("GET", pwcFields, answer(200, pwcFieldsAnswer))
 	e.eng.on("GET", pwcItems, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("after") == "" {
@@ -465,6 +555,7 @@ func TestProductDiscussionCommands_BoardMoveRefreshesTheOptionOnAMissOnce(t *tes
 	e := pwcSetup(t)
 	e.waitingOnCS()
 	e.exec(`UPDATE github_issue_link SET board_item_id = '77' WHERE work_item_id = $1::uuid`, e.wi1)
+	e.live("open", "WOC")
 	n := 0
 	e.eng.on("GET", pwcFields, func(w http.ResponseWriter, _ *http.Request) {
 		n++
@@ -485,6 +576,7 @@ func TestProductDiscussionCommands_BoardMoveRefreshesTheOptionOnAMissOnce(t *tes
 	e2 := pwcSetup(t)
 	e2.waitingOnCS()
 	e2.exec(`UPDATE github_issue_link SET board_item_id = '77' WHERE work_item_id = $1::uuid`, e2.wi1)
+	e2.live("open", "WOC")
 	e2.eng.on("GET", pwcFields, answer(200, `[{"id":11,"name":"Status","dataType":"single_select","options":[{"id":"o1","name":"WOC"}]}]`))
 	c2 := e2.enqueue(repository.CommandSetBoardStatus)
 	e2.run()
@@ -502,6 +594,7 @@ func TestProductDiscussionCommands_BoardMoveItemNotOnTheBoard(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := pwcSetup(t)
 			e.waitingOnCS()
+			e.live("open", "") // not on the tracking board: the live checks are skipped
 			e.eng.on("GET", pwcFields, answer(200, pwcFieldsAnswer))
 			e.eng.on("GET", pwcItems, answer(200, items))
 			c := e.enqueue(repository.CommandSetBoardStatus)
@@ -515,6 +608,7 @@ func TestProductDiscussionCommands_BoardMoveItemNotOnTheBoard(t *testing.T) {
 
 func TestProductDiscussionCommands_Close(t *testing.T) {
 	e := pwcSetup(t)
+	e.live("open", "")
 	e.eng.on("PATCH", pwcIssue, answer(200, `{"id":1,"nodeId":"I","number":1,"state":"closed","stateReason":"completed"}`))
 	c := e.enqueue(repository.CommandSetState)
 	e.run()
@@ -748,6 +842,7 @@ func TestProductDiscussionCommands_BoardMoveDropsCachedIdsOnGitHub422(t *testing
 	e := pwcSetup(t)
 	e.waitingOnCS()
 	e.exec(`UPDATE github_issue_link SET board_item_id = '77' WHERE work_item_id = $1::uuid`, e.wi1)
+	e.live("open", "WOC")
 	n := 0
 	e.eng.on("GET", pwcFields, func(w http.ResponseWriter, _ *http.Request) {
 		n++
@@ -851,5 +946,83 @@ func TestProductDiscussionCommands_DetailListsPendingCommentsOldestFirst(t *test
 	e.exec(`UPDATE github_command SET payload = jsonb_build_object('body', 'legacy body') WHERE id = $1::uuid`, pending.Command.ID)
 	if d, err = pdRepo.GetDetail(e.ctx, e.wi1); err != nil || d.PendingComments[0].Body != "legacy body" {
 		t.Errorf("legacy row: %+v %v", d.PendingComments, err)
+	}
+}
+
+// Close and re-open read the live issue state: already there is DELIVERED with no write; a
+// re-open of a closed issue is performed.
+func TestProductDiscussionCommands_CloseAndReopenSkipTheWriteWhenAlreadyThere(t *testing.T) {
+	e := pwcSetup(t)
+	e.live("closed", "")
+	c := e.enqueueExpecting(repository.CommandSetState, `{"githubState":"OPEN","boardStatusRaw":null}`)
+	e.run()
+	if r := e.row(c.ID); r.status != "DELIVERED" || r.attempts != 1 || e.eng.count("PATCH", pwcIssue) != 0 {
+		t.Fatalf("already closed: %+v patches=%d", r, e.eng.count("PATCH", pwcIssue))
+	}
+	if !e.contentChanged() {
+		t.Error("content_changed_on not stamped")
+	}
+
+	// Re-open of an issue that is open already: no write.
+	e.live("open", "")
+	reopen := func(key string) repository.GitHubCommand {
+		st, _, err := e.repo.InsertReopen(e.ctx, repository.ReopenInput{
+			WorkItemID: e.wi1, Text: "why", GitHubBody: "**A** (CS) wrote:\n\nwhy", StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`),
+			StateExpected: json.RawMessage(`{"githubState":"CLOSED","boardStatusRaw":null}`), IdempotencyKey: key, RequestedBy: "a@wso2.com",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	st := reopen("rk-1")
+	e.eng.on("POST", pwcComments, answer(201, `{"id":901,"nodeId":"IC","body":"x","createdAt":"2026-11-19T10:00:00Z","updatedAt":"2026-11-19T10:00:00Z"}`))
+	e.run() // the state command (older) first
+	if r := e.row(st.ID); r.status != "DELIVERED" || e.eng.count("PATCH", pwcIssue) != 0 {
+		t.Fatalf("already open: %+v", r)
+	}
+	if e.eng.count("POST", pwcComments) != 0 {
+		t.Error("the reason comment was delivered in the same run as its state command")
+	}
+	e.run() // then the comment
+	if e.eng.count("POST", pwcComments) != 1 {
+		t.Errorf("reason comment posts = %d", e.eng.count("POST", pwcComments))
+	}
+
+	// Closed on GitHub: the re-open is performed, before its comment.
+	e.live("closed", "")
+	e.eng.on("PATCH", pwcIssue, answer(200, `{"id":1,"nodeId":"I","number":1,"state":"open","stateReason":"reopened"}`))
+	st = reopen("rk-2")
+	e.run()
+	if r := e.row(st.ID); r.status != "DELIVERED" || e.eng.count("PATCH", pwcIssue) != 1 || !strings.Contains(e.eng.bodyOf("PATCH", pwcIssue), `"state":"open"`) {
+		t.Fatalf("closed on GitHub: %+v body=%s", r, e.eng.bodyOf("PATCH", pwcIssue))
+	}
+}
+
+// One GitHub comment belongs to one command: when the comment the worker just posted already
+// has its id on another command, the command FAILS (permanent, visible with Retry) with a fixed
+// reason and keeps its text; nothing is retried by itself.
+func TestProductDiscussionCommands_PostedCommentIDRecordedElsewhereFailsTheCommand(t *testing.T) {
+	e := pwcSetup(t)
+	const taken = 4040777
+	e.exec(`INSERT INTO github_command (work_item_id, kind, payload, status, requested_by, github_comment_id, delivered_on)
+		VALUES ($1::uuid, 'ADD_COMMENT', '{}'::jsonb, 'DELIVERED', 'a@wso2.com', $2, NOW())`, e.wi1, taken)
+	res := e.comment("same text")
+	e.eng.on("POST", pwcComments, answer(201, `{"id":4040777,"nodeId":"IC_1","body":"x","createdAt":"2026-11-19T10:00:00Z","updatedAt":"2026-11-19T10:00:01Z"}`))
+	e.run()
+	r := e.row(res.Command.ID)
+	if r.status != "FAILED" || r.attempts != 1 || r.lastError != "the GitHub comment was already recorded for another portal comment" {
+		t.Fatalf("row = %+v", r)
+	}
+	if body, text, _ := e.payloadHas(res.Command.ID); !body || !text {
+		t.Errorf("a FAILED comment lost its payload: body=%v text=%v", body, text)
+	}
+	if got := e.githubID(res.Command.ID); got != nil {
+		t.Errorf("github_comment_id = %v, want none", *got)
+	}
+	// Not retried by itself.
+	e.run()
+	if e.eng.count("POST", pwcComments) != 1 {
+		t.Errorf("posts = %d, want 1", e.eng.count("POST", pwcComments))
 	}
 }

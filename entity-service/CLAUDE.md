@@ -13458,7 +13458,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`, `not_closed`, `discussion_closed`, `not_failed`) or 400 `unsupported_status`.
   `POST /product-work-items/{id}/reopen` `{reason}` (1-60000 chars) queues SET_STATE `{"state":"open","stateReason":"reopened"}`
   plus the reason as an ADD_COMMENT command (text `Re-opened from the CSM portal. Reason:` + blank line + reason; no comment row), in one transaction
-  (`InsertReopen`; the comment command is due 1 s after the state command). It needs the stored GitHub state CLOSED (else 409
+  (`InsertReopen`; the state command is inserted first, so it is the older of the two by `(created_on, id)` and is delivered first). It needs the stored GitHub state CLOSED (else 409
   `not_closed`). Comments are refused with 409 `discussion_closed` while the stored GitHub state is CLOSED (replays of an
   earlier key and retries of comments queued before the close are not). A pending close blocks a re-open and the reverse
   (409 `command_pending`); the worker reads a SET_STATE payload's state, empty or missing meaning closed.
@@ -13474,8 +13474,22 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   `Config.GitInternalsServed`, the predicate `routes.go` uses; `GIT_INTERNALS_COMMAND_INTERVAL`, default 10s) claims due
   PENDING rows `FOR UPDATE SKIP LOCKED` with a 5-minute lease and writes the attempt count before the first call (so a crash
   mid-call leaves `attempts > 0`, which makes an ADD_COMMENT first look for its own body among the issue's comments since
-  `created_on` instead of posting twice). Re-checks before calling: a move needs link ACTIVE and stored status
-  WAITING_ON_CS (else CANCELLED "issue left WOC before delivery"); a close or comment needs an ACTIVE link (else CANCELLED).
+  `created_on` instead of posting twice). **Order:** a command is claimable only when no OLDER command of its work item is PENDING
+  (`(created_on, id)` smaller; `id` is a uuidv7, so a re-open's two commands inserted together are ordered state first). An older
+  command in backoff or holding a lease holds the younger ones back; FAILED, CANCELLED and DELIVERED ones do not, nor do other
+  discussions. A manual Retry keeps the command's creation time, so it blocks the younger pending commands again until it resolves.
+  **Locks:** every worker transaction that touches the command and the link (`markDelivered`) locks the link row first, like the
+  webhook paths (link, then command); a single-row command update (`MarkFailed`, `MarkCancelled`, `Reschedule`, `BeginAttempt`, `ClaimDue`) takes no link lock.
+  **One GitHub comment, one command:** a unique violation on `github_comment_id` makes the delivery FAILED ("the GitHub comment was
+  already recorded for another portal comment"; ids only in the log) and makes an echo adoption (in a savepoint) a non-echo.
+  Re-checks before calling: a close, re-open or comment needs an ACTIVE link (else CANCELLED; a move too, "issue left WOC before delivery").
+  A move, close and re-open store `expected = {githubState, boardStatusRaw}` (the link's values at queue time) and, at delivery
+  and after the attempt is counted, read **GitHub's live state** (`GetIssueDetail`; `GetProjectStatusHistory`, the entry of the link's
+  `BoardProjectNumber`) instead of the stored copy: a close or re-open already in its target state, or a move already in the target
+  column, is DELIVERED without a write; a move whose live column differs from `expected.boardStatusRaw` (trimmed, case-insensitive) is CANCELLED
+  with `The card was moved on GitHub to "<column>" after this action was requested.` (the text is `lastError`; no reason code exists);
+  NULL `expected` (older rows) gets only the "already there" check; an issue not on the board skips the checks. A failed live read is
+  handled like a failed write (classified, backed off, counts as an attempt).
   The WOW option is found by name (trimmed, case-insensitive, HTML-unescaped) in the board's Status field, cached per
   (org, board) and re-read once on a miss; the item id is `github_issue_link.board_item_id`, else found by paging
   items-with-content for the link's node id (its `itemId`; 0 or absent = "not on the tracking board") and stored.

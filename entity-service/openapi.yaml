@@ -34802,7 +34802,7 @@ components:
         status: {type: string, enum: [PENDING, DELIVERED, FAILED, CANCELLED]}
         attempts: {type: integer}
         nextAttemptOn: {type: string, format: date-time, nullable: true, description: "Set while PENDING."}
-        lastError: {type: string, nullable: true, description: "A classification of the last failure, never GitHub's own words."}
+        lastError: {type: string, nullable: true, description: "A classification of the last failure, never GitHub's own words; or the reason of a CANCELLED command. A move cancelled as superseded (the card was moved on GitHub after it was requested) reads: The card was moved on GitHub to \"<column>\" after this action was requested. (only the column name is quoted). A comment whose posted GitHub comment was already recorded for another command is FAILED with: the GitHub comment was already recorded for another portal comment."}
         requestedBy: {type: string}
         createdOn: {type: string, format: date-time}
         deliveredOn: {type: string, format: date-time, nullable: true}

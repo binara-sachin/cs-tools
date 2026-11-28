@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -54,6 +55,9 @@ const (
 	commandRecentOthers  = 10
 	commandMaxErrorChars = 300
 	pendingKindIndexName = "github_command_one_pending_per_kind_key"
+	// commentIDIndexName is the unique index that lets one GitHub comment id belong to
+	// one command.
+	commentIDIndexName = "uq_github_command_github_comment_id"
 
 	// cancelledCommentShownFor is how long a cancelled portal comment stays in the
 	// detail's pendingComments.
@@ -71,6 +75,10 @@ var (
 	ErrCommandNotFound = errors.New("github command: not found")
 	// ErrCommandNotFailed means Retry was asked for a command that is not FAILED.
 	ErrCommandNotFailed = errors.New("github command: not failed")
+	// ErrGitHubCommentRecorded means another command already carries the GitHub comment
+	// id a delivery tried to record (unique violation on github_comment_id); nothing was
+	// written.
+	ErrGitHubCommentRecorded = errors.New("github command: the github comment id is recorded on another command")
 )
 
 // GitHubCommand is one github_command row.
@@ -93,6 +101,10 @@ type GitHubCommand struct {
 	CreatedOn, UpdatedOn time.Time
 	DeliveredOn          *time.Time
 	WindowStartedOn      time.Time
+	// Expected is what the command expected to find on GitHub when it was queued (a move,
+	// close or re-open: {"githubState", "boardStatusRaw"}); nil for older rows and for
+	// ADD_COMMENT.
+	Expected json.RawMessage
 }
 
 // NewGitHubCommand is a command to queue.
@@ -104,6 +116,8 @@ type NewGitHubCommand struct {
 	CommentID      string // ADD_COMMENT only
 	IdempotencyKey string // "" for none
 	RequestedBy    string
+	// Expected is stored in the expected column; empty stores SQL NULL.
+	Expected json.RawMessage
 }
 
 // PortalCommentInput is a comment written in the portal and queued for GitHub. Only
@@ -124,8 +138,9 @@ type ReopenInput struct {
 	// Text is the reason comment without the attribution line; GitHubBody is the
 	// exact text sent to GitHub.
 	Text, GitHubBody string
-	// StatePayload is the SET_STATE command's payload.
+	// StatePayload is the SET_STATE command's payload; StateExpected its expected column.
 	StatePayload   json.RawMessage
+	StateExpected  json.RawMessage
 	IdempotencyKey string
 	RequestedBy    string
 }
@@ -160,7 +175,9 @@ type CommandLink struct {
 	IssueNumber                   int
 	NodeID, BoardItemID           *string
 	BoardStatus                   *string
-	GitHubState, LinkState        string
+	// BoardStatusRaw is the board column name as GitHub last reported it to the link.
+	BoardStatusRaw         *string
+	GitHubState, LinkState string
 	// Org is the organisation the engineering entity is called with: the link's
 	// owner, the one the webhook branch requires a board event to name.
 	Org string
@@ -188,7 +205,9 @@ type GitHubCommandRepository interface {
 	InsertReopen(ctx context.Context, in ReopenInput) (GitHubCommand, bool, error)
 
 	// ClaimDue takes up to limit due PENDING commands, moving next_attempt_on 5
-	// minutes ahead as the lease (FOR UPDATE SKIP LOCKED).
+	// minutes ahead as the lease (FOR UPDATE SKIP LOCKED). A command is claimable only
+	// when no older command of its discussion (smaller (created_on, id)) is PENDING, so a
+	// discussion's commands are delivered one at a time, in order.
 	ClaimDue(ctx context.Context, limit int) ([]GitHubCommand, error)
 	// MarkDelivered, MarkFailed, MarkCancelled and Reschedule record an attempt's
 	// outcome. They act on PENDING rows only (a command cancelled or retried
@@ -196,12 +215,14 @@ type GitHubCommandRepository interface {
 	// number of calls made so far. githubStatus is X-GitHub-Status, else the
 	// engineering entity's status (nil: no answer).
 	// MarkDelivered also stamps github_issue_link.content_changed_on in the same
-	// transaction. MarkCommentDelivered is MarkDelivered for an ADD_COMMENT: one
+	// transaction, after locking the link row (the webhook paths' order: link, then command).
+	// It logs a WARN with the command id when it changed no row. MarkCommentDelivered is MarkDelivered for an ADD_COMMENT: one
 	// update sets DELIVERED and github_comment_id and removes body and text from the
 	// payload.
 	MarkDelivered(ctx context.Context, id string, attempts int, githubStatus *int) error
 	// updated is false when the command was no longer PENDING (cancelled, retried or
-	// adopted by an echo meanwhile): nothing was written.
+	// adopted by an echo meanwhile): nothing was written. ErrGitHubCommentRecorded: another
+	// command already carries githubCommentID; nothing was written.
 	MarkCommentDelivered(ctx context.Context, id string, attempts int, githubCommentID int64) (updated bool, err error)
 	MarkFailed(ctx context.Context, id string, attempts int, reason string, githubStatus *int) error
 	MarkCancelled(ctx context.Context, id string, reason string) error
@@ -214,7 +235,9 @@ type GitHubCommandRepository interface {
 	// worker re-claimed the command): the run must then not call out.
 	BeginAttempt(ctx context.Context, id string, attempts int, claimedLease time.Time) (ok bool, err error)
 	// Retry puts a FAILED command of the work item back to PENDING (attempts 0,
-	// due now, a fresh 24 h window). ErrCommandNotFound, ErrCommandNotFailed,
+	// due now, a fresh 24 h window). The command keeps its original creation time, so
+	// once PENDING again it blocks the younger pending commands of its discussion until it
+	// is delivered, fails or is cancelled. ErrCommandNotFound, ErrCommandNotFailed,
 	// ErrCommandPending (another open command of the kind).
 	Retry(ctx context.Context, workItemID, id string) (GitHubCommand, error)
 
@@ -249,12 +272,12 @@ func NewGitHubCommandRepository(db *Scoped) GitHubCommandRepository {
 }
 
 const githubCommandColumns = `id::TEXT, work_item_id::TEXT, kind, status, payload, comment_id::TEXT, github_comment_id, attempts, delivery_attempted, next_attempt_on,
-		last_error, github_status, idempotency_key, requested_by, created_on, updated_on, delivered_on, window_started_on`
+		last_error, github_status, idempotency_key, requested_by, created_on, updated_on, delivered_on, window_started_on, expected`
 
 func scanGitHubCommand(row pgx.Row) (GitHubCommand, error) {
 	var c GitHubCommand
 	err := row.Scan(&c.ID, &c.WorkItemID, &c.Kind, &c.Status, &c.Payload, &c.CommentID, &c.GitHubCommentID, &c.Attempts, &c.DeliveryAttempted, &c.NextAttemptOn,
-		&c.LastError, &c.GitHubStatus, &c.IdempotencyKey, &c.RequestedBy, &c.CreatedOn, &c.UpdatedOn, &c.DeliveredOn, &c.WindowStartedOn)
+		&c.LastError, &c.GitHubStatus, &c.IdempotencyKey, &c.RequestedBy, &c.CreatedOn, &c.UpdatedOn, &c.DeliveredOn, &c.WindowStartedOn, &c.Expected)
 	return c, err
 }
 
@@ -310,9 +333,9 @@ func InsertGitHubCommandTx(ctx context.Context, tx pgx.Tx, in NewGitHubCommand) 
 		return GitHubCommand{}, false, fmt.Errorf("github command: savepoint: %w", err)
 	}
 	c, err := scanGitHubCommand(sp.QueryRow(ctx, `
-		INSERT INTO github_command (work_item_id, kind, payload, comment_id, idempotency_key, requested_by)
-		VALUES ($1::uuid, $2, $3::jsonb, $4::uuid, NULLIF($5, ''), $6)
-		RETURNING `+githubCommandColumns, in.WorkItemID, in.Kind, []byte(in.Payload), emptyToNil(in.CommentID), in.IdempotencyKey, in.RequestedBy))
+		INSERT INTO github_command (work_item_id, kind, payload, comment_id, idempotency_key, requested_by, expected)
+		VALUES ($1::uuid, $2, $3::jsonb, $4::uuid, NULLIF($5, ''), $6, $7::jsonb)
+		RETURNING `+githubCommandColumns, in.WorkItemID, in.Kind, []byte(in.Payload), emptyToNil(in.CommentID), in.IdempotencyKey, in.RequestedBy, expectedArg(in.Expected)))
 	if err != nil {
 		_ = sp.Rollback(ctx)
 		if isUniqueOn(err, pendingKindIndexName) {
@@ -324,6 +347,14 @@ func InsertGitHubCommandTx(ctx context.Context, tx pgx.Tx, in NewGitHubCommand) 
 		return GitHubCommand{}, false, fmt.Errorf("github command: release savepoint: %w", err)
 	}
 	return c, false, nil
+}
+
+// expectedArg is the expected column's value: SQL NULL (not JSON null) for none.
+func expectedArg(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return nil
+	}
+	return []byte(raw)
 }
 
 func emptyToNil(s string) any {
@@ -421,8 +452,10 @@ func (c GitHubCommand) PendingComment() *domain.ProductDiscussionPendingComment 
 	}
 }
 
-// InsertReopen implements GitHubCommandRepository. The comment command is made due
-// one second after the state command so a worker that claims both re-opens first.
+// InsertReopen implements GitHubCommandRepository. The two commands are inserted in one
+// transaction, state first: they share created_on (the transaction's start) and the
+// state command's uuidv7 id is the smaller one (ids rise within a session), so the
+// claim order (created_on, id) delivers the re-open before its reason comment.
 func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (GitHubCommand, bool, error) {
 	type result struct {
 		cmd     GitHubCommand
@@ -431,7 +464,7 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 	res, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (result, error) {
 		stateCmd, existed, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
 			WorkItemID: in.WorkItemID, Kind: CommandSetState, Payload: in.StatePayload,
-			IdempotencyKey: in.IdempotencyKey, RequestedBy: in.RequestedBy,
+			IdempotencyKey: in.IdempotencyKey, RequestedBy: in.RequestedBy, Expected: in.StateExpected,
 		})
 		if err != nil {
 			return result{}, err
@@ -447,15 +480,10 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 		if err != nil {
 			return result{}, err
 		}
-		cc, _, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
+		if _, _, err := InsertGitHubCommandTx(ctx, tx, NewGitHubCommand{
 			WorkItemID: in.WorkItemID, Kind: CommandAddComment, Payload: payload, RequestedBy: in.RequestedBy,
-		})
-		if err != nil {
+		}); err != nil {
 			return result{}, err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE github_command SET next_attempt_on = $2::timestamptz + interval '1 second' WHERE id = $1::uuid`,
-			cc.ID, stateCmd.NextAttemptOn); err != nil {
-			return result{}, fmt.Errorf("github command: order re-open comment: %w", err)
 		}
 		return result{cmd: stateCmd}, nil
 	})
@@ -472,18 +500,21 @@ func (r *githubCommandRepo) ClaimDue(ctx context.Context, limit int) ([]GitHubCo
 	// mid-call leaves the row due again on its own once the lease runs out.
 	rows, err := r.db.Query(ctx, `
 		WITH due AS (
-			SELECT id FROM github_command
-			 WHERE status = 'PENDING' AND next_attempt_on <= NOW()
-			 ORDER BY next_attempt_on, id
+			SELECT g.id FROM github_command g
+			 WHERE g.status = 'PENDING' AND g.next_attempt_on <= NOW()
+			   AND NOT EXISTS (SELECT 1 FROM github_command o
+			                    WHERE o.work_item_id = g.work_item_id AND o.status = 'PENDING'
+			                      AND (o.created_on, o.id) < (g.created_on, g.id))
+			 ORDER BY g.next_attempt_on, g.id
 			 LIMIT $1
-			 FOR UPDATE SKIP LOCKED
+			 FOR UPDATE OF g SKIP LOCKED
 		)
 		UPDATE github_command g
 		   SET next_attempt_on = NOW() + make_interval(secs => $2::int)
 		  FROM due
 		 WHERE g.id = due.id
 		RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.comment_id::TEXT, g.github_comment_id, g.attempts, g.delivery_attempted, g.next_attempt_on,
-		          g.last_error, g.github_status, g.idempotency_key, g.requested_by, g.created_on, g.updated_on, g.delivered_on, g.window_started_on`,
+		          g.last_error, g.github_status, g.idempotency_key, g.requested_by, g.created_on, g.updated_on, g.delivered_on, g.window_started_on, g.expected`,
 		limit, int(commandLease.Seconds()))
 	if err != nil {
 		return nil, fmt.Errorf("github command: claim due: %w", err)
@@ -503,7 +534,10 @@ func (r *githubCommandRepo) ClaimDue(ctx context.Context, limit int) ([]GitHubCo
 // MarkDelivered implements GitHubCommandRepository. An ADD_COMMENT is never completed
 // here: its delivery always records the GitHub comment id (MarkCommentDelivered).
 func (r *githubCommandRepo) MarkDelivered(ctx context.Context, id string, attempts int, githubStatus *int) error {
-	_, err := r.markDelivered(ctx, id, attempts, githubStatus, nil)
+	updated, err := r.markDelivered(ctx, id, attempts, githubStatus, nil)
+	if err == nil && !updated {
+		slog.WarnContext(ctx, "git internals: a delivered command was no longer pending (or is a comment without an id); nothing was recorded", "command", id)
+	}
 	return err
 }
 
@@ -514,11 +548,16 @@ func (r *githubCommandRepo) MarkCommentDelivered(ctx context.Context, id string,
 
 // markDelivered completes a PENDING command in one update (an ADD_COMMENT gets its
 // github_comment_id and loses body and text) and stamps the link's content_changed_on
-// in the same transaction.
+// in the same transaction. The link row is locked first, as the webhook paths do (link,
+// then command): the opposite order deadlocks against an echo adoption of the same command.
+// ErrGitHubCommentRecorded when another command already carries githubCommentID.
 func (r *githubCommandRepo) markDelivered(ctx context.Context, id string, attempts int, githubStatus *int, githubCommentID *int64) (bool, error) {
 	ctx = WithSystemIdentity(ctx)
 	updated := false
 	err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+		if err := lockLinkOfCommand(ctx, tx, id); err != nil {
+			return err
+		}
 		var workItemID string
 		err := tx.QueryRow(ctx, `
 			UPDATE github_command
@@ -531,19 +570,38 @@ func (r *githubCommandRepo) markDelivered(ctx context.Context, id string, attemp
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
+		if isUniqueOn(err, commentIDIndexName) {
+			return ErrGitHubCommentRecorded
+		}
 		if err != nil {
 			return err
 		}
 		updated = true
 		return markContentChangedInTx(ctx, tx, workItemID)
 	})
+	if errors.Is(err, ErrGitHubCommentRecorded) {
+		return false, err
+	}
 	if err != nil {
 		return false, fmt.Errorf("github command: mark delivered %s: %w", id, err)
 	}
 	return updated, nil
 }
 
-// MarkFailed implements GitHubCommandRepository.
+// lockLinkOfCommand locks the github_issue_link row of a command's work item (nothing
+// when the command or the link is gone), the first lock of every worker transaction that
+// touches both the command and the link.
+func lockLinkOfCommand(ctx context.Context, tx pgx.Tx, commandID string) error {
+	if _, err := tx.Exec(ctx, `
+		SELECT 1 FROM github_issue_link
+		 WHERE work_item_id = (SELECT work_item_id FROM github_command WHERE id = $1::uuid) FOR UPDATE`, commandID); err != nil {
+		return fmt.Errorf("github command: lock link of command %s: %w", commandID, err)
+	}
+	return nil
+}
+
+// MarkFailed implements GitHubCommandRepository. A single-row update of the command: it
+// takes no link lock and holds no lock while it waits for one, so it cannot deadlock.
 func (r *githubCommandRepo) MarkFailed(ctx context.Context, id string, attempts int, reason string, githubStatus *int) error {
 	ctx = WithSystemIdentity(ctx)
 	_, err := r.db.Exec(ctx, `
@@ -786,8 +844,14 @@ func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body 
 	if strings.ContainsRune(body, 0) {
 		return false, nil
 	}
+	// A savepoint: a unique violation (another command already carries this comment id)
+	// must not abort the caller's transaction.
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("github command: adopt savepoint: %w", err)
+	}
 	var adoptedWorkItem string
-	err := tx.QueryRow(ctx, `
+	err = sp.QueryRow(ctx, `
 		UPDATE github_command
 		   SET status = 'DELIVERED', github_comment_id = $3, delivered_on = NOW(), updated_on = NOW(), last_error = NULL,
 		       payload = payload - 'body' - 'text'
@@ -801,10 +865,21 @@ func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body 
 		   AND status IN ('PENDING', 'FAILED')
 		RETURNING work_item_id::TEXT`, workItemID, body, githubCommentID).Scan(&adoptedWorkItem)
 	if errors.Is(err, pgx.ErrNoRows) {
+		return false, sp.Commit(ctx)
+	}
+	if isUniqueOn(err, commentIDIndexName) {
+		_ = sp.Rollback(ctx)
+		// Not an adoptable echo: the comment already belongs to another command.
+		slog.WarnContext(ctx, "git internals: a comment echo was not adopted, its id is recorded on another command",
+			"workItem", workItemID, "githubCommentId", githubCommentID)
 		return false, nil
 	}
 	if err != nil {
+		_ = sp.Rollback(ctx)
 		return false, fmt.Errorf("github command: adopt portal command: %w", err)
+	}
+	if err := sp.Commit(ctx); err != nil {
+		return false, fmt.Errorf("github command: adopt release savepoint: %w", err)
 	}
 	if err := markContentChangedInTx(ctx, tx, adoptedWorkItem); err != nil {
 		return false, err
@@ -818,7 +893,7 @@ func (r *githubCommandRepo) LinkForCommand(ctx context.Context, workItemID strin
 	var l CommandLink
 	err := r.db.QueryRow(ctx, `
 		SELECT l.work_item_id::TEXT, l.owner, l.repository, l.issue_number, l.node_id, l.board_item_id, l.board_status,
-		       l.github_state, l.link_state,
+		       l.board_status_raw, l.github_state, l.link_state,
 		       (SELECT m.board_project_number FROM product_repo_mapping m
 		         WHERE lower(m.owner) = lower(l.owner) AND lower(m.repository) = lower(l.repository)
 		           AND m.board_project_number IS NOT NULL
@@ -828,7 +903,7 @@ func (r *githubCommandRepo) LinkForCommand(ctx context.Context, workItemID strin
 		  JOIN work_item wi ON wi.id = l.work_item_id AND wi.type = 'PRODUCT_DISCUSSION'
 		 WHERE l.work_item_id = $1::uuid`, workItemID).
 		Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.NodeID, &l.BoardItemID, &l.BoardStatus,
-			&l.GitHubState, &l.LinkState, &l.BoardProjectNumber)
+			&l.BoardStatusRaw, &l.GitHubState, &l.LinkState, &l.BoardProjectNumber)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrProductDiscussionLinkNotFound
 	}

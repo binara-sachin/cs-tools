@@ -757,11 +757,11 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	}
 	var key *string
 	var payload string
-	var dueAfter float64
+	var stateFirst bool
 	err = e.db.QueryRow(e.ctx, `
-		SELECT c.idempotency_key, c.payload::text, EXTRACT(EPOCH FROM (c.next_attempt_on - s.next_attempt_on))::float8
+		SELECT c.idempotency_key, c.payload::text, (s.created_on, s.id) < (c.created_on, c.id)
 		  FROM github_command c, github_command s
-		 WHERE c.work_item_id = $1::uuid AND c.kind = 'ADD_COMMENT' AND s.id = $2::uuid`, wi, state.ID).Scan(&key, &payload, &dueAfter)
+		 WHERE c.work_item_id = $1::uuid AND c.kind = 'ADD_COMMENT' AND s.id = $2::uuid`, wi, state.ID).Scan(&key, &payload, &stateFirst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,8 +769,8 @@ func TestGitHubCommandRepo_InsertReopen(t *testing.T) {
 	if err := json.Unmarshal([]byte(payload), &cp); err != nil || cp["text"] != in.Text || cp["body"] != in.GitHubBody {
 		t.Errorf("comment payload = %s (%v), want body and text", payload, err)
 	}
-	if key != nil || !strings.Contains(payload, "Re-opened from the CSM portal. Reason:") || dueAfter < 0.99 || dueAfter > 1.01 {
-		t.Errorf("comment command: key=%v payload=%s dueAfter=%v", key, payload, dueAfter)
+	if key != nil || !strings.Contains(payload, "Re-opened from the CSM portal. Reason:") || !stateFirst {
+		t.Errorf("comment command: key=%v payload=%s stateFirst=%v", key, payload, stateFirst)
 	}
 
 	// The same key again: nothing new.
