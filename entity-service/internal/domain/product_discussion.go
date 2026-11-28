@@ -389,3 +389,41 @@ type ProductDiscussionBackfillResponse struct {
 	More                 bool   `json:"more"`
 	RetryAfterSeconds    int    `json:"retryAfterSeconds,omitempty"`
 }
+
+// ProductDiscussionContent is GET /product-work-items/{id}/content: the issue body
+// and conversation read live from GitHub. CSM stores none of it.
+type ProductDiscussionContent struct {
+	Description         *string                           `json:"description"`
+	DescriptionEditedOn *time.Time                        `json:"descriptionEditedOn"`
+	IssueInfo           *ProductDiscussionInfo            `json:"issueInfo"`
+	Conversation        []ProductDiscussionContentComment `json:"conversation"`
+	ConversationTotal   int                               `json:"conversationTotal"`
+	// ConversationTruncated is true when the issue has more comments than Conversation
+	// holds (the newest ones are returned).
+	ConversationTruncated bool      `json:"conversationTruncated"`
+	FetchedOn             time.Time `json:"fetchedOn"`
+	// Stale is true when GitHub could not be read and this is an earlier copy.
+	Stale bool `json:"stale"`
+}
+
+// Origins of a ProductDiscussionContentComment.
+const (
+	ProductDiscussionOriginPortal = "PORTAL"
+	ProductDiscussionOriginGitHub = "GITHUB"
+)
+
+// ProductDiscussionContentComment is one comment of the conversation. For a PORTAL
+// comment (posted through the portal) Body is the user's own text, without the
+// attribution line the portal put in front of it on GitHub.
+type ProductDiscussionContentComment struct {
+	GitHubCommentID int64      `json:"githubCommentId"`
+	Body            string     `json:"body"`
+	CreatedOn       time.Time  `json:"createdOn"`
+	LastEditedOn    *time.Time `json:"lastEditedOn"`
+	Origin          string     `json:"origin"`
+	AuthorLogin     *string    `json:"authorLogin"`
+	// Author is the portal user's e-mail; PORTAL comments only.
+	Author *string `json:"author"`
+	// CommandID is the write-back command that posted it; PORTAL comments only.
+	CommandID *string `json:"commandId"`
+}

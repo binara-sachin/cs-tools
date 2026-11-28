@@ -53,7 +53,7 @@ func writeProductDiscussionError(w http.ResponseWriter, r *http.Request, err err
 		if ufe.RetryAfter > 0 {
 			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(ufe.RetryAfter.Seconds()))))
 		}
-		apierror.WriteJSON(w, ufe.Status, ufe.Msg)
+		apierror.WriteJSONWithCode(w, ufe.Status, ufe.Msg, ufe.Code)
 		return
 	}
 	writeServiceError(w, r, err)

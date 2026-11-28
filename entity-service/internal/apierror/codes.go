@@ -236,6 +236,12 @@ const (
 	CodeCommandNotFailed = "not_failed"
 	// CodeUnsupportedStatus: the board status asked for is not one the portal sets.
 	CodeUnsupportedStatus = "unsupported_status"
+	// CodeLinkNotActive: the issue's GitHub link is not ACTIVE, so its content cannot be read.
+	CodeLinkNotActive = "link_not_active"
+	// CodeGitHubUnavailable: GitHub (through the engineering entity) could not be read.
+	CodeGitHubUnavailable = "github_unavailable"
+	// CodeGitHubIssueNotFound: the issue no longer exists on GitHub.
+	CodeGitHubIssueNotFound = "github_issue_not_found"
 )
 
 // CodeReconcileInProgress: another POST /product-work-items/reconcile call holds the

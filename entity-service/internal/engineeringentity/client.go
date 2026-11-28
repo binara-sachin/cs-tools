@@ -46,6 +46,9 @@ const (
 	maxBodyBytes     = 8 << 20
 	// streamHeaderTimeout bounds the wait for a streamed answer's headers.
 	streamHeaderTimeout = 50 * time.Second
+	// issueContentTimeout bounds one GetIssueContent call. It stays under the
+	// portal's 60 s request timeout, which would cut a longer call anyway.
+	issueContentTimeout = 20 * time.Second
 )
 
 // ClientCredentialsConfig holds the OAuth2 client credentials. A zero value
@@ -328,6 +331,48 @@ func (c *Client) CreateIssue(ctx context.Context, org, owner, repo, title, body 
 func (c *Client) GetIssueDetail(ctx context.Context, org, owner, repo string, number int) (IssueDetail, error) {
 	var out IssueDetail
 	err := c.do(ctx, http.MethodGet, issuesBase(org, owner, repo)+"/issue-details/"+strconv.Itoa(number), nil, nil, &out)
+	return out, err
+}
+
+// IssueContentComment is one comment of an issue's live content.
+type IssueContentComment struct {
+	ID          int64      `json:"id"`
+	Body        string     `json:"body"`
+	CreatedOn   time.Time  `json:"createdOn"`
+	UpdatedOn   time.Time  `json:"updatedOn"`
+	EditedOn    *time.Time `json:"editedOn"`
+	AuthorLogin *string    `json:"authorLogin"`
+}
+
+// IssueContentRateLimit is GitHub's rate limit state after the call, when the
+// engineering entity reports it.
+type IssueContentRateLimit struct {
+	Cost      int       `json:"cost"`
+	Remaining int       `json:"remaining"`
+	ResetAt   time.Time `json:"resetAt"`
+}
+
+// IssueContent is GET .../issues/{n}/content: the issue body and its newest
+// comments (oldest first), read live from GitHub.
+type IssueContent struct {
+	Body          *string                `json:"body"`
+	BodyEditedOn  *time.Time             `json:"bodyEditedOn"`
+	UpdatedOn     time.Time              `json:"updatedOn"`
+	AuthorLogin   *string                `json:"authorLogin"`
+	Comments      []IssueContentComment  `json:"comments"`
+	CommentsTotal int                    `json:"commentsTotal"`
+	RateLimit     *IssueContentRateLimit `json:"rateLimit"`
+}
+
+// GetIssueContent reads an issue's body and its newest `comments` comments (1..100)
+// live from GitHub (GET .../issues/{n}/content). The call is bounded to 20 seconds;
+// like every call it is re-sent once after a 401, and never otherwise retried.
+func (c *Client) GetIssueContent(ctx context.Context, org, owner, repo string, number, comments int) (IssueContent, error) {
+	ctx, cancel := context.WithTimeout(ctx, issueContentTimeout)
+	defer cancel()
+	v := url.Values{"comments": {strconv.Itoa(comments)}}
+	var out IssueContent
+	err := c.do(ctx, http.MethodGet, issuesBase(org, owner, repo)+"/issues/"+strconv.Itoa(number)+"/content", v, nil, &out)
 	return out, err
 }
 

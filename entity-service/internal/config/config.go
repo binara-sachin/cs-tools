@@ -874,6 +874,11 @@ type Config struct {
 	// often the write-back worker looks for queued portal actions (comment, move to
 	// WOW, close) to deliver to GitHub. Runs only when git internals is active.
 	GitInternalsCommandInterval time.Duration
+	// GitInternalsContentCacheTTL is GIT_INTERNALS_CONTENT_CACHE_TTL (default 15m): how
+	// long a product discussion's live GitHub content (issue body and comments) is
+	// kept in memory. 0 turns the cache off. A negative or unparseable value is the
+	// default, with a startup warning.
+	GitInternalsContentCacheTTL time.Duration
 	// GitInternalsBotLogins is GIT_INTERNALS_BOT_LOGINS (comma-separated): the
 	// portal's own GitHub accounts. A comment they post on a product discussion is not
 	// mirrored back as a new comment. github-project-automation[bot] is never
@@ -1134,6 +1139,7 @@ func Load() *Config {
 		SalesEntityScopes:                             os.Getenv("SALES_ENTITY_SCOPES"),
 		GitInternalsEnabled:                           os.Getenv("GIT_INTERNALS_ENABLED") == "true",
 		GitInternalsCommandInterval:                   envDuration("GIT_INTERNALS_COMMAND_INTERVAL", 10*time.Second),
+		GitInternalsContentCacheTTL:                   envDurationAllowZero("GIT_INTERNALS_CONTENT_CACHE_TTL", 15*time.Minute),
 		GitInternalsBotLogins:                         splitLoginList(os.Getenv("GIT_INTERNALS_BOT_LOGINS")),
 		EngineeringEntityBaseURL:                      strings.TrimSpace(os.Getenv("ENGINEERING_ENTITY_BASE_URL")),
 		EngineeringEntityTokenURL:                     strings.TrimSpace(os.Getenv("ENGINEERING_ENTITY_TOKEN_URL")),
@@ -1898,6 +1904,23 @@ func envDuration(key string, def time.Duration) time.Duration {
 	}
 	d, err := time.ParseDuration(v)
 	if err != nil || d <= 0 {
+		return def
+	}
+	return d
+}
+
+// envDurationAllowZero reads a Go duration where 0 is a real value (here: the cache is
+// off). Unset gives def; a negative or unparseable value gives def with a warning
+// naming the variable.
+func envDurationAllowZero(key string, def time.Duration) time.Duration {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		slog.Warn("invalid duration configuration value, using the default",
+			"key", key, "value", v, "default", def.String())
 		return def
 	}
 	return d

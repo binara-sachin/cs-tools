@@ -1765,6 +1765,26 @@ func TestConfig_GitInternalsCommandInterval(t *testing.T) {
 	}
 }
 
+func TestConfig_GitInternalsContentCacheTTL(t *testing.T) {
+	for _, c := range []struct {
+		name, env string
+		want      time.Duration
+	}{
+		{"unset", "", 15 * time.Minute},
+		{"set", "2m", 2 * time.Minute},
+		{"zero turns the cache off", "0", 0},
+		{"negative is the default", "-5s", 15 * time.Minute},
+		{"unparseable is the default", "soon", 15 * time.Minute},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("GIT_INTERNALS_CONTENT_CACHE_TTL", c.env)
+			if got := Load().GitInternalsContentCacheTTL; got != c.want {
+				t.Errorf("ttl = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // GIT_INTERNALS_ENABLED=true without ENGINEERING_ENTITY_BASE_URL would leave the
 // routes, worker and guard silently unregistered; Validate refuses it.
 func TestConfig_Validate_GitInternalsRequiresEngineeringBaseURL(t *testing.T) {

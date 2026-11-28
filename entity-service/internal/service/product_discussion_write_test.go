@@ -593,3 +593,27 @@ func TestProductDiscussionWrite_RetrySetStateByPayload(t *testing.T) {
 		t.Errorf("reopen retry on closed issue: %v", err)
 	}
 }
+
+func TestStripPortalAttribution(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"attribution and text", "**Ann Lee** (CS) wrote:\n\nplease look", "please look"},
+		{"built by the portal", productDiscussionCommentBody("Ann Lee", "hello\n\nworld"), "hello\n\nworld"},
+		{"crlf", "**Ann Lee** (CS) wrote:\r\n\r\nline one\r\nline two", "line one\r\nline two"},
+		{"email as name", "**ann@example.com** (CS) wrote:\n\nhi", "hi"},
+		{"empty text", "**Ann** (CS) wrote:\n\n", ""},
+		{"no attribution", "just a comment", "just a comment"},
+		{"text starts with bold", "**Important** read this\n\nmore", "**Important** read this\n\nmore"},
+		{"bold and note but no blank line", "**Ann** (CS) wrote:\nhi", "**Ann** (CS) wrote:\nhi"},
+		{"note without bold name", "Ann (CS) wrote:\n\nhi", "Ann (CS) wrote:\n\nhi"},
+		{"blank name", "**  ** (CS) wrote:\n\nhi", "**  ** (CS) wrote:\n\nhi"},
+		{"attribution not first", "intro\n\n**Ann** (CS) wrote:\n\nhi", "intro\n\n**Ann** (CS) wrote:\n\nhi"},
+		{"only the first paragraph is removed", "**Ann** (CS) wrote:\n\n**Bob** (CS) wrote:\n\nquoted", "**Bob** (CS) wrote:\n\nquoted"},
+		{"empty", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := stripPortalAttribution(c.in); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}

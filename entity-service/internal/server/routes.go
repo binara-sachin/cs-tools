@@ -2882,8 +2882,12 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("DELETE /cases/{id}/product-work-items/{workItemId}/link", internalOnly(accessSvc, productDiscussionHandler.UnlinkProductWorkItem))
 		mux.HandleFunc("GET /product-work-items/{id}", internalOnly(accessSvc, productDiscussionHandler.GetProductWorkItem))
 		// Streams a GitHub image shown in a discussion (internal callers only).
-		productDiscussionAssetHandler := handler.NewProductDiscussionAssetHandler(service.NewProductDiscussionAssetService(
-			engineeringClient, repository.NewProductDiscussionRepository(repository.NewScoped(db)), accessSvc))
+		// The same content service backs both: its cache serves the asset check too.
+		productDiscussionContentSvc := service.NewProductDiscussionContentService(
+			engineeringClient, repository.NewProductDiscussionContentRepository(repository.NewScoped(db)), accessSvc, cfg.GitInternalsContentCacheTTL)
+		mux.HandleFunc("GET /product-work-items/{id}/content", internalOnly(accessSvc, handler.NewProductDiscussionContentHandler(productDiscussionContentSvc).GetProductWorkItemContent))
+		productDiscussionAssetHandler := handler.NewProductDiscussionAssetHandler(service.NewProductDiscussionAssetServiceWithContent(
+			engineeringClient, repository.NewProductDiscussionRepository(repository.NewScoped(db)), accessSvc, productDiscussionContentSvc))
 		mux.HandleFunc("GET /product-work-items/{id}/github-assets", internalOnly(accessSvc, productDiscussionAssetHandler.GetGitHubAsset))
 		mux.HandleFunc("POST /product-work-items/search", internalOnly(accessSvc, productDiscussionHandler.SearchProductWorkItems))
 		// Write-back: queued for GitHub (202); the worker started in cmd/api delivers.

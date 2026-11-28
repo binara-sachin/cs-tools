@@ -68,6 +68,7 @@ The server loads `.env` automatically on startup (silently ignored if absent). P
 | `GIT_INTERNALS_ENABLED` | no | `false` | Must be `"true"` to register the git-internals routes (`POST /cases/{id}/product-work-items`, internal only). Also needs a pool and `ENGINEERING_ENTITY_BASE_URL`. Off means the routes are **not registered at all** |
 | `GIT_INTERNALS_BOT_LOGINS` | no | — | Comma-separated GitHub logins of the portal's own accounts. A comment they post on a linked product discussion never counts as its first response (comments only; their issue and board events are applied). Echoes of portal comments are also recognised through `github_command`, so the list is a second guard; **set it to the bot account(s) the engineering entity writes as** (startup logs a WARN while it is empty and git internals is active). `github-project-automation[bot]` is never ignored even if listed. Entries with spaces or `<>"'@/\` refuse to start |
 | `GIT_INTERNALS_COMMAND_INTERVAL` | no | `10s` | How often the git-internals write-back worker delivers queued portal actions (comment, move to WOW, close) to GitHub. Runs only where the git-internals routes are registered |
+| `GIT_INTERNALS_CONTENT_CACHE_TTL` | no | `15m` | How long `GET /product-work-items/{id}/content` keeps a discussion's live GitHub content (issue body, comments) in memory, per process. `0` turns the cache off (every read goes to GitHub, no stale fallback). Negative or unparseable gives the default with a startup WARN. Delivery and webhooks evict an entry early through `github_issue_link.content_changed_on` |
 | `ENGINEERING_ENTITY_BASE_URL` | no* | — | WSO2 engineering entity service base URL. *Required when the gate is on or any `ENGINEERING_ENTITY_*` var is set |
 | `ENGINEERING_ENTITY_TOKEN_URL` | no* | — | OAuth2 token endpoint. Token URL, client id and client secret are all-or-none; with none set the client sends no `Authorization` header (local use) and startup logs a WARN |
 | `ENGINEERING_ENTITY_CLIENT_ID` | no* | — | OAuth2 client id |
@@ -13273,11 +13274,24 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
 - **GitHub assets** `GET /product-work-items/{id}/github-assets?url=` (same gate and `internalOnly`):
   streams an image or attachment shown in a discussion. The URL must pass `ParseGitHubAssetURL`
   (https, exact hosts and paths, `/files/` refused) and be in the discussion's content, asked of a `discussionContentSource`
-  (`ContainsAssetURL`; the default implementation contains nothing, so every URL is a 404 until the live GitHub content is plugged in); owner, repository and issue number
+  (`ContainsAssetURL`; `routes.go` wires the live content service, so a URL is allowed when it occurs, as GitHub holds it and also in its `&amp;` form, in the issue body or a comment; content that cannot be loaded at all is 503 `github_unavailable`; `NewProductDiscussionAssetService` without content still refuses everything); owner, repository and issue number
   come from the discussion's link, never the URL (a repo-asset of another repository is 400). 60 per minute per
   caller, 25 MB cap (413 from Content-Length before any body), `nosniff`, `Cache-Control: private, no-store`.
   Never log the `url` or a signed URL. `engineeringentity.Client.GetIssueAsset` uses a separate
   `streamClient` with no overall Timeout (only a 30s header timeout), so a streamed body is not cut.
+- **Live content** `GET /product-work-items/{id}/content` (same gate, `internalOnly`; `service/product_discussion_content.go`):
+  CSM stores no GitHub content. The route reads the issue body and the newest 100 comments live through
+  `engineeringentity.Client.GetIssueContent` (20 s budget) and answers `{description, descriptionEditedOn, issueInfo,
+  conversation[], conversationTotal, conversationTruncated, fetchedOn, stale}`. The link must be ACTIVE (else 409
+  `link_not_active`). A comment is `origin: PORTAL` when its id is the `github_comment_id` of an ADD_COMMENT command of the item
+  (then `author` = the command's requester e-mail, `commandId` set, and the `**name** (CS) wrote:` line is removed by shape,
+  `stripPortalAttribution`, because the display name is not stored); else `GITHUB`. An in-memory cache per process (never persisted)
+  holds 500 entries, LRU, keyed by work item id; an entry is served while younger than `GIT_INTERNALS_CONTENT_CACHE_TTL` and
+  read after the link's `content_changed_on` (read from the database on every request, so a webhook or a delivered portal command
+  on any replica evicts it; `fetchedOn` is the time the upstream call began). One upstream call per id at a time. When GitHub fails and
+  an entry exists it is served with `stale: true`; with none the answer is 503 `github_unavailable` (with `Retry-After` on a
+  rate limit); an upstream 404 drops the entry and answers 404 `github_issue_not_found`. The cache keeps the bodies as GitHub
+  sent them (the asset check needs the originals); bodies are never logged.
 - `product_repo_mapping.board_project_number` / `is_internal` say which board tracks a
   product's issues and whether its repository is internal; rows are maintained by hand.
 - **Create endpoint** `POST /cases/{id}/product-work-items` (`GIT_INTERNALS_ENABLED=true`, an

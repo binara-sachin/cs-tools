@@ -84,6 +84,8 @@ type UpstreamFailureError struct {
 	Status     int
 	Msg        string
 	RetryAfter time.Duration
+	// Code, when set, is the refusal's machine-readable errorCode (apierror/codes.go).
+	Code string
 }
 
 func (e *UpstreamFailureError) Error() string { return e.Msg }

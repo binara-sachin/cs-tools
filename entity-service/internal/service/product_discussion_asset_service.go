@@ -63,8 +63,8 @@ type discussionContentSource interface {
 	ContainsAssetURL(ctx context.Context, workItemID, url string) (bool, error)
 }
 
-// noDiscussionContent is the source until the live GitHub content is wired in: it
-// contains no URL, so every asset request is refused.
+// noDiscussionContent is the source of NewProductDiscussionAssetService (no content
+// wired in): it contains no URL, so every asset request is refused.
 type noDiscussionContent struct{}
 
 func (noDiscussionContent) ContainsAssetURL(context.Context, string, string) (bool, error) {
@@ -82,6 +82,12 @@ type productDiscussionAssetService struct {
 // NewProductDiscussionAssetService constructs the service.
 func NewProductDiscussionAssetService(eng productDiscussionAssetEngineering, repo repository.ProductDiscussionRepository, access AccessService) ProductDiscussionAssetService {
 	return newProductDiscussionAssetService(eng, repo, access, noDiscussionContent{})
+}
+
+// NewProductDiscussionAssetServiceWithContent is NewProductDiscussionAssetService with
+// the live GitHub content as the source of the URLs a discussion shows.
+func NewProductDiscussionAssetServiceWithContent(eng productDiscussionAssetEngineering, repo repository.ProductDiscussionRepository, access AccessService, content ProductDiscussionContentService) ProductDiscussionAssetService {
+	return newProductDiscussionAssetService(eng, repo, access, content)
 }
 
 func newProductDiscussionAssetService(eng productDiscussionAssetEngineering, repo repository.ProductDiscussionRepository, access AccessService, content discussionContentSource) ProductDiscussionAssetService {

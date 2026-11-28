@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS github_issue_link (
     first_response_by    TEXT         NULL,
     content_changed_on   TIMESTAMPTZ  NULL,
     status_history_checked_on TIMESTAMPTZ NULL,
+    first_response_checked_on TIMESTAMPTZ NULL,
     created_on           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_on           TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
@@ -265,7 +266,8 @@ CREATE TABLE IF NOT EXISTS github_command (
     id               UUID        PRIMARY KEY DEFAULT uuidv7(),
     work_item_id     UUID        NOT NULL REFERENCES work_item(id) ON DELETE CASCADE,
     kind             TEXT        NOT NULL CHECK (kind IN ('ADD_COMMENT', 'SET_BOARD_STATUS', 'SET_STATE')),
-    -- ADD_COMMENT {"body": "<exact text sent to GitHub>"};
+    -- ADD_COMMENT {"body": "<exact text sent to GitHub>", "text": "<the user's text>",
+    --   "bodySha256": "<hash of body>"}; body and text are removed on delivery;
     -- SET_BOARD_STATUS {"status": "WAITING_ON_PRODUCT_TEAM", "rawStatus": "WOW"};
     -- SET_STATE {"state": "closed", "stateReason": "completed"}.
     payload          JSONB       NOT NULL,
@@ -323,6 +325,12 @@ CREATE INDEX IF NOT EXISTS idx_github_command_work_item
 CREATE INDEX IF NOT EXISTS idx_github_command_work_item_pending
     ON github_command (work_item_id, id)
     WHERE status = 'PENDING';
+
+-- One GitHub comment belongs to one command: two commands with the same text must
+-- never both claim the comment one of them posted.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_github_command_github_comment_id
+    ON github_command (github_comment_id)
+    WHERE github_comment_id IS NOT NULL;
 
 -- sla_policy.applies_to names the policy family a row belongs to. NULL (every
 -- other row) keeps the existing behaviour: the case and incident resolvers
@@ -442,7 +450,8 @@ ALTER TABLE github_issue_link
     ADD COLUMN IF NOT EXISTS first_response_on TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS first_response_by TEXT,
     ADD COLUMN IF NOT EXISTS content_changed_on TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS status_history_checked_on TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS status_history_checked_on TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS first_response_checked_on TIMESTAMPTZ;
 
 ALTER TABLE github_command
     ADD COLUMN IF NOT EXISTS github_comment_id BIGINT,

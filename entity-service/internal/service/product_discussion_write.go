@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -84,6 +85,25 @@ func NewProductDiscussionWriteService(repo repository.GitHubCommandRepository, a
 // productDiscussionCommentBody is the text sent to GitHub for a portal comment (P6).
 func productDiscussionCommentBody(displayName, text string) string {
 	return "**" + displayName + "** " + productDiscussionCommentNote + "\n\n" + text
+}
+
+// portalAttributionRE is the first paragraph productDiscussionCommentBody puts in front of
+// a portal comment: a bold name (cleanDisplayName leaves no "*" in it), the note, and
+// a blank line. Either line ending is accepted, as GitHub may return CRLF.
+var portalAttributionRE = regexp.MustCompile(`^\*\*([^*\r\n]+)\*\* ` + regexp.QuoteMeta(productDiscussionCommentNote) + `\r?\n\r?\n`)
+
+// stripPortalAttribution removes the attribution line productDiscussionCommentBody
+// wrote, returning the user's own text. The display name is not stored with the
+// command, so the line is recognised by its shape: it is removed only when the body
+// starts with the full attribution paragraph (bold name, the note, a blank line);
+// any other body, including user text that itself starts with bold text, is
+// returned unchanged.
+func stripPortalAttribution(body string) string {
+	m := portalAttributionRE.FindStringSubmatchIndex(body)
+	if m == nil || strings.TrimSpace(body[m[2]:m[3]]) == "" {
+		return body
+	}
+	return body[m[1]:]
 }
 
 // cleanDisplayName makes a name safe inside the bold attribution line: one line,

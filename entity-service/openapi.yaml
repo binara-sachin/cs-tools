@@ -9459,7 +9459,7 @@ paths:
       description: >-
         The product discussion with its GitHub state, the affected case (when linked), its board status history
         (oldest first), its write-back commands, its portal comments not yet on GitHub (`pendingComments`), plus its
-        `sla` standing. The issue body and the comments are not stored by this service and are not part of this answer.
+        `sla` standing. The issue body and the comments are not stored by this service and are not part of this answer; `GET /product-work-items/{id}/content` reads them live.
         Read from the database only; no GitHub call. Any other work item type is a 404.
       operationId: getProductWorkItem
       parameters:
@@ -9503,6 +9503,76 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         "500":
           description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /product-work-items/{id}/content:
+    get:
+      summary: Read a product discussion's issue body and conversation live from GitHub (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      description: >-
+        This service stores no GitHub content. The issue body and the newest 100 comments (oldest first) are read live
+        through the engineering entity and kept in a small per-process memory cache (`GIT_INTERNALS_CONTENT_CACHE_TTL`,
+        default 15 minutes; an entry is also dropped when the link's `content_changed_on` is newer). The link must be
+        ACTIVE, else 409 `link_not_active`. A comment the portal posted has `origin` PORTAL, its `author` (the user's
+        e-mail) and `commandId`, and its body without the attribution line the portal put in front of it; any other
+        comment is GITHUB. When GitHub cannot be read and an earlier copy is cached, that copy is returned with
+        `stale: true`; with none the answer is 503 `github_unavailable` (`Retry-After` set on a GitHub rate limit).
+        The issue no longer existing on GitHub is 404 `github_issue_not_found`.
+      operationId: getProductWorkItemContent
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Product discussion work item UUID.
+      responses:
+        "200":
+          description: The live content.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDiscussionContent'
+        "400":
+          description: Invalid id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: Unauthorized.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Not an internal caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "404":
+          description: Product discussion not found, or the GitHub issue no longer exists (`errorCode` github_issue_not_found).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "409":
+          description: The GitHub link is not ACTIVE (`errorCode` link_not_active).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "503":
+          description: GitHub could not be read and nothing is cached (`errorCode` github_unavailable); `Retry-After` is set on a GitHub rate limit.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Whole seconds to wait; present when GitHub is rate limiting.
           content:
             application/json:
               schema:
@@ -34788,6 +34858,49 @@ components:
         actor: {type: string, nullable: true}
         source: {type: string, enum: [WEBHOOK, RECONCILE, BACKFILL, PORTAL]}
         rawStatus: {type: string, nullable: true}
+
+    ProductDiscussionInfo:
+      type: object
+      description: The info block of the issue body, parsed from its footer lines. A field is null when the footer has no such line or its value is empty or "undefined".
+      properties:
+        product: {type: string, nullable: true}
+        updateLevel: {type: string, nullable: true}
+        wso2CaseId: {type: string, nullable: true}
+        caseNumber: {type: string, nullable: true}
+        publicGitIssue: {type: string, nullable: true}
+        abtTeam: {type: string, nullable: true}
+        openedBy: {type: string, nullable: true}
+
+    ProductDiscussionContentComment:
+      type: object
+      properties:
+        githubCommentId: {type: integer, format: int64}
+        body: {type: string, description: For a PORTAL comment, the user's own text without the attribution line.}
+        createdOn: {type: string, format: date-time}
+        lastEditedOn: {type: string, format: date-time, nullable: true}
+        origin: {type: string, enum: [PORTAL, GITHUB]}
+        authorLogin: {type: string, nullable: true, description: The GitHub login; set for both origins.}
+        author: {type: string, nullable: true, description: The portal user's e-mail; PORTAL comments only.}
+        commandId: {type: string, format: uuid, nullable: true, description: The write-back command that posted it; PORTAL comments only.}
+
+    ProductDiscussionContent:
+      type: object
+      properties:
+        description: {type: string, nullable: true, description: The issue body; null when empty.}
+        descriptionEditedOn: {type: string, format: date-time, nullable: true}
+        issueInfo:
+          allOf:
+            - $ref: '#/components/schemas/ProductDiscussionInfo'
+          nullable: true
+        conversation:
+          type: array
+          description: The newest comments, oldest first. Never null.
+          items:
+            $ref: '#/components/schemas/ProductDiscussionContentComment'
+        conversationTotal: {type: integer}
+        conversationTruncated: {type: boolean, description: True when the issue has more comments than `conversation` holds.}
+        fetchedOn: {type: string, format: date-time}
+        stale: {type: boolean, description: True when GitHub could not be read and this is an earlier copy.}
 
     ProductDiscussionDetail:
       allOf:
