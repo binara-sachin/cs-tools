@@ -33,7 +33,7 @@ import (
 // event: product-discussion SLA rows must never reach csm-notification-service.
 
 // Condition fields of a product discussion's facts, the names an sla_policy
-// condition (migration 0307) refers to.
+// condition (migration 0311_product_discussions.sql) refers to.
 const (
 	pdFieldPriority    = "priority"
 	pdFieldState       = "state"
@@ -41,12 +41,12 @@ const (
 	pdFieldGitHubState = "github_state"
 	pdFieldCategory    = "category"
 	// pdFieldAcknowledged is "TRUE" once the issue has a GitHub comment by someone other
-	// than the portal's own accounts (migration 0312), absent before.
+	// than the portal's own accounts (migration 0311_product_discussions.sql), absent before.
 	pdFieldAcknowledged = "acknowledged"
 )
 
 // Product discussion statuses and waits_on values used when facts are derived (the
-// vocabulary of work_item_status_event, migration 0304).
+// vocabulary of work_item_status_event, migration 0311_product_discussions.sql).
 const (
 	pdStateOpen      = "OPEN"
 	pdStateClosed    = "CLOSED"

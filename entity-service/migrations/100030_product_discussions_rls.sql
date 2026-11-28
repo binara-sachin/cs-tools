@@ -14,7 +14,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Row-level security for Product Discussions (migration 0310). Internal only.
+-- Row-level security for Product Discussions (migration 0311). Internal only.
 --
 -- 1. Every table is readable and writable by internal sessions only
 --    (app.is_internal = 'true'), the shape of 100026_standard_change_rls.sql.

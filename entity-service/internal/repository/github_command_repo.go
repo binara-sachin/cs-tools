@@ -32,7 +32,7 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
 )
 
-// The outbound half of the product discussion write-back (migration 0309): portal
+// The outbound half of the product discussion write-back (migration 0311_product_discussions.sql): portal
 // actions queued for GitHub in github_command, and what the worker records about
 // each attempt. Identity: the methods that serve a portal request (Insert*, Get,
 // ListForWorkItem, Retry) run under the caller's identity; the worker's (ClaimDue,
@@ -88,7 +88,6 @@ var (
 type GitHubCommand struct {
 	ID, WorkItemID, Kind, Status string
 	Payload                      json.RawMessage
-	CommentID                    *string
 	// GitHubCommentID is the GitHub id of the posted comment (ADD_COMMENT, once
 	// DELIVERED); nil before.
 	GitHubCommentID *int64
@@ -114,9 +113,8 @@ type GitHubCommand struct {
 type NewGitHubCommand struct {
 	WorkItemID string
 	Kind       string
-	// Payload is the JSON document stored as-is (see the 0309 column comment).
+	// Payload is the JSON document stored as-is (see the 0311 column comment).
 	Payload        json.RawMessage
-	CommentID      string // ADD_COMMENT only
 	IdempotencyKey string // "" for none
 	RequestedBy    string
 	// Expected is stored in the expected column; empty stores SQL NULL.
@@ -277,12 +275,12 @@ func NewGitHubCommandRepository(db *Scoped) GitHubCommandRepository {
 	return &githubCommandRepo{db: db}
 }
 
-const githubCommandColumns = `id::TEXT, work_item_id::TEXT, kind, status, payload, comment_id::TEXT, github_comment_id, attempts, delivery_attempted, next_attempt_on,
+const githubCommandColumns = `id::TEXT, work_item_id::TEXT, kind, status, payload, github_comment_id, attempts, delivery_attempted, next_attempt_on,
 		last_error, github_status, idempotency_key, requested_by, created_on, updated_on, delivered_on, window_started_on, expected`
 
 func scanGitHubCommand(row pgx.Row) (GitHubCommand, error) {
 	var c GitHubCommand
-	err := row.Scan(&c.ID, &c.WorkItemID, &c.Kind, &c.Status, &c.Payload, &c.CommentID, &c.GitHubCommentID, &c.Attempts, &c.DeliveryAttempted, &c.NextAttemptOn,
+	err := row.Scan(&c.ID, &c.WorkItemID, &c.Kind, &c.Status, &c.Payload, &c.GitHubCommentID, &c.Attempts, &c.DeliveryAttempted, &c.NextAttemptOn,
 		&c.LastError, &c.GitHubStatus, &c.IdempotencyKey, &c.RequestedBy, &c.CreatedOn, &c.UpdatedOn, &c.DeliveredOn, &c.WindowStartedOn, &c.Expected)
 	return c, err
 }
@@ -339,9 +337,9 @@ func InsertGitHubCommandTx(ctx context.Context, tx pgx.Tx, in NewGitHubCommand) 
 		return GitHubCommand{}, false, fmt.Errorf("github command: savepoint: %w", err)
 	}
 	c, err := scanGitHubCommand(sp.QueryRow(ctx, `
-		INSERT INTO github_command (work_item_id, kind, payload, comment_id, idempotency_key, requested_by, expected)
-		VALUES ($1::uuid, $2, $3::jsonb, $4::uuid, NULLIF($5, ''), $6, $7::jsonb)
-		RETURNING `+githubCommandColumns, in.WorkItemID, in.Kind, []byte(in.Payload), emptyToNil(in.CommentID), in.IdempotencyKey, in.RequestedBy, expectedArg(in.Expected)))
+		INSERT INTO github_command (work_item_id, kind, payload, idempotency_key, requested_by, expected)
+		VALUES ($1::uuid, $2, $3::jsonb, NULLIF($4, ''), $5, $6::jsonb)
+		RETURNING `+githubCommandColumns, in.WorkItemID, in.Kind, []byte(in.Payload), in.IdempotencyKey, in.RequestedBy, expectedArg(in.Expected)))
 	if err != nil {
 		_ = sp.Rollback(ctx)
 		if isUniqueOn(err, pendingKindIndexName) {
@@ -361,13 +359,6 @@ func expectedArg(raw json.RawMessage) any {
 		return nil
 	}
 	return []byte(raw)
-}
-
-func emptyToNil(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }
 
 // InsertCommand implements GitHubCommandRepository.
@@ -620,7 +611,7 @@ func (r *githubCommandRepo) ClaimDue(ctx context.Context, limit int) ([]GitHubCo
 			       window_started_on = CASE WHEN g.attempts = 0 THEN NOW() ELSE g.window_started_on END
 			  FROM due
 			 WHERE g.id = due.id
-			RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.comment_id::TEXT, g.github_comment_id, g.attempts, g.delivery_attempted, g.next_attempt_on,
+			RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.github_comment_id, g.attempts, g.delivery_attempted, g.next_attempt_on,
 			          g.last_error, g.github_status, g.idempotency_key, g.requested_by, g.created_on, g.updated_on, g.delivered_on, g.window_started_on, g.expected`,
 			int(commandLease.Seconds()), grace, locked)
 		if err != nil {
@@ -868,7 +859,7 @@ func listGitHubCommands(ctx context.Context, db *Scoped, workItemID string) ([]G
 func (c GitHubCommand) Domain() domain.GitHubCommand {
 	out := domain.GitHubCommand{
 		ID: c.ID, Kind: c.Kind, Status: c.Status, Attempts: c.Attempts, LastError: c.LastError,
-		RequestedBy: c.RequestedBy, CreatedOn: c.CreatedOn, DeliveredOn: c.DeliveredOn, CommentID: c.CommentID, GitHubCommentID: c.GitHubCommentID,
+		RequestedBy: c.RequestedBy, CreatedOn: c.CreatedOn, DeliveredOn: c.DeliveredOn, GitHubCommentID: c.GitHubCommentID,
 	}
 	if c.Status == CommandPending {
 		next := c.NextAttemptOn

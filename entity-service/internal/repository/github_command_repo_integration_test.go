@@ -30,7 +30,7 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 )
 
-// Run against a real Postgres with migrations 0309 and 100031 applied; skipped
+// Run against a real Postgres with migrations 0311_product_discussions and 100030 applied; skipped
 // without ENTITY_TEST_DATABASE_URL. Each test makes its own product discussion and
 // deletes it (and, by cascade, its commands and comments) afterwards.
 
@@ -344,9 +344,6 @@ func TestGitHubCommandRepo_PortalCommentIsOnlyACommandAndAdoptCleansIt(t *testin
 	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE work_item_id = $1::uuid`, wi); n != "1" {
 		t.Errorf("%s commands, want 1", n)
 	}
-	if a.Command.CommentID != nil {
-		t.Errorf("command comment_id = %v, want none", *a.Command.CommentID)
-	}
 	var payload map[string]string
 	if err := json.Unmarshal(a.Command.Payload, &payload); err != nil || payload["body"] != "**Ann** (CS) wrote:\n\nfirst" || payload["text"] != "first" || len(payload["bodySha256"]) != 64 || len(payload) != 3 {
 		t.Errorf("payload = %s (%v)", a.Command.Payload, err)
@@ -613,7 +610,7 @@ func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T)
 		t.Fatal(err)
 	}
 	d := mv.Domain()
-	if d.NextAttemptOn == nil || d.TargetStatus == nil || *d.TargetStatus != "WAITING_ON_PRODUCT_TEAM" || d.CommentID != nil {
+	if d.NextAttemptOn == nil || d.TargetStatus == nil || *d.TargetStatus != "WAITING_ON_PRODUCT_TEAM" {
 		t.Errorf("domain = %+v", d)
 	}
 }

@@ -173,7 +173,7 @@ const (
 )
 
 // GitHubCommand is one queued portal action. TargetStatus is set for
-// SET_BOARD_STATUS only; TargetState for SET_STATE only (OPEN or CLOSED); CommentID for ADD_COMMENT only.
+// SET_BOARD_STATUS only; TargetState for SET_STATE only (OPEN or CLOSED).
 type GitHubCommand struct {
 	ID            string     `json:"id"`
 	Kind          string     `json:"kind"`
@@ -184,7 +184,6 @@ type GitHubCommand struct {
 	RequestedBy   string     `json:"requestedBy"`
 	CreatedOn     time.Time  `json:"createdOn"`
 	DeliveredOn   *time.Time `json:"deliveredOn"`
-	CommentID     *string    `json:"commentId"`
 	// GitHubCommentID is the id of the GitHub comment an ADD_COMMENT posted; omitted
 	// until it is delivered.
 	GitHubCommentID *int64  `json:"githubCommentId,omitempty"`
@@ -456,7 +455,7 @@ type ProductDiscussionContentComment struct {
 // answered as {"skipped":"not_configured"}. Otherwise Checked counts the events
 // (guids) examined, Redelivered the redeliveries requested, Skipped the events
 // filtered out or left for the next call (the cap), Failed the redelivery or
-// listing calls that failed, GivenUp the events that already had the most redeliveries
+// listing calls that failed plus each mapped product repository whose id could not be resolved, GivenUp the events that already had the most redeliveries
 // (informational: a scheduler must not treat it as a failed run).
 type ProductWebhookRedeliveryResponse struct {
 	NotConfigured bool `json:"-"`

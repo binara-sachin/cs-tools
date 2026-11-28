@@ -17,6 +17,8 @@
 package config
 
 import (
+	"bytes"
+	"log/slog"
 	"net/url"
 	"os"
 	"reflect"
@@ -1818,6 +1820,8 @@ func TestParseWebhookHooks(t *testing.T) {
 
 func TestConfig_Validate_RejectsABadWebhookHook(t *testing.T) {
 	c := baseValidConfig()
+	c.GitInternalsEnabled = true
+	c.EngineeringEntityBaseURL = "https://engineering.example.com"
 	c.GitInternalsWebhookHooks = []string{"wso2-enterprise/1", "org/x"}
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "GIT_INTERNALS_WEBHOOK_HOOKS") {
 		t.Fatalf("err = %v", err)
@@ -1828,5 +1832,28 @@ func TestConfig_Validate_RejectsABadWebhookHook(t *testing.T) {
 	}
 	if h := c.WebhookHooks(); len(h) != 1 || h[0].Org != "wso2-enterprise" || h[0].HookID != 1 {
 		t.Errorf("hooks = %+v", h)
+	}
+}
+
+// With git internals off a webhook hook list is not validated (a bad one must not stop the
+// service) and is reported as ignored; the bot logins are still validated as before.
+func TestConfig_Validate_WebhookHooksIgnoredWhenGitInternalsIsOff(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	c := baseValidConfig()
+	c.GitInternalsEnabled = false
+	c.GitInternalsWebhookHooks = []string{"org/x"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a bad hook with git internals off refused: %v", err)
+	}
+	if out := buf.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "GIT_INTERNALS_WEBHOOK_HOOKS") || !strings.Contains(out, "ignored") {
+		t.Errorf("log = %q, want a WARN that the hooks are ignored", out)
+	}
+	c.GitInternalsBotLogins = []string{"bad login"}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "GIT_INTERNALS_BOT_LOGINS") {
+		t.Fatalf("bot logins must still be validated while git internals is off: %v", err)
 	}
 }

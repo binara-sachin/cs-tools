@@ -96,16 +96,18 @@ func webhookRedeliveryEvent(event string) bool {
 // productRepositoryIDs resolves the GitHub ids of the product repositories under org: every
 // distinct (owner, repository) of product_repo_mapping whose owner is org, asked of the
 // engineering entity once per 24 hours (a failure is not remembered). A repository that cannot be
-// resolved is logged and left out. limited is true when the engineering entity rate limited the
-// resolution, which then stopped.
-func (s *productWebhookRedelivery) productRepositoryIDs(ctx context.Context, org string, repos []repository.MappedProductRepo) (ids map[int64]bool, limited bool) {
+// resolved (including one the engineering entity reports as not existing on GitHub: a mapping
+// that points nowhere) is logged and left out; its "owner/repo" (lower case) is returned in
+// unresolved. limited is true when the engineering entity rate limited the resolution, which then
+// stopped.
+func (s *productWebhookRedelivery) productRepositoryIDs(ctx context.Context, org string, repos []repository.MappedProductRepo) (ids map[int64]bool, unresolved []string, limited bool) {
 	ids = map[int64]bool{}
 	for _, r := range repos {
 		if !strings.EqualFold(r.Owner, strings.TrimSpace(org)) {
 			continue
 		}
 		if ctx.Err() != nil {
-			return ids, false
+			return ids, unresolved, false
 		}
 		key := strings.ToLower(r.Owner + "/" + r.Repository)
 		s.mu.Lock()
@@ -118,14 +120,15 @@ func (s *productWebhookRedelivery) productRepositoryIDs(ctx context.Context, org
 		got, err := s.eng.GetRepository(ctx, r.Owner, r.Owner, r.Repository)
 		if err != nil {
 			if ctx.Err() != nil {
-				return ids, false
+				return ids, unresolved, false
 			}
 			if _, rl := rateLimited(err); rl {
 				slog.WarnContext(ctx, "webhook redelivery: the engineering entity is rate limiting; stopping", "org", org)
-				return ids, true
+				return ids, unresolved, true
 			}
 			slog.WarnContext(ctx, "webhook redelivery: a product repository's id could not be resolved; its deliveries are left alone this call",
 				"repo", key, "err", err)
+			unresolved = append(unresolved, key)
 			continue
 		}
 		s.mu.Lock()
@@ -133,7 +136,7 @@ func (s *productWebhookRedelivery) productRepositoryIDs(ctx context.Context, org
 		s.mu.Unlock()
 		ids[got.ID] = true
 	}
-	return ids, false
+	return ids, unresolved, false
 }
 
 // Redeliver implements ProductWebhookRedeliveryService. For each configured hook it
@@ -170,11 +173,12 @@ func (s *productWebhookRedelivery) Redeliver(ctx context.Context) (domain.Produc
 		return resp, err
 	}
 	since := s.now().Add(-webhookRedeliveryWindow)
+	unresolvedCounted := map[string]bool{} // a repository is one failure per call, however many hooks share its org
 	for _, h := range s.hooks {
 		if ctx.Err() != nil {
 			break
 		}
-		if s.redeliverHook(ctx, h, since, repos, &resp) {
+		if s.redeliverHook(ctx, h, since, repos, unresolvedCounted, &resp) {
 			break
 		}
 	}
@@ -190,7 +194,7 @@ func (s *productWebhookRedelivery) Redeliver(ctx context.Context) (domain.Produc
 }
 
 // redeliverHook works one hook; stop is true after an engineering 429.
-func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.WebhookHook, since time.Time, repos []repository.MappedProductRepo, resp *domain.ProductWebhookRedeliveryResponse) (stop bool) {
+func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.WebhookHook, since time.Time, repos []repository.MappedProductRepo, unresolvedCounted map[string]bool, resp *domain.ProductWebhookRedeliveryResponse) (stop bool) {
 	list, err := s.eng.ListHookDeliveries(ctx, h.Org, h.HookID, since)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -208,7 +212,15 @@ func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.W
 		slog.WarnContext(ctx, "webhook redelivery: the delivery listing was truncated; working with what was returned",
 			"org", h.Org, "hookId", h.HookID, "since", since.UTC().Format(time.RFC3339))
 	}
-	allowed, limited := s.productRepositoryIDs(ctx, h.Org, repos)
+	allowed, unresolved, limited := s.productRepositoryIDs(ctx, h.Org, repos)
+	// A mapped repository whose id cannot be resolved is a failure (the scheduled task
+	// alerts on it); the other repositories are still processed.
+	for _, key := range unresolved {
+		if !unresolvedCounted[key] {
+			unresolvedCounted[key] = true
+			resp.Failed++
+		}
+	}
 	if limited {
 		return true
 	}

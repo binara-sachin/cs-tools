@@ -125,6 +125,11 @@ func (s *productDiscussionAssetService) GetGitHubAsset(ctx context.Context, id, 
 		(!strings.EqualFold(ref.Owner, link.Owner) || !strings.EqualFold(ref.Repo, link.Repository)) {
 		return engineeringentity.IssueAsset{}, &apierror.ValidationError{Msg: "url is not a supported GitHub asset URL"}
 	}
+	// The per-user limit comes before any content read, so a caller cannot trigger
+	// unlimited reads of GitHub through this route.
+	if !s.limiter.allow(limiterKey(ctx), 1) {
+		return engineeringentity.IssueAsset{}, &apierror.TooManyRequestsError{Msg: "too many asset requests; try again in a minute"}
+	}
 	found, err := s.content.ContainsAssetURL(ctx, id, rawURL)
 	if err != nil {
 		return engineeringentity.IssueAsset{}, err
@@ -139,9 +144,6 @@ func (s *productDiscussionAssetService) GetGitHubAsset(ctx context.Context, id, 
 	}
 	if !found {
 		return engineeringentity.IssueAsset{}, &apierror.NotFoundError{Msg: "asset not found in this discussion"}
-	}
-	if !s.limiter.allow(limiterKey(ctx), 1) {
-		return engineeringentity.IssueAsset{}, &apierror.TooManyRequestsError{Msg: "too many asset requests; try again in a minute"}
 	}
 
 	cctx, cancel := context.WithTimeout(ctx, githubAssetTimeout)

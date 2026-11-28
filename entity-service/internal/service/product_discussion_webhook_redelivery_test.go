@@ -319,7 +319,7 @@ func TestWebhookRedelivery_UnresolvedRepositoryIsLeftOutAndNotRemembered(t *test
 	repo := &fakeHookRepo{repos: []repository.MappedProductRepo{{Owner: "org", Repository: "gone"}, {Owner: "org", Repository: "product"}}}
 	svc := newHookSvc(eng, repo, hook1)
 	resp, err := svc.Redeliver(context.Background())
-	if err != nil || resp.Redelivered != 1 || resp.Skipped != 1 || resp.Failed != 0 || fmt.Sprint(eng.redeliver) != "[org/1/1]" {
+	if err != nil || resp.Redelivered != 1 || resp.Skipped != 1 || resp.Failed != 1 || fmt.Sprint(eng.redeliver) != "[org/1/1]" {
 		t.Fatalf("resp = %+v err=%v redelivered=%v", resp, err, eng.redeliver)
 	}
 	// The failure was not cached: the next call asks again, and now succeeds.
@@ -328,6 +328,43 @@ func TestWebhookRedelivery_UnresolvedRepositoryIsLeftOutAndNotRemembered(t *test
 	resp, err = svc.Redeliver(context.Background())
 	if err != nil || resp.Redelivered != 2 || fmt.Sprint(eng.redeliver) != "[org/1/1 org/1/2]" {
 		t.Fatalf("second call: resp = %+v err=%v redelivered=%v", resp, err, eng.redeliver)
+	}
+}
+
+// A mapped repository that does not exist on GitHub (the engineering entity relays GitHub's
+// own 404) is a failure too; the others are still processed. A repository is one failure per
+// call however many hooks of its organisation there are.
+func TestWebhookRedelivery_UnknownRepositoryIsOneFailurePerCall(t *testing.T) {
+	eng := &fakeHookEng{
+		repoIDs: map[string]int64{"org/product": productRepo},
+		repoErr: map[string]error{"org/gone": &engineeringentity.Error{StatusCode: 404, GitHubStatus: 404}},
+		lists: map[int64]engineeringentity.HookDeliveries{
+			1: {Deliveries: []engineeringentity.HookDelivery{hd("a", "1", "issues", 500, 1, false, productRepo)}},
+			2: {Deliveries: []engineeringentity.HookDelivery{hd("b", "2", "issues", 500, 1, false, productRepo)}},
+		},
+	}
+	repo := &fakeHookRepo{repos: []repository.MappedProductRepo{{Owner: "org", Repository: "gone"}, {Owner: "org", Repository: "product"}}}
+	svc := newHookSvc(eng, repo, hook1, config.WebhookHook{Org: "org", HookID: 2})
+	resp, err := svc.Redeliver(context.Background())
+	if err != nil || resp.Failed != 1 || resp.Redelivered != 2 {
+		t.Fatalf("resp = %+v err=%v", resp, err)
+	}
+	// Every call counts it again.
+	if resp, err = svc.Redeliver(context.Background()); err != nil || resp.Failed != 1 {
+		t.Fatalf("second call: resp = %+v err=%v", resp, err)
+	}
+}
+
+// Any other resolution error (here a 502) is a failure as well, once.
+func TestWebhookRedelivery_UnresolvedRepositoryOtherErrorCountsOnce(t *testing.T) {
+	eng := &fakeHookEng{
+		repoIDs: map[string]int64{},
+		repoErr: map[string]error{"org/product": &engineeringentity.Error{StatusCode: 502}},
+		lists:   map[int64]engineeringentity.HookDeliveries{1: {Deliveries: []engineeringentity.HookDelivery{hd("a", "1", "issues", 500, 1, false, productRepo)}}},
+	}
+	resp, err := newHookSvc(eng, productRepos(), hook1).Redeliver(context.Background())
+	if err != nil || resp.Failed != 1 || resp.Redelivered != 0 || resp.Skipped != 1 {
+		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
 }
 

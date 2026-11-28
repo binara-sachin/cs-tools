@@ -9522,7 +9522,10 @@ paths:
         e-mail) and `commandId`, and its body without the attribution line the portal put in front of it; any other
         comment is GITHUB. When GitHub cannot be read and an earlier copy is cached, that copy is returned with
         `stale: true`; with none the answer is 503 `github_unavailable` (`Retry-After` set on a GitHub rate limit).
-        The issue no longer existing on GitHub is 404 `github_issue_not_found`.
+        GitHub saying the issue no longer exists (its own 404) is 404 `github_issue_not_found`. A failed read is remembered
+        for 15 seconds (the GitHub Retry-After, 1 to 300 seconds, on a rate limit) and answered without calling GitHub again;
+        a rate limit also pauses every discussion's reads. At most 8 reads run at once; a request that finds none free for 2 seconds
+        gets 503 with `Retry-After: 2`.
       operationId: getProductWorkItemContent
       parameters:
         - name: id
@@ -9558,7 +9561,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "404":
-          description: Product discussion not found, or the GitHub issue no longer exists (`errorCode` github_issue_not_found).
+          description: Product discussion not found, or GitHub says the issue no longer exists (`errorCode` github_issue_not_found).
           content:
             application/json:
               schema:
@@ -9570,7 +9573,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         "503":
-          description: GitHub could not be read and nothing is cached (`errorCode` github_unavailable); `Retry-After` is set on a GitHub rate limit.
+          description: GitHub could not be read and nothing is cached (`errorCode` github_unavailable); `Retry-After` is set on a GitHub rate limit (the seconds left while it is remembered) and when too many reads are running (2).
           headers:
             Retry-After:
               schema:
@@ -34904,7 +34907,6 @@ components:
         requestedBy: {type: string}
         createdOn: {type: string, format: date-time}
         deliveredOn: {type: string, format: date-time, nullable: true}
-        commentId: {type: string, format: uuid, nullable: true, description: "Always null: portal comments are not stored as comment rows."}
         githubCommentId: {type: integer, format: int64, description: "ADD_COMMENT only, once DELIVERED: the id of the comment on GitHub. Omitted until then."}
         targetStatus: {type: string, nullable: true, description: "SET_BOARD_STATUS only: WAITING_ON_PRODUCT_TEAM."}
         targetState: {type: string, nullable: true, enum: [OPEN, CLOSED], description: "SET_STATE only: the state the command sets (a re-open is OPEN, a close CLOSED)."}
@@ -46789,7 +46791,7 @@ components:
           description: Failed events filtered out (other event type, or a repository that is not a product repository) or left for the next call by the cap of 200.
         failed:
           type: integer
-          description: Redelivery calls that errored and hook listings that failed (a scheduler treats a value above 0 as a failed run).
+          description: Redelivery calls that errored, hook listings that failed, and each mapped product repository of a hook's organisation whose GitHub id could not be resolved (counted once per call; a scheduler treats a value above 0 as a failed run).
         givenUp:
           type: integer
           description: Events that already had 3 redeliveries and were left alone. Informational; not a failure.

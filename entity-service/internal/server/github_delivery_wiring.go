@@ -38,7 +38,7 @@ func newGithubDeliveryService(cfg *config.Config, db *pgxpool.Pool, inner servic
 		return inner
 	}
 	if len(cfg.GitInternalsBotLogins) == 0 {
-		slog.Warn("git internals: GIT_INTERNALS_BOT_LOGINS is empty; comments the portal posts on a product discussion will be mirrored back as new comments until it lists the account(s) the engineering entity writes as")
+		slog.Warn("git internals: GIT_INTERNALS_BOT_LOGINS is empty; a comment the engineering entity's own GitHub account writes directly on GitHub (not through the portal) would count as the product team's first reply until it lists the account(s) the engineering entity writes as")
 	}
 	front := service.NewProductDiscussionDeliveries(
 		repository.NewProductDiscussionSyncRepository(repository.NewScoped(db)), cfg.GitInternalsBotLogins)

@@ -49,6 +49,10 @@
 -- ordinary migration. Additive and idempotent: safe to re-run. The work item type
 -- itself is added by 0310_work_item_type_add_product_discussion.sql.
 
+-- The seeds below write to tables that are under row-level security once the RLS
+-- file has run, so a re-run must act as an internal session (as 0254 and 0292 do).
+SELECT set_config('app.is_internal', 'true', false);
+
 -- Number series. next_work_item_number('PRODUCT_DISCUSSION') -> 'PD0000001'.
 CREATE SEQUENCE IF NOT EXISTS pd_number_seq START 1;
 
@@ -273,7 +277,6 @@ CREATE TABLE IF NOT EXISTS github_command (
     -- SET_STATE {"state": "closed", "stateReason": "completed"}.
     payload          JSONB       NOT NULL,
     -- ADD_COMMENT only: the portal comment this command delivers.
-    comment_id       UUID        REFERENCES comment(id) ON DELETE SET NULL,
     status           TEXT        NOT NULL DEFAULT 'PENDING'
                      CHECK (status IN ('PENDING', 'DELIVERED', 'FAILED', 'CANCELLED')),
     attempts         INTEGER     NOT NULL DEFAULT 0,
@@ -300,9 +303,7 @@ CREATE TABLE IF NOT EXISTS github_command (
     -- NULL = no expectation.
     expected         JSONB       NULL,
     -- Set while a worker holds the command (the claim's lease); NULL otherwise.
-    leased_until     TIMESTAMPTZ NULL,
-    CONSTRAINT github_command_comment_only_for_add_comment
-        CHECK (comment_id IS NULL OR kind = 'ADD_COMMENT')
+    leased_until     TIMESTAMPTZ NULL
 );
 
 -- One open move / close per issue; comments may queue up freely.
@@ -428,7 +429,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY[
         'github_issue_link', 'work_item_status_event',
         'work_item_creation_request', 'board_status_map',
-        'product_discussion_sync_state'
+        'product_discussion_sync_state', 'github_command'
     ] LOOP
         IF to_regclass(format('%I.%I', current_schema(), t)) IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM audit_config
@@ -471,3 +472,5 @@ ALTER TABLE github_command
 CREATE UNIQUE INDEX IF NOT EXISTS uq_github_command_github_comment_id
     ON github_command (github_comment_id)
     WHERE github_comment_id IS NOT NULL;
+
+SELECT set_config('app.is_internal', '', false);

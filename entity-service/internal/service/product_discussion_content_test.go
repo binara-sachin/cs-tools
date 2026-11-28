@@ -396,8 +396,9 @@ func TestContent_UpstreamFailureServesStaleEntry(t *testing.T) {
 	if err != nil || !got.Stale || !got.FetchedOn.Equal(first.FetchedOn) {
 		t.Fatalf("err=%v stale=%v fetchedOn=%v", err, got.Stale, got.FetchedOn)
 	}
-	// GitHub back: fresh again.
+	// GitHub back: fresh again, once the remembered failure has passed.
 	e.eng.err = nil
+	e.clock.add(contentFailureTTL + time.Second)
 	got, err = e.svc.Content(pwCtx(), pdItem1)
 	if err != nil || got.Stale || !got.FetchedOn.After(first.FetchedOn) {
 		t.Fatalf("err=%v stale=%v fetchedOn=%v", err, got.Stale, got.FetchedOn)
@@ -412,6 +413,7 @@ func TestContent_UpstreamFailureWithoutEntry(t *testing.T) {
 	if !errors.As(err, &uf) || uf.Status != 503 || uf.Code != "github_unavailable" || uf.RetryAfter != 42*time.Second {
 		t.Fatalf("err = %#v", err)
 	}
+	e.clock.add(43 * time.Second) // the remembered rate limit has passed
 	e.eng.err = errors.New("connection reset")
 	_, err = e.svc.Content(pwCtx(), pdItem1)
 	if !errors.As(err, &uf) || uf.Status != 503 || uf.RetryAfter != 0 {
@@ -426,7 +428,7 @@ func TestContent_Upstream404DropsEntry(t *testing.T) {
 	e := newContentEnv(time.Minute, 10)
 	_, _ = e.svc.Content(pwCtx(), pdItem1)
 	e.clock.add(time.Hour)
-	e.eng.err = &engineeringentity.Error{StatusCode: 404, Message: "x"}
+	e.eng.err = &engineeringentity.Error{StatusCode: 404, GitHubStatus: 404, Message: "x"}
 	_, err := e.svc.Content(pwCtx(), pdItem1)
 	var nf *apierror.NotFoundError
 	if !errors.As(err, &nf) || nf.Code != apierror.CodeGitHubIssueNotFound {
@@ -436,6 +438,7 @@ func TestContent_Upstream404DropsEntry(t *testing.T) {
 		t.Error("entry not dropped")
 	}
 	// With the entry gone, a later outage has no stale copy to serve.
+	e.clock.add(contentFailureTTL + time.Second)
 	e.eng.err = &engineeringentity.Error{StatusCode: 502, Message: "x"}
 	var uf *UpstreamFailureError
 	if _, err = e.svc.Content(pwCtx(), pdItem1); !errors.As(err, &uf) {

@@ -601,10 +601,14 @@ func (s *productDiscussionService) recordFirstResponse(ctx context.Context, work
 			if isBotLogin(s.bots, author) || repository.IsBracketBotLogin(author) {
 				continue
 			}
-			created := s.clockNow().UTC()
-			if t := parseRFC3339(c.CreatedAt); t != nil {
-				created = *t
+			t := parseRFC3339(c.CreatedAt)
+			if t == nil {
+				// Never guess "now": it could make this comment the first reply.
+				slog.WarnContext(ctx, "product discussion link: a comment's createdAt could not be parsed; skipping it",
+					"workItemId", workItemID, "commentId", c.ID)
+				continue
 			}
+			created := *t
 			out, err := rec.RecordFirstResponseCandidate(readCtx, repository.FirstResponseComment{
 				WorkItemID: workItemID, CommentID: c.ID, Body: c.Body, Author: author, CreatedOn: created})
 			if err != nil {

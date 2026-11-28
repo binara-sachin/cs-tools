@@ -1550,8 +1550,14 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("GIT_INTERNALS_BOT_LOGINS must be a comma-separated list of GitHub logins; %q is not one", login)
 		}
 	}
-	if _, err := ParseWebhookHooks(c.GitInternalsWebhookHooks); err != nil {
-		return err
+	// The webhook hooks matter only while git internals is on; off, a bad value must not
+	// stop the service, so it is only reported.
+	if c.GitInternalsEnabled {
+		if _, err := ParseWebhookHooks(c.GitInternalsWebhookHooks); err != nil {
+			return err
+		}
+	} else if len(c.GitInternalsWebhookHooks) > 0 {
+		slog.Warn("GIT_INTERNALS_WEBHOOK_HOOKS is set but GIT_INTERNALS_ENABLED is not true; it is ignored")
 	}
 	scimSet := c.SCIMBaseURL != "" || c.SCIMTokenURL != "" || c.SCIMClientID != "" || c.SCIMClientSecret != "" || c.SCIMScopes != ""
 	if scimSet && !c.SCIMConfigured() {

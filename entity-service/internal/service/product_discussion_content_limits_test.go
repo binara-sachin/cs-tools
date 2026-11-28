@@ -106,10 +106,14 @@ func TestContent_PanicInTheFetchIsAnError(t *testing.T) {
 		t.Fatalf("%d flights left behind", n)
 	}
 	out := logs.String()
-	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, pdItem1) || !strings.Contains(out, "boom-value") {
+	if !strings.Contains(out, "level=ERROR") || !strings.Contains(out, pdItem1) || !strings.Contains(out, "panicType=string") {
 		t.Errorf("log = %s", out)
 	}
+	if strings.Contains(out, "boom-value") {
+		t.Errorf("the panic value was logged: %s", out)
+	}
 	e.eng.panicOn = nil
+	e.clock.add(contentFailureTTL + time.Second) // the failure is remembered for a moment
 	if _, err := e.svc.Content(pwCtx(), pdItem1); err != nil {
 		t.Fatalf("second call: %v", err)
 	}

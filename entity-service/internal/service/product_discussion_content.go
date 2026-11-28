@@ -54,6 +54,23 @@ const (
 	// contentRetryAfterMax bounds the Retry-After handed to a caller, in seconds.
 	contentRetryAfterMax = 3600
 
+	// The limits on upstream reads (page views must not multiply GitHub calls):
+	//   - a failed read is remembered per work item for contentFailureTTL, or for the
+	//     upstream Retry-After (clamped to 1..contentFailureRetryMax seconds) when GitHub
+	//     was rate limiting; further requests for it are answered without calling upstream.
+	//     At most contentFailureCapacity failures are remembered (least recently used go).
+	//   - a rate limit also pauses every content read, for any work item, until its
+	//     Retry-After has passed.
+	//   - at most contentMaxFlights upstream reads run at once in the process; a request
+	//     that would start one more waits up to contentSlotWait for a slot, then gets 503
+	//     with Retry-After contentBusyRetryAfter.
+	contentFailureTTL      = 15 * time.Second
+	contentFailureRetryMax = 300 * time.Second
+	contentFailureCapacity = 1000
+	contentMaxFlights      = 8
+	contentSlotWait        = 2 * time.Second
+	contentBusyRetryAfter  = 2 * time.Second
+
 	msgGitHubContentUnavailable = "The discussion content could not be loaded from GitHub."
 	msgGitHubContentRateLimited = "GitHub is rate limiting requests; try again later."
 	msgGitHubIssueGone          = "The GitHub issue no longer exists."
@@ -103,6 +120,35 @@ type contentFlight struct {
 	err     error
 }
 
+// contentFailure is one remembered failed upstream read.
+type contentFailure struct {
+	id          string
+	until       time.Time
+	err         error // what the upstream read returned
+	rateLimited bool
+}
+
+// contentRememberedError is returned by fetch for a work item whose failure is
+// remembered: no upstream call was made.
+type contentRememberedError struct {
+	f         *contentFailure
+	remaining time.Duration
+}
+
+func (e *contentRememberedError) Error() string {
+	return "product discussion content: failure remembered"
+}
+
+// contentPausedError is returned by fetch while a GitHub rate limit pauses all reads.
+type contentPausedError struct{ remaining time.Duration }
+
+func (e *contentPausedError) Error() string {
+	return "product discussion content: paused by a GitHub rate limit"
+}
+
+// errContentBusy: every upstream read slot stayed taken for contentSlotWait.
+var errContentBusy = errors.New("product discussion content: too many upstream reads in progress")
+
 // contentDBError marks a database failure inside a read, which is not GitHub's.
 type contentDBError struct{ err error }
 
@@ -125,6 +171,14 @@ type productDiscussionContentService struct {
 	items      map[string]*list.Element
 	totalBytes int
 	flights    map[string]*contentFlight
+
+	// Failure memory (bounded LRU), the rate-limit pause and the upstream read slots.
+	failLRU    *list.List // of *contentFailure, most recently used first
+	failItems  map[string]*list.Element
+	failCap    int
+	pauseUntil time.Time
+	slots      chan struct{} // one token per running upstream read
+	slotWait   time.Duration
 }
 
 // NewProductDiscussionContentService constructs the service. ttl is how long a cached
@@ -141,6 +195,8 @@ func newProductDiscussionContentService(eng productDiscussionContentEngineering,
 		eng: eng, repo: repo, access: access, ttl: ttl, now: now, cap: capacity,
 		maxTotalBytes: contentCacheMaxTotalBytes, maxEntryBytes: contentCacheMaxEntryBytes,
 		lru: list.New(), items: map[string]*list.Element{}, flights: map[string]*contentFlight{},
+		failLRU: list.New(), failItems: map[string]*list.Element{}, failCap: contentFailureCapacity,
+		slots: make(chan struct{}, contentMaxFlights), slotWait: contentSlotWait,
 	}
 }
 
@@ -242,13 +298,55 @@ func (s *productDiscussionContentService) load(ctx context.Context, link reposit
 	if errors.As(err, &dbErr) {
 		return nil, false, dbErr.err
 	}
+	return s.failed(ctx, id, err)
+}
+
+// contentGone is true only for GitHub's own 404: the engineering entity also
+// answers 404 for an unknown organisation or token or a missing route, which says
+// nothing about the issue.
+func contentGone(ee *engineeringentity.Error) bool {
+	return ee != nil && ee.StatusCode == http.StatusNotFound && ee.GitHubStatus == http.StatusNotFound
+}
+
+// failed turns a failed read into its answer: not found when GitHub says the issue is
+// gone, else the stale entry, else 503. err is what fetch returned: GitHub's failure,
+// or one of the answers made without an upstream call (remembered failure, pause, busy).
+func (s *productDiscussionContentService) failed(ctx context.Context, id string, err error) (*contentEntry, bool, error) {
+	var (
+		replay      bool // answered without an upstream call
+		rateLimited bool
+		retryAfter  time.Duration
+		rem         *contentRememberedError
+		paused      *contentPausedError
+	)
+	switch {
+	case errors.As(err, &rem):
+		// The same answer as the failed read gave: a Retry-After only for a rate limit, as
+		// many seconds as are left.
+		err, replay, rateLimited = rem.f.err, true, rem.f.rateLimited
+		if rateLimited {
+			retryAfter = rem.remaining
+		}
+	case errors.As(err, &paused):
+		replay, rateLimited, retryAfter = true, true, paused.remaining
+	case errors.Is(err, errContentBusy):
+		replay, retryAfter = true, contentBusyRetryAfter
+	}
 	var ee *engineeringentity.Error
-	if errors.As(err, &ee) && ee.StatusCode == http.StatusNotFound {
+	errors.As(err, &ee)
+	if !replay && ee != nil && contentRateLimited(ee) {
+		rateLimited, retryAfter = true, clampRetryAfter(ee.RetryAfter)
+	}
+	logf := slog.WarnContext
+	if replay {
+		logf = slog.DebugContext
+	}
+	if contentGone(ee) {
 		s.drop(id)
 		slog.InfoContext(ctx, "product discussion content: issue not found on GitHub", "workItemId", id)
 		return nil, false, &apierror.NotFoundError{Msg: msgGitHubIssueGone, Code: apierror.CodeGitHubIssueNotFound}
 	}
-	if ee != nil && ee.ResponseTooLarge {
+	if ee != nil && ee.ResponseTooLarge && !replay {
 		// The read fails for as long as the issue is this big; say so once, plainly.
 		slog.WarnContext(ctx, "product discussion content: content larger than the read limit", "workItemId", id)
 	}
@@ -257,17 +355,115 @@ func (s *productDiscussionContentService) load(ctx context.Context, link reposit
 		old := s.peekLocked(id)
 		s.mu.Unlock()
 		if old != nil {
-			slog.WarnContext(ctx, "product discussion content: GitHub read failed, serving the earlier copy", "workItemId", id, "cache", "stale", "err", err)
+			logf(ctx, "product discussion content: GitHub read failed, serving the earlier copy", "workItemId", id, "cache", "stale", "err", err)
 			return old, true, nil
 		}
 	}
-	slog.WarnContext(ctx, "product discussion content: GitHub read failed", "workItemId", id, "err", err)
-	out := &UpstreamFailureError{Status: http.StatusServiceUnavailable, Msg: msgGitHubContentUnavailable, Code: apierror.CodeGitHubUnavailable}
-	if ee != nil && contentRateLimited(ee) {
+	logf(ctx, "product discussion content: GitHub read failed", "workItemId", id, "err", err)
+	out := &UpstreamFailureError{Status: http.StatusServiceUnavailable, Msg: msgGitHubContentUnavailable, Code: apierror.CodeGitHubUnavailable, RetryAfter: retryAfter}
+	if rateLimited {
 		out.Msg = msgGitHubContentRateLimited
-		out.RetryAfter = clampRetryAfter(ee.RetryAfter)
 	}
 	return nil, false, out
+}
+
+// remainingRetry is how long until t in whole seconds, at least one second.
+func remainingRetry(t, now time.Time) time.Duration {
+	d := t.Sub(now)
+	if d <= time.Second {
+		return time.Second
+	}
+	return (d + time.Second - 1) / time.Second * time.Second
+}
+
+// failureWindow is how long a failed read is remembered.
+func failureWindow(err error) (d time.Duration, rateLimited bool) {
+	var ee *engineeringentity.Error
+	if errors.As(err, &ee) && contentRateLimited(ee) {
+		if ee.RetryAfter <= 0 {
+			return contentFailureTTL, true // rate limited with no Retry-After
+		}
+		d = ee.RetryAfter
+		if d > contentFailureRetryMax {
+			d = contentFailureRetryMax
+		}
+		if d < time.Second {
+			d = time.Second
+		}
+		return d, true
+	}
+	return contentFailureTTL, false
+}
+
+// recordFailureLocked remembers a failed upstream read and, for a rate limit, pauses
+// every read until the Retry-After has passed. A database failure or a cancelled
+// context is not GitHub's failure and is not remembered.
+func (s *productDiscussionContentService) recordFailureLocked(id string, err error) {
+	var dbErr *contentDBError
+	if errors.As(err, &dbErr) || errors.Is(err, context.Canceled) {
+		return
+	}
+	d, rl := failureWindow(err)
+	until := s.now().Add(d)
+	if rl && until.After(s.pauseUntil) {
+		s.pauseUntil = until
+	}
+	f := &contentFailure{id: id, until: until, err: err, rateLimited: rl}
+	if el, ok := s.failItems[id]; ok {
+		el.Value = f
+		s.failLRU.MoveToFront(el)
+	} else {
+		s.failItems[id] = s.failLRU.PushFront(f)
+	}
+	for s.failLRU.Len() > s.failCap && s.failLRU.Len() > 1 {
+		old := s.failLRU.Remove(s.failLRU.Back()).(*contentFailure)
+		delete(s.failItems, old.id)
+	}
+}
+
+func (s *productDiscussionContentService) clearFailureLocked(id string) {
+	if el, ok := s.failItems[id]; ok {
+		s.failLRU.Remove(el)
+		delete(s.failItems, id)
+	}
+}
+
+// gateLocked is non-nil while no upstream read may start for the work item: its
+// failure is remembered, or a rate limit pauses every read.
+func (s *productDiscussionContentService) gateLocked(id string) error {
+	now := s.now()
+	if el, ok := s.failItems[id]; ok {
+		f := el.Value.(*contentFailure)
+		if now.Before(f.until) {
+			s.failLRU.MoveToFront(el)
+			return &contentRememberedError{f: f, remaining: remainingRetry(f.until, now)}
+		}
+		s.failLRU.Remove(el)
+		delete(s.failItems, id)
+	}
+	if now.Before(s.pauseUntil) {
+		return &contentPausedError{remaining: remainingRetry(s.pauseUntil, now)}
+	}
+	return nil
+}
+
+// acquireSlot takes one of the upstream read slots, waiting up to slotWait.
+func (s *productDiscussionContentService) acquireSlot(ctx context.Context) error {
+	select {
+	case s.slots <- struct{}{}:
+		return nil
+	default:
+	}
+	t := time.NewTimer(s.slotWait)
+	defer t.Stop()
+	select {
+	case s.slots <- struct{}{}:
+		return nil
+	case <-t.C:
+		return errContentBusy
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // contentRateLimited is true when the failure is GitHub's rate limit: a 429, or the
@@ -307,16 +503,36 @@ func flightServes(f *contentFlight, link repository.ProductDiscussionContentLink
 func (s *productDiscussionContentService) fetch(ctx context.Context, link repository.ProductDiscussionContentLink) (*contentEntry, error) {
 	id := link.WorkItemID
 	s.mu.Lock()
-	// A call that just finished may have stored a fresh entry.
-	if hit := s.freshLocked(id, link); hit != nil {
-		s.mu.Unlock()
+	hit, f, gate := s.joinLocked(id, link)
+	s.mu.Unlock()
+	if hit != nil {
 		return hit, nil
 	}
-	if f, ok := s.flights[id]; ok && flightServes(f, link) {
-		s.mu.Unlock()
+	if f != nil {
 		return s.wait(ctx, f)
 	}
-	f := &contentFlight{version: link.DBNow, done: make(chan struct{})}
+	if gate != nil {
+		return nil, gate
+	}
+	// A new call: it needs one of the process-wide read slots.
+	if err := s.acquireSlot(ctx); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	// The wait may have been long: what was true before may not be any more.
+	hit, f, gate = s.joinLocked(id, link)
+	if hit != nil || f != nil || gate != nil {
+		s.mu.Unlock()
+		<-s.slots
+		if hit != nil {
+			return hit, nil
+		}
+		if f != nil {
+			return s.wait(ctx, f)
+		}
+		return nil, gate
+	}
+	f = &contentFlight{version: link.DBNow, done: make(chan struct{})}
 	s.flights[id] = f
 	s.mu.Unlock()
 
@@ -325,20 +541,38 @@ func (s *productDiscussionContentService) fetch(ctx context.Context, link reposi
 	return s.wait(ctx, f)
 }
 
+// joinLocked decides how a read for the link goes on: from a fresh entry (a call
+// that just finished may have stored one), by joining the call in progress, refused
+// by the failure memory or the rate-limit pause, or none of these (start a call).
+func (s *productDiscussionContentService) joinLocked(id string, link repository.ProductDiscussionContentLink) (*contentEntry, *contentFlight, error) {
+	if hit := s.freshLocked(id, link); hit != nil {
+		return hit, nil, nil
+	}
+	if f, ok := s.flights[id]; ok && flightServes(f, link) {
+		return nil, f, nil
+	}
+	return nil, nil, s.gateLocked(id)
+}
+
 // runFlight reads upstream for the flight. A panic becomes an error for every waiter:
 // the flight always ends, is always removed, and never takes the process down.
 func (s *productDiscussionContentService) runFlight(ctx context.Context, link repository.ProductDiscussionContentLink, f *contentFlight) {
 	id := link.WorkItemID
 	var e *contentEntry
 	var err error
+	defer func() { <-s.slots }() // the slot fetch took; released last
 	defer func() {
 		if r := recover(); r != nil {
-			slog.ErrorContext(ctx, "product discussion content: the read panicked", "workItemId", id, "panic", fmt.Sprint(r))
+			// The type only: the value could hold issue content.
+			slog.ErrorContext(ctx, "product discussion content: the read panicked", "workItemId", id, "panicType", fmt.Sprintf("%T", r))
 			e, err = nil, errors.New("product discussion content read failed unexpectedly")
 		}
 		s.mu.Lock()
 		if err == nil && e != nil {
 			s.storeLocked(e)
+			s.clearFailureLocked(id)
+		} else if err != nil {
+			s.recordFailureLocked(id, err)
 		}
 		if s.flights[id] == f {
 			delete(s.flights, id)

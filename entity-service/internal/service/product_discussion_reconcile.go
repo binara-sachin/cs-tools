@@ -846,10 +846,14 @@ func (s *productDiscussionSync) findFirstResponse(ctx context.Context, l reposit
 			if c.AuthorLogin != nil {
 				author = *c.AuthorLogin
 			}
-			created := s.now().UTC()
-			if t := parseRFC3339(c.CreatedAt); t != nil {
-				created = *t
+			t := parseRFC3339(c.CreatedAt)
+			if t == nil {
+				// Never guess "now": it could make this comment the first reply.
+				slog.WarnContext(ctx, "product discussion reconcile: a comment's createdAt could not be parsed; skipping it",
+					"workItemId", l.WorkItemID, "commentId", c.ID)
+				continue
 			}
+			created := *t
 			fc := repository.FirstResponseComment{WorkItemID: l.WorkItemID, CommentID: c.ID, Body: c.Body, Author: author, CreatedOn: created}
 			// The portal's own comment is posted by the bot account, so the echo match comes
 			// before the bot skip (the webhook path's order): a bot-authored echo of a PENDING

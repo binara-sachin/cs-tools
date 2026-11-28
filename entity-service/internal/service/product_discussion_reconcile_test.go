@@ -1003,10 +1003,10 @@ func TestBackfill_FirstReplyIgnoresTheConfiguredBotsAnyBotLoginAndPortalEchoes(t
 	eng.comments = func(int, int) ([]engineeringentity.IssueComment, error) {
 		l := func(v string) *string { return &v }
 		return []engineeringentity.IssueComment{
-			{ID: 1, Body: "from the portal", AuthorLogin: l("portal-bot")},
-			{ID: 2, Body: "from the board automation", AuthorLogin: l("github-project-automation[bot]")},
-			{ID: 3, Body: "from a person", AuthorLogin: l("octo")},
-			{ID: 4, Body: "no author"},
+			{ID: 1, Body: "from the portal", AuthorLogin: l("portal-bot"), CreatedAt: "2026-11-01T11:00:00Z"},
+			{ID: 2, Body: "from the board automation", AuthorLogin: l("github-project-automation[bot]"), CreatedAt: "2026-11-01T11:01:00Z"},
+			{ID: 3, Body: "from a person", AuthorLogin: l("octo"), CreatedAt: "2026-11-01T11:02:00Z"},
+			{ID: 4, Body: "no author", CreatedAt: "2026-11-01T11:03:00Z"},
 		}, nil
 	}
 	// Project automation's comment (2) ends in [bot]: it never counts as a reply. A portal
@@ -1272,6 +1272,61 @@ func TestReconcile_FirstResponseIsTheEarliestReplyThatIsNeitherABotNorAnEcho(t *
 	}
 	if repo.recorded[0].Author != "dana" || !repo.recorded[0].CreatedOn.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) {
 		t.Errorf("candidate = %+v, want dana at the comment's created_at", repo.recorded[0])
+	}
+}
+
+// A comment whose createdAt cannot be read is skipped (never treated as created "now"), with
+// a WARN naming its id; the next comment still counts.
+func TestReconcile_FirstResponseSkipsACommentWithAnUnreadableCreatedAt(t *testing.T) {
+	logs := captureLogs(t)
+	clock := &fakeSyncClock{t: time.Now()}
+	repo := firstResponseRepo("wi1")
+	eng := &fakeSyncEng{clock: clock}
+	eng.comments = func(int, int) ([]engineeringentity.IssueComment, error) {
+		bad := ghComment(1, "octo")
+		bad.CreatedAt = "yesterday-ish"
+		return []engineeringentity.IssueComment{bad, ghComment(2, "dana")}, nil
+	}
+	svc := newTestSync(eng, repo, clock)
+	if _, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	var ids []int64
+	for _, c := range repo.recorded {
+		ids = append(ids, c.CommentID)
+	}
+	if fmt.Sprint(ids) != "[2]" {
+		t.Errorf("candidates = %v, want only comment 2", ids)
+	}
+	if out := logs.String(); !strings.Contains(out, "level=WARN") || !strings.Contains(out, "commentId=1") {
+		t.Errorf("log = %s", out)
+	}
+}
+
+func TestBackfill_FirstResponseSkipsACommentWithAnUnreadableCreatedAt(t *testing.T) {
+	logs := captureLogs(t)
+	eng, repo, svc := backfillFixture()
+	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
+		if q.State != "open" || q.Page > 1 {
+			return nil, nil
+		}
+		return []engineeringentity.IssueDetail{issue(1)}, nil
+	}
+	eng.comments = func(int, int) ([]engineeringentity.IssueComment, error) {
+		login := "octo"
+		return []engineeringentity.IssueComment{
+			{ID: 11, Body: "a", AuthorLogin: &login, CreatedAt: "", UpdatedAt: ""},
+			{ID: 12, Body: "b", AuthorLogin: &login, CreatedAt: "2026-11-01T11:00:00Z"},
+		}, nil
+	}
+	if _, err := svc.Backfill(context.Background(), domain.ProductDiscussionBackfillRequest{Owner: "example-org", Repository: "example-repo"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.recorded) != 1 || repo.recorded[0].CommentID != 12 {
+		t.Errorf("candidates = %+v, want only comment 12", repo.recorded)
+	}
+	if !strings.Contains(logs.String(), "commentId=11") {
+		t.Errorf("log = %s", logs.String())
 	}
 }
 
