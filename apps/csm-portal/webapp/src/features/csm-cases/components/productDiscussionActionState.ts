@@ -60,6 +60,21 @@ function lastFailed(
   return newest?.status === "FAILED" ? newest : undefined;
 }
 
+/** A cancellation older than this is not shown. */
+export const CANCELLED_NOTICE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** The newest command of a kind, when it ended CANCELLED within the last 24 hours. */
+function lastCancelled(
+  item: ProductDiscussionDetail,
+  kind: ProductGitHubCommand["kind"],
+  now: number,
+): ProductGitHubCommand | undefined {
+  const newest = (item.commands ?? []).find((c) => c.kind === kind);
+  if (newest?.status !== "CANCELLED") return undefined;
+  const at = Date.parse(newest.createdOn);
+  return Number.isNaN(at) || now - at <= CANCELLED_NOTICE_MAX_AGE_MS ? newest : undefined;
+}
+
 function awaiting(
   item: ProductDiscussionDetail,
   kind: ProductGitHubCommand["kind"],
@@ -110,6 +125,10 @@ export interface ProductDiscussionActionState {
   showAwaiting: boolean;
   moveFailed: ProductGitHubCommand | undefined;
   closeFailed: ProductGitHubCommand | undefined;
+  /** The newest cancelled move / close / re-open, until dismissed (an informational notice). */
+  moveCancelled: ProductGitHubCommand | undefined;
+  closeCancelled: ProductGitHubCommand | undefined;
+  dismissCancelled: (commandId: string) => void;
   canReopen: boolean;
   reopenDisabledReason: string | null;
   openReopen: () => void;
@@ -153,6 +172,7 @@ export function useProductDiscussionActionState(
   const reopenKey = useComposedKey();
   const [reopenOpen, setReopenOpen] = useState(false);
   const [reopenError, setReopenError] = useState<string | null>(null);
+  const [dismissed, setDismissed] = useState<string[]>([]);
 
   const active = item.linkState === "ACTIVE";
   const movePending = hasPending(item, "SET_BOARD_STATUS");
@@ -164,6 +184,12 @@ export function useProductDiscussionActionState(
   const stateAwaiting = awaiting(item, "SET_STATE", now);
   const moveFailed = lastFailed(item, "SET_BOARD_STATUS");
   const closeFailed = lastFailed(item, "SET_STATE");
+  const shownCancelled = (kind: ProductGitHubCommand["kind"]): ProductGitHubCommand | undefined => {
+    const c = lastCancelled(item, kind, now);
+    return c && !dismissed.includes(c.id) ? c : undefined;
+  };
+  const moveCancelled = shownCancelled("SET_BOARD_STATUS");
+  const closeCancelled = shownCancelled("SET_STATE");
   const busy = move.isPending || close.isPending || reopen.isPending || ctx.retrying;
 
   const canMove =
@@ -294,6 +320,9 @@ export function useProductDiscussionActionState(
     reopenPending,
     moveFailed,
     closeFailed,
+    moveCancelled,
+    closeCancelled,
+    dismissCancelled: (commandId) => setDismissed((d) => (d.includes(commandId) ? d : [...d, commandId])),
     retry: ctx.retry,
     canReopen,
     reopenDisabledReason: canReopen ? busyReason : reopenReason,

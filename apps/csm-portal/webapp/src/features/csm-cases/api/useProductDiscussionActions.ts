@@ -17,6 +17,7 @@
 import { useMutation, useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
+import { productWorkItemContentKey } from "@features/csm-cases/api/useProductWorkItemContent";
 import type {
   ProductAddCommentResponse,
   ProductCommandResponse,
@@ -56,14 +57,9 @@ function useMergeIntoDetail(workItemId: string) {
         if (!old) return old;
         const commands = [command, ...(old.commands ?? []).filter((c) => c.id !== command.id)];
         if (!comment) return { ...old, commands };
-        const pending = old.pendingComments ?? [];
-        return {
-          ...old,
-          commands,
-          pendingComments: pending.some((p) => p.commandId === comment.commandId)
-            ? pending
-            : [...pending, comment],
-        };
+        // An optimistic entry with the same command id is replaced by the server's.
+        const pending = (old.pendingComments ?? []).filter((p) => p.commandId !== comment.commandId);
+        return { ...old, commands, pendingComments: [...pending, comment] };
       },
     );
   };
@@ -73,6 +69,7 @@ export function useAddProductDiscussionComment(
   workItemId: string,
 ): UseMutationResult<ProductAddCommentResponse, Error, { body: string; idempotencyKey?: string }> {
   const api = useBackendApi();
+  const queryClient = useQueryClient();
   const refresh = useRefreshAfterAction(workItemId);
   const merge = useMergeIntoDetail(workItemId);
   return useMutation({
@@ -82,18 +79,14 @@ export function useAddProductDiscussionComment(
         { body },
         keyHeaders(idempotencyKey),
       ),
-    onSuccess: (res, { body }) => {
-      merge(
-        {
-          commandId: res.command.id,
-          body,
-          author: res.comment?.author || res.command.requestedBy,
-          createdOn: res.command.createdOn,
-          status: "PENDING",
-        },
-        res.command,
-      );
+    onSuccess: (res) => {
+      // `pendingComment` is absent for a replay of a comment that is already delivered: insert
+      // nothing, and read the detail and the content again (the content has the comment now).
+      merge(res.pendingComment ?? null, res.command);
       refresh();
+      if (!res.pendingComment) {
+        void queryClient.invalidateQueries({ queryKey: productWorkItemContentKey(workItemId) });
+      }
     },
     // A 409 means the server state moved on; show it and pick up the new state.
     onError: refresh,

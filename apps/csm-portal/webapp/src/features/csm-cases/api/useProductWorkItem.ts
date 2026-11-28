@@ -54,7 +54,8 @@ export function useProductWorkItem(
       const key = [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, id ?? ""];
       const previous = queryClient.getQueryData<ProductDiscussionDetail | null>(key);
       const startedAt = Date.now();
-      const next = await api.get<ProductDiscussionDetail>(`/product-work-items/${encodeURIComponent(id as string)}`);
+      const response = await api.get<ProductDiscussionDetail>(`/product-work-items/${encodeURIComponent(id as string)}`);
+      const next = response ? { ...response, clientReceivedAt: Date.now() } : response;
       // Here, not in an observer, so it runs once per fetch however many components watch the detail.
       if (commandDeliveredBetween(previous, next)) {
         const contentKey = productWorkItemContentKey(id as string);

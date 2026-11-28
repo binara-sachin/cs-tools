@@ -130,11 +130,13 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   // The GitHub content (description, issue facts, comments) is its own query: the detail's
   // polling never requests it. It is read on mount, on the refresh buttons, and when a queued
   // write is seen delivered (`useProductWorkItem`).
-  const contentQuery = useProductWorkItemContent(id, !!item);
+  // A link that is not ACTIVE has no reachable issue: its content is never requested.
+  const linkActive = item?.linkState === "ACTIVE";
+  const contentQuery = useProductWorkItemContent(id, linkActive);
   const comments = useDiscussionComments(item, contentQuery.data);
   const refreshAll = (): void => {
     void refetch();
-    void contentQuery.refetch();
+    if (linkActive) void contentQuery.refetch();
   };
   useReportCaseTabMeta(id, {
     label: item ? `${item.github.repository}#${item.github.issueNumber}` : undefined,
@@ -215,9 +217,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   const deliveryOf = (
     comment: ProductDiscussionComment,
   ): { status: "PENDING" | "FAILED" | "CANCELLED" | null; command?: ProductGitHubCommand } => {
-    const command = commands.find(
-      (c) => c.id === comment.commandId || (c.commentId && c.commentId === comment.id),
-    );
+    const command = commands.find((c) => c.id === comment.commandId);
     // A comment the content already carries is on GitHub, whatever a lagging command list says.
     if (comment.delivery === "DELIVERED") return { status: null };
     const status = command?.status ?? comment.delivery;
@@ -418,7 +418,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
           item={item}
           caseLinkState={caseLinkState}
           content={contentQuery.data}
-          contentLoading={contentQuery.isPending}
+          contentLoading={contentQuery.isPending && linkActive}
         />
 
         <Box sx={{ borderBottom: 1, borderColor: "divider" }}>

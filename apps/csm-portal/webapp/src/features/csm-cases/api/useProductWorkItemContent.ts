@@ -24,6 +24,21 @@ import type { ProductDiscussionContent } from "@features/csm-cases/types/product
 export const productWorkItemContentKey = (id: string): readonly [string, string] =>
   [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM_CONTENT, id] as const;
 
+/** What the content error means for the page. */
+export type ContentErrorKind = "link_not_active" | "not_found" | "unavailable";
+
+/** Reads the status and `errorCode` of a `BackendApiError` (the same way `discussion_closed` is read). */
+export function contentErrorKind(error: unknown): ContentErrorKind {
+  const e = error as { status?: number; payload?: { errorCode?: string } } | null | undefined;
+  const code = e?.payload?.errorCode;
+  if (code === "link_not_active") return "link_not_active";
+  if (code === "github_issue_not_found") return "not_found";
+  if (code === "github_unavailable") return "unavailable";
+  if (!code && e?.status === 409) return "link_not_active";
+  if (!code && e?.status === 404) return "not_found";
+  return "unavailable";
+}
+
 /** When the latest content request of each discussion started (read by the detail's delivery check). */
 export const contentFetchStartedAt = new Map<string, number>();
 
@@ -33,7 +48,8 @@ export const contentFetchStartedAt = new Map<string, number>();
  * `github_unavailable`) while the detail still loads. It never polls: it is
  * refetched on mount once stale, on a manual refresh, and when a queued write is seen
  * delivered (see `useProductWorkItem`). `enabled` is false until the detail of the same
- * discussion has loaded, so an unknown or forbidden discussion never requests it.
+ * discussion has loaded with an ACTIVE link, so an unknown, forbidden or dead-linked discussion
+ * never requests it (callers must not `refetch()` it then either).
  */
 export function useProductWorkItemContent(
   id: string | undefined,
@@ -44,15 +60,24 @@ export function useProductWorkItemContent(
   return useQuery<ProductDiscussionContent, Error>({
     queryKey: productWorkItemContentKey(id ?? ""),
     queryFn: async (): Promise<ProductDiscussionContent> => {
-      contentFetchStartedAt.set(id as string, Date.now());
+      const startedAt = Date.now();
+      contentFetchStartedAt.set(id as string, startedAt);
       const content = await api.get<ProductDiscussionContent>(
         `/product-work-items/${encodeURIComponent(id as string)}/content`,
       );
-      // The client turns a 404 into null; for the content that is an error to show.
-      if (!content) throw new Error("This discussion's GitHub content was not found.");
-      return content;
+      // The client turns a 404 into null (and drops its body); for the content that is the
+      // server's `github_issue_not_found`.
+      if (!content) {
+        throw Object.assign(new Error("The issue was not found on GitHub."), {
+          status: 404,
+          payload: { errorCode: "github_issue_not_found" },
+        });
+      }
+      return { ...content, clientRequestedAt: startedAt };
     },
     enabled: !!id && enabled,
+    // No automatic retry: the server retries nothing and may be rate limited; the notice has Retry.
+    retry: false,
     staleTime: 30_000,
     // A remount inside the 30 s freshness window (tab switch, return to the page) reads nothing.
     refetchOnMount: true,

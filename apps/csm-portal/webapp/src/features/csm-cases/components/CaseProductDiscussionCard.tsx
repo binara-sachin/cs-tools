@@ -269,7 +269,7 @@ export function CaseProductDiscussionCard({
 }: CaseProductDiscussionCardProps): JSX.Element {
   const { data: detail, isError, isFetching, refetch } = useProductWorkItem(summary.id);
   // The latest activity shows the GitHub content, so it is read here (not for the title and chips).
-  const content = useProductWorkItemContent(summary.id, !!detail);
+  const content = useProductWorkItemContent(summary.id, detail?.linkState === "ACTIVE");
   const comments = useDiscussionComments(detail, content.data);
   // Always the REAL router for the navigation (a case tab's override navigate
   // only opens a tab); the override is read only for where this card is "now".
@@ -297,7 +297,7 @@ export function CaseProductDiscussionCard({
           isFetching={isFetching || content.isFetching}
           onRefresh={() => {
             void refetch();
-            void content.refetch();
+            if (detail?.linkState === "ACTIVE") void content.refetch();
           }}
           caseLinkState={caseLinkState}
           onViewFull={() =>

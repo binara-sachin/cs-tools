@@ -513,13 +513,42 @@ function FailedRow({
   );
 }
 
+/** A cancelled move, close or re-open: informational (nothing to retry), until dismissed. */
+function CancelledRow({ cmd }: { cmd: ProductGitHubCommand }): JSX.Element | null {
+  const state = useProductDiscussionActionContext();
+  if (!state) return null;
+  return (
+    <Alert severity="info" onClose={() => state.dismissCancelled(cmd.id)}>
+      {cmd.lastError?.trim() ? `Not done: ${cmd.lastError.trim()}` : "This action was cancelled."}
+    </Alert>
+  );
+}
+
 /** Pending, "waiting for GitHub" and failed (with Retry) rows of the state
  * changes. Renders nothing for a non-writer or when there is nothing to say. */
 export function ProductDiscussionActionStatus(): JSX.Element | null {
   const state = useProductDiscussionActionContext();
   if (!state || !state.canWrite) return null;
-  const { movePending, closePending, reopenPending, showAwaiting, moveFailed, closeFailed } = state;
-  if (!movePending && !closePending && !reopenPending && !showAwaiting && !moveFailed && !closeFailed) {
+  const {
+    movePending,
+    closePending,
+    reopenPending,
+    showAwaiting,
+    moveFailed,
+    closeFailed,
+    moveCancelled,
+    closeCancelled,
+  } = state;
+  if (
+    !movePending &&
+    !closePending &&
+    !reopenPending &&
+    !showAwaiting &&
+    !moveFailed &&
+    !closeFailed &&
+    !moveCancelled &&
+    !closeCancelled
+  ) {
     return null;
   }
   return (
@@ -548,6 +577,8 @@ export function ProductDiscussionActionStatus(): JSX.Element | null {
       {closeFailed && (
         <FailedRow label={closeFailed.targetState === "OPEN" ? "Re-open" : "Close"} cmd={closeFailed} />
       )}
+      {moveCancelled && <CancelledRow cmd={moveCancelled} />}
+      {closeCancelled && <CancelledRow cmd={closeCancelled} />}
     </Box>
   );
 }

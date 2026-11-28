@@ -884,8 +884,8 @@ describe("ProductDiscussionDetailPage", () => {
 
   describe("composer", () => {
     const sent = {
-      comment: { id: "cm-1", author: "Me", body: "hi", createdOn: "2026-01-02T00:00:00Z", origin: "PORTAL", delivery: "PENDING", commandId: "cmd-c" },
-      command: { id: "cmd-c", kind: "ADD_COMMENT", status: "PENDING", attempts: 0, requestedBy: "u", createdOn: "2026-01-02T00:00:00Z", commentId: "cm-1" },
+      pendingComment: { commandId: "cmd-c", author: "Me", body: "hi", createdOn: "2026-01-02T00:00:00Z", status: "PENDING" },
+      command: { id: "cmd-c", kind: "ADD_COMMENT", status: "PENDING", attempts: 0, requestedBy: "u", createdOn: "2026-01-02T00:00:00Z" },
     };
 
     it("sits above the activity timeline", async () => {

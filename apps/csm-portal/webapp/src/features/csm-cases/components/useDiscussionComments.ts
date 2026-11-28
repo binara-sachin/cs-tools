@@ -23,12 +23,25 @@ import type {
 } from "@features/csm-cases/types/productWorkItems";
 import { composeDiscussionComments } from "@features/csm-cases/utils/productDiscussionTimeline";
 
-type Pending = Record<string, ProductDiscussionPendingComment>;
+type Entry = {
+  comment: ProductDiscussionPendingComment;
+  /** When the detail response that showed the command DELIVERED arrived (client clock); set once
+   * the entry is retained. Unknown when the detail carries no stamp: it is then never dropped by
+   * the rule below. */
+  deliveredSeenAt?: number;
+};
+type Entries = Record<string, Entry>;
 
-function samePending(a: Pending, b: Pending): boolean {
+function sameEntries(a: Entries, b: Entries): boolean {
   const ka = Object.keys(a);
   if (ka.length !== Object.keys(b).length) return false;
-  return ka.every((k) => b[k] && a[k].status === b[k].status && a[k].body === b[k].body);
+  return ka.every(
+    (k) =>
+      b[k] &&
+      a[k].comment.status === b[k].comment.status &&
+      a[k].comment.body === b[k].comment.body &&
+      a[k].deliveredSeenAt === b[k].deliveredSeenAt,
+  );
 }
 
 /**
@@ -37,14 +50,16 @@ function samePending(a: Pending, b: Pending): boolean {
  *
  * When a command is delivered the detail stops listing its comment, and the content only has it
  * after its own refetch. The entry is remembered here and shown until the content carries a
- * comment with that command id, so there is neither a gap nor a duplicate.
+ * comment with that command id, so there is neither a gap nor a duplicate. It is dropped when a
+ * successful content read that started after the delivery was seen still does not carry it (the
+ * comment was deleted on GitHub meanwhile).
  */
 export function useDiscussionComments(
   item: ProductDiscussionDetail | null | undefined,
   content: ProductDiscussionContent | undefined,
 ): ProductDiscussionComment[] {
   const itemId = item?.id;
-  const [remembered, setRemembered] = useState<{ id: string | undefined; entries: Pending }>({
+  const [remembered, setRemembered] = useState<{ id: string | undefined; entries: Entries }>({
     id: itemId,
     entries: {},
   });
@@ -54,22 +69,27 @@ export function useDiscussionComments(
   const onGitHub = new Set(
     (content?.conversation ?? []).map((c) => c.commandId).filter((c): c is string => !!c),
   );
+  const readStartedAt = content?.clientRequestedAt;
   const previous = remembered.id === itemId ? remembered.entries : {};
-  const next: Pending = {};
+  const next: Entries = {};
   for (const p of listed ?? []) {
-    if (!onGitHub.has(p.commandId)) next[p.commandId] = p;
+    if (!onGitHub.has(p.commandId)) next[p.commandId] = { comment: p };
   }
-  for (const [commandId, p] of Object.entries(previous)) {
+  for (const [commandId, entry] of Object.entries(previous)) {
     if (commandId in next || onGitHub.has(commandId)) continue;
     // No longer listed: keep it only while its command shows as delivered (a cancelled one is gone).
-    if (commands?.some((c) => c.id === commandId && c.status === "DELIVERED")) next[commandId] = p;
+    if (!commands?.some((c) => c.id === commandId && c.status === "DELIVERED")) continue;
+    const seenAt = entry.deliveredSeenAt ?? item?.clientReceivedAt;
+    // A read that started after the delivery was seen and still lacks the comment: it is gone.
+    if (seenAt !== undefined && readStartedAt !== undefined && readStartedAt >= seenAt) continue;
+    next[commandId] = { comment: entry.comment, deliveredSeenAt: seenAt };
   }
-  if (remembered.id !== itemId || !samePending(previous, next)) {
+  if (remembered.id !== itemId || !sameEntries(previous, next)) {
     setRemembered({ id: itemId, entries: next });
   }
 
   return useMemo(
-    () => composeDiscussionComments(content, listed, Object.values(next)),
+    () => composeDiscussionComments(content, listed, Object.values(next).map((e) => e.comment)),
     // `next` is rebuilt every render; its content is covered by these inputs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [content, listed, commands, remembered],

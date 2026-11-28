@@ -1070,6 +1070,8 @@ sharing by link"); the webapp only shows them.
 
 ## Product discussion page: GitHub Markdown in and out
 
+The description and comments are a separate query (`GET /product-work-items/{id}/content`, `useProductWorkItemContent`) that is enabled only for an ACTIVE link and has `retry: false`: a dead link (inaccessible, transferred, deleted) or a `link_not_active` / `github_issue_not_found` answer shows a neutral notice with Open on GitHub and no Retry, and only `github_unavailable` (or anything else) offers Retry; nothing refetches it automatically, and a caller must not `refetch()` it while the link is dead. `Retry-After` is not honoured: `BackendApiError` carries no response headers.
+
 The product discussion page (`ProductDiscussionDetailPage.tsx`) reads and writes GitHub-flavoured Markdown, because
 comments are stored and sent to GitHub as Markdown. Bodies and the description render through `CsmCaseCommentBubble`
 with `bodyFormat: "markdown"` (`markdownToHtml`, `html: false`, then `sanitizeRichTextHtml`), never as raw HTML. The

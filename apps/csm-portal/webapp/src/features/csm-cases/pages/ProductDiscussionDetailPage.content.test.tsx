@@ -230,6 +230,105 @@ describe("ProductDiscussionDetailPage with the GitHub content as its own request
     });
   });
 
+  describe("a dead link or a refusal from the server", () => {
+    const refused = (status: number, errorCode: string) =>
+      Object.assign(new Error("refused"), { status, payload: { errorCode } });
+
+    it.each([
+      ["INACCESSIBLE", "inaccessible"],
+      ["TRANSFERRED", "transferred"],
+      ["DELETED", "deleted"],
+    ])("never requests the content for a %s link and shows the neutral notice", async (linkState, words) => {
+      serve({ detail: () => detail({ linkState }), content: () => content() });
+      renderPage();
+      expect(
+        await screen.findByText(
+          `This discussion's GitHub issue is no longer reachable (${words}). Its description and comments cannot be shown.`,
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", ISSUE_URL);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByText("GitHub content could not be loaded.")).toBeNull();
+      expect(screen.queryByTestId("discussion-content-loading")).toBeNull();
+      expect(screen.queryByTestId("overview-content-placeholder")).toBeNull();
+      // the refresh button does not request it either
+      fireEvent.click(screen.getByRole("button", { name: "Refresh activity timeline" }));
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      expect(contentCalls()).toBe(0);
+    });
+
+    it("link_not_active (409): the same neutral notice, with Open on GitHub and no Retry", async () => {
+      serve({
+        detail: () => detail(),
+        content: () => {
+          throw refused(409, "link_not_active");
+        },
+      });
+      renderPage();
+      expect(await screen.findByText(/no longer reachable/)).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", ISSUE_URL);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByText("GitHub content could not be loaded.")).toBeNull();
+    });
+
+    it("github_issue_not_found (404): says so, with Open on GitHub and no Retry", async () => {
+      serve({
+        detail: () => detail(),
+        content: () => {
+          throw refused(404, "github_issue_not_found");
+        },
+      });
+      renderPage();
+      expect(await screen.findByText("The issue was not found on GitHub.")).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", ISSUE_URL);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+
+    it("a plain 404 (the client's null) is the same as github_issue_not_found", async () => {
+      serve({ detail: () => detail(), content: () => null });
+      renderPage();
+      expect(await screen.findByText("The issue was not found on GitHub.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    });
+
+    it.each([
+      ["github_unavailable", 503],
+      ["something_else", 500],
+    ])("%s (%i): the load-failed notice with Retry", async (code, status) => {
+      serve({
+        detail: () => detail(),
+        content: () => {
+          throw refused(status, code);
+        },
+      });
+      renderPage();
+      expect(await screen.findByText("GitHub content could not be loaded.")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+      expect(screen.getByRole("link", { name: "Open on GitHub" })).toBeInTheDocument();
+    });
+
+    it("makes exactly one content request on a 503, however the app retries by default", async () => {
+      serve({ detail: () => detail(), content: () => { throw unavailable(); } });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: 2, retryDelay: 1 } } });
+      render(
+        <QueryClientProvider client={qc}>
+          <MemoryRouter initialEntries={[{ pathname: "/product-discussions/wi-1", state: { from: "/x" } }]}>
+            <Routes>
+              <Route path="/product-discussions/:id" element={<ProductDiscussionDetailPage />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(await screen.findByText("GitHub content could not be loaded.")).toBeInTheDocument();
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 100));
+      });
+      expect(contentCalls()).toBe(1);
+    });
+  });
+
   it("shows the stale notice with the time of the copy", async () => {
     serve({ detail: () => detail(), content: () => content({ stale: true }) });
     renderPage();

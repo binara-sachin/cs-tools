@@ -577,6 +577,72 @@ describe("product discussion write-back", () => {
       );
     });
 
+    it("shows a cancelled move as a notice with its text, and no Retry; it can be dismissed", async () => {
+      const recent = new Date(Date.now() - 60_000).toISOString();
+      getMock.mockResolvedValue(
+        detail({
+          commands: [
+            cmd({
+              status: "CANCELLED",
+              createdOn: recent,
+              lastError: 'The card was moved on GitHub to "Done" after this action was requested.',
+            }),
+          ],
+        }),
+      );
+      renderDialog();
+      await loaded();
+      expect(
+        screen.getByText('Not done: The card was moved on GitHub to "Done" after this action was requested.'),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.queryByText(/failed/)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByText(/Not done:/)).toBeNull();
+    });
+
+    it("shows a cancelled close or re-open with its text, and a fallback text when there is none", async () => {
+      const recent = new Date(Date.now() - 60_000).toISOString();
+      getMock.mockResolvedValue(
+        detail({
+          commands: [
+            cmd({ id: "c9", kind: "SET_STATE", status: "CANCELLED", createdOn: recent, targetState: "OPEN", lastError: "The discussion was not re-opened, so this note was not posted." }),
+          ],
+        }),
+      );
+      const first = renderDialog();
+      await loaded();
+      expect(screen.getByText("Not done: The discussion was not re-opened, so this note was not posted.")).toBeInTheDocument();
+      first.unmount();
+      getMock.mockResolvedValue(detail({ commands: [cmd({ id: "c9", kind: "SET_STATE", status: "CANCELLED", createdOn: recent })] }));
+      renderDialog();
+      await loaded();
+      expect(await screen.findByText("This action was cancelled.")).toBeInTheDocument();
+    });
+
+    it("does not show a cancellation older than 24 hours, nor one a newer command of its kind has replaced", async () => {
+      const old = new Date(Date.now() - 25 * 3600_000).toISOString();
+      const recent = new Date(Date.now() - 60_000).toISOString();
+      getMock.mockResolvedValue(
+        detail({ commands: [cmd({ status: "CANCELLED", createdOn: old, lastError: "too old" })] }),
+      );
+      const first = renderDialog();
+      await loaded();
+      expect(screen.queryByText(/too old/)).toBeNull();
+      first.unmount();
+      getMock.mockResolvedValue(
+        detail({
+          commands: [
+            cmd({ id: "new", status: "DELIVERED", createdOn: recent }),
+            cmd({ id: "older", status: "CANCELLED", createdOn: recent, lastError: "superseded" }),
+          ],
+        }),
+      );
+      renderDialog();
+      await loaded();
+      expect(screen.queryByText(/superseded/)).toBeNull();
+    });
+
     it("shows a failed close with its error", async () => {
       getMock.mockResolvedValue(
         detail({ commands: [cmd({ id: "c3", kind: "SET_STATE", status: "FAILED", lastError: "boom" })] }),
@@ -599,8 +665,11 @@ describe("product discussion write-back", () => {
         delivery: "PENDING",
         commandId: "cmd-c",
       };
-      const command = cmd({ id: "cmd-c", kind: "ADD_COMMENT", commentId: "cm-1" });
-      postMock.mockResolvedValue({ comment, command });
+      const command = cmd({ id: "cmd-c", kind: "ADD_COMMENT" });
+      postMock.mockResolvedValue({
+        pendingComment: { commandId: "cmd-c", body: "hello team", author: "Me", createdOn: "2026-01-02T00:00:00Z", status: "PENDING" },
+        command,
+      });
       // The refetch after the action returns what the server now holds.
       getMock.mockResolvedValueOnce(detail()).mockResolvedValue(
         detail({ conversation: [comment], commands: [command] }),
@@ -633,7 +702,7 @@ describe("product discussion write-back", () => {
       postMock.mockImplementation(async () => {
         postDone = true;
         return {
-          comment: { author: "Me" },
+          pendingComment: { commandId: "cmd-c", body: "hello team", author: "me@wso2.com", createdOn: "2026-01-02T00:00:00Z", status: "PENDING" },
           command: cmd({ id: "cmd-c", kind: "ADD_COMMENT", requestedBy: "me@wso2.com" }),
         };
       });
@@ -650,6 +719,55 @@ describe("product discussion write-back", () => {
       const content = qc.getQueryData<{ conversation: unknown[] }>(["csm-product-work-item-content", "wi-1"]);
       expect(content?.conversation).toEqual([]);
       expect(screen.getByText("Pending")).toBeInTheDocument();
+    });
+
+    it("inserts nothing and reads the detail and the content again when the answer has no pendingComment (a replay)", async () => {
+      const contentCalls = (): number => getMock.mock.calls.filter(([u]) => String(u).endsWith("/content")).length;
+      const detailCalls = (): number => getMock.mock.calls.filter(([u]) => !String(u).endsWith("/content")).length;
+      getMock.mockImplementation((url: string) =>
+        Promise.resolve(
+          String(url).endsWith("/content")
+            ? { description: null, conversation: [], conversationTotal: 0, conversationTruncated: false, fetchedOn: "2026-01-02T14:05:00Z", stale: false }
+            : detail(),
+        ),
+      );
+      postMock.mockResolvedValue({
+        command: cmd({ id: "cmd-c", kind: "ADD_COMMENT", status: "DELIVERED", deliveredOn: "2026-01-02T00:00:03Z", githubCommentId: 77 }),
+      });
+      const { qc } = renderDialog();
+      await loaded();
+      await waitFor(() => expect(contentCalls()).toBe(1));
+      const detailBefore = detailCalls();
+      fireEvent.change(await openComposerSource(), { target: { value: "hello again" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await waitFor(() => expect(contentCalls()).toBe(2));
+      await waitFor(() => expect(detailCalls()).toBeGreaterThan(detailBefore));
+      const cached = qc.getQueryData<ProductDiscussionDetail>(["csm-product-work-item", "wi-1"]);
+      expect(cached?.pendingComments ?? []).toEqual([]);
+      expect(screen.queryByText("Pending")).toBeNull();
+    });
+
+    it("replaces an optimistic pending entry that has the same command id", async () => {
+      getMock.mockResolvedValue(detail());
+      postMock.mockResolvedValue({
+        pendingComment: { commandId: "cmd-c", body: "server body", author: "me@wso2.com", createdOn: "2026-01-02T00:00:00Z", status: "PENDING" },
+        command: cmd({ id: "cmd-c", kind: "ADD_COMMENT" }),
+      });
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      renderDialog(qc);
+      await loaded();
+      qc.setQueryData(["csm-product-work-item", "wi-1"], {
+        ...detail(),
+        pendingComments: [{ commandId: "cmd-c", body: "optimistic", author: "x", createdOn: "2026-01-01T00:00:00Z", status: "PENDING" }],
+      });
+      getMock.mockImplementation(() => new Promise(() => {}));
+      fireEvent.change(await openComposerSource(), { target: { value: "typed" } });
+      fireEvent.click(screen.getByRole("button", { name: SEND }));
+      await waitFor(() => expect(postMock).toHaveBeenCalled());
+      await waitFor(() => {
+        const cached = qc.getQueryData<ProductDiscussionDetail>(["csm-product-work-item", "wi-1"]);
+        expect(cached?.pendingComments).toEqual([expect.objectContaining({ commandId: "cmd-c", body: "server body" })]);
+      });
     });
 
     it("shows a failed comment with its error and retries its command", async () => {

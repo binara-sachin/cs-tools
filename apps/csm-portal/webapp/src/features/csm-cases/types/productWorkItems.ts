@@ -174,15 +174,17 @@ export interface ProductGitHubCommand {
   requestedBy: string;
   createdOn: string;
   deliveredOn?: string | null;
-  commentId?: string | null;
+  /** ADD_COMMENT only: the GitHub comment id once delivered. */
+  githubCommentId?: number;
   targetStatus?: string | null;
   /** SET_STATE only: the state the command asks GitHub for; absent means close. */
   targetState?: "OPEN" | "CLOSED" | null;
 }
 
+/** 202 of `POST /product-work-items/{id}/comments`. `pendingComment` is absent when the request
+ * was a replay of a comment that is already delivered. */
 export interface ProductAddCommentResponse {
-  /** What the server echoes of the queued comment; the portal does not rely on it. */
-  comment?: { author?: string | null; body?: string | null } | null;
+  pendingComment?: ProductDiscussionPendingComment | null;
   command: ProductGitHubCommand;
 }
 
@@ -245,6 +247,9 @@ export interface ProductDiscussionContent {
   fetchedOn: string;
   /** True when GitHub could not be reached and this is the last copy the server had. */
   stale: boolean;
+  /** Set by the client (never sent by the server): when the request that returned this started
+   * (epoch ms). Lets a retained pending comment be dropped by a read that began after its delivery. */
+  clientRequestedAt?: number;
 }
 
 export interface ProductDiscussionDetail extends ProductDiscussionSummary {
@@ -258,4 +263,6 @@ export interface ProductDiscussionDetail extends ProductDiscussionSummary {
   statusHistory?: ProductDiscussionStatusEvent[];
   /** Every PENDING or FAILED command plus the 10 newest others, newest first. */
   commands?: ProductGitHubCommand[];
+  /** Set by the client (never sent by the server): when this response arrived (epoch ms). */
+  clientReceivedAt?: number;
 }

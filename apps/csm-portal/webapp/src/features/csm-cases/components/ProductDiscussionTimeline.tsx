@@ -38,6 +38,7 @@ import {
   discussionCommentToCaseComment,
 } from "@features/csm-cases/utils/productDiscussionTimeline";
 import { formatBackendTimestampForDisplay } from "@utils/dateTime";
+import { contentErrorKind } from "@features/csm-cases/api/useProductWorkItemContent";
 import {
   productHistorySourceLabel,
   productHistoryStatusLabel,
@@ -70,7 +71,19 @@ export function useDiscussionAuthorName(c: ProductDiscussionComment): string {
 export type DiscussionContentQuery = Pick<
   UseQueryResult<ProductDiscussionContent, Error>,
   "data" | "isPending" | "isError" | "isFetching" | "refetch"
->;
+> &
+  Partial<Pick<UseQueryResult<ProductDiscussionContent, Error>, "error">>;
+
+const LINK_STATE_WORDS: Record<string, string> = {
+  INACCESSIBLE: "inaccessible",
+  TRANSFERRED: "transferred",
+  DELETED: "deleted",
+};
+
+/** The content is not requested for a link that is not ACTIVE. */
+function isDeadLink(item: ProductDiscussionDetail): boolean {
+  return item.linkState !== "ACTIVE";
+}
 
 /** Entries in the timeline: comments (`comments` as composed by `useDiscussionComments`), status changes and the description (when it has text). */
 // eslint-disable-next-line react-refresh/only-export-components -- hook/helper colocated with the timeline components it serves (fast-refresh DX only)
@@ -102,10 +115,25 @@ function DiscussionContentNotices({
   const fetchedAt = data?.stale
     ? formatBackendTimestampForDisplay(data.fetchedOn, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     : null;
-  if (!content.isError && !data?.stale && !data?.conversationTruncated) return null;
+  const dead = isDeadLink(item);
+  const kind = dead ? "link_not_active" : content.isError ? contentErrorKind(content.error) : null;
+  if (!kind && !data?.stale && !data?.conversationTruncated) return null;
+  const openOnGitHub = issueUrl ? (
+    <Button
+      color="inherit"
+      size="small"
+      component="a"
+      href={issueUrl}
+      target="_blank"
+      rel="noopener noreferrer"
+      sx={{ textTransform: "none" }}
+    >
+      Open on GitHub
+    </Button>
+  ) : undefined;
   return (
     <>
-      {content.isError && (
+      {kind === "unavailable" && (
         <Alert
           severity="warning"
           action={
@@ -119,23 +147,21 @@ function DiscussionContentNotices({
               >
                 Retry
               </Button>
-              {issueUrl && (
-                <Button
-                  color="inherit"
-                  size="small"
-                  component="a"
-                  href={issueUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  sx={{ textTransform: "none" }}
-                >
-                  Open on GitHub
-                </Button>
-              )}
+              {openOnGitHub}
             </Box>
           }
         >
           GitHub content could not be loaded.
+        </Alert>
+      )}
+      {kind === "link_not_active" && (
+        <Alert severity="info" action={openOnGitHub}>
+          {`This discussion's GitHub issue is no longer reachable (${LINK_STATE_WORDS[item.linkState] ?? "inaccessible"}). Its description and comments cannot be shown.`}
+        </Alert>
+      )}
+      {kind === "not_found" && (
+        <Alert severity="warning" action={openOnGitHub}>
+          The issue was not found on GitHub.
         </Alert>
       )}
       {data?.stale && (
@@ -298,13 +324,13 @@ export function ProductDiscussionTimelineCard({
         <RefreshButton onRefresh={onRefresh} isFetching={isFetching} label="Refresh activity timeline" />
       </Box>
       <DiscussionContentNotices item={item} content={content} />
-      {content.isPending && (
+      {content.isPending && !isDeadLink(item) && (
         <Box aria-busy="true" data-testid="discussion-content-loading" sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
           <Skeleton variant="rounded" height={72} />
           <Skeleton variant="rounded" height={48} />
         </Box>
       )}
-      {count === 0 ? (content.isPending || content.isError ? null : (
+      {count === 0 ? ((content.isPending && !isDeadLink(item)) || content.isError || isDeadLink(item) ? null : (
         <Typography variant="body2" color="text.secondary">
           No comments yet.
         </Typography>

@@ -27,6 +27,7 @@ vi.mock("@api/backend/client", () => ({
 
 import { useProductWorkItem, commandDeliveredBetween } from "@features/csm-cases/api/useProductWorkItem";
 import {
+  contentErrorKind,
   productWorkItemContentKey,
   useProductWorkItemContent,
 } from "@features/csm-cases/api/useProductWorkItemContent";
@@ -70,7 +71,7 @@ describe("useProductWorkItemContent", () => {
   it("reads /content, never polls, does not refetch on focus, and goes stale after 30 s", async () => {
     const qc = newClient();
     const { result } = renderHook(() => useProductWorkItemContent("wi-1"), { wrapper: wrapperFor(qc) });
-    await waitFor(() => expect(result.current.data).toEqual(CONTENT));
+    await waitFor(() => expect(result.current.data).toMatchObject(CONTENT));
     expect(getMock).toHaveBeenCalledWith("/product-work-items/wi-1/content");
     const options = qc.getQueryCache().find({ queryKey: productWorkItemContentKey("wi-1") })?.observers[0]?.options;
     expect(options?.refetchInterval).toBe(false);
@@ -87,6 +88,68 @@ describe("useProductWorkItemContent", () => {
     getMock.mockResolvedValue(null);
     const { result } = renderHook(() => useProductWorkItemContent("wi-1"), { wrapper: wrapperFor(newClient()) });
     await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+
+  it("makes one request on a 503 even when the app default retries", async () => {
+    getMock.mockRejectedValue(Object.assign(new Error("down"), { status: 503 }));
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: 2, retryDelay: 1 } } });
+    const { result } = renderHook(() => useProductWorkItemContent("wi-1"), { wrapper: wrapperFor(qc) });
+    await waitFor(() => expect(result.current.isError).toBe(true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(getMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("is not requested while disabled (a dead link)", async () => {
+    renderHook(() => useProductWorkItemContent("wi-1", false), { wrapper: wrapperFor(newClient()) });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(getMock).not.toHaveBeenCalled();
+  });
+
+  it("stamps when the request that produced the data started", async () => {
+    const before = Date.now();
+    const { result } = renderHook(() => useProductWorkItemContent("wi-1"), { wrapper: wrapperFor(newClient()) });
+    await waitFor(() => expect(result.current.data).toBeTruthy());
+    expect(result.current.data?.clientRequestedAt).toBeGreaterThanOrEqual(before);
+  });
+
+  it("reads the error kind from errorCode, then from the status", () => {
+    const e = (status: number, errorCode?: string) => ({ status, payload: errorCode ? { errorCode } : undefined });
+    expect(contentErrorKind(e(409, "link_not_active"))).toBe("link_not_active");
+    expect(contentErrorKind(e(404, "github_issue_not_found"))).toBe("not_found");
+    expect(contentErrorKind(e(503, "github_unavailable"))).toBe("unavailable");
+    expect(contentErrorKind(e(500, "other"))).toBe("unavailable");
+    expect(contentErrorKind(e(409))).toBe("link_not_active");
+    expect(contentErrorKind(new Error("x"))).toBe("unavailable");
+  });
+
+  it("refetches the content once when a re-open or a close is seen DELIVERED, and for a board move", async () => {
+    for (const [kind, extra] of [
+      ["SET_STATE", { targetState: "OPEN" }],
+      ["SET_STATE", {}],
+      ["SET_BOARD_STATUS", { targetStatus: "WAITING_ON_PRODUCT_TEAM" }],
+    ] as const) {
+      getMock.mockReset();
+      let delivered = false;
+      const command = (status: string) => ({ id: "c1", kind, status, attempts: 0, requestedBy: "u", createdOn: "x", ...extra });
+      getMock.mockImplementation(async (url: string) =>
+        url.endsWith("/content") ? CONTENT : { ...DETAIL, commands: [command(delivered ? "DELIVERED" : "PENDING")] },
+      );
+      const qc = newClient();
+      const { result } = renderHook(
+        () => ({ content: useProductWorkItemContent("wi-1"), detail: useProductWorkItem("wi-1") }),
+        { wrapper: wrapperFor(qc) },
+      );
+      await waitFor(() => expect(result.current.detail.data?.commands?.[0]?.status).toBe("PENDING"));
+      await waitFor(() => expect(result.current.content.data).toBeTruthy());
+      expect(contentCalls()).toBe(1);
+      delivered = true;
+      await qc.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, "wi-1"] });
+      await waitFor(() => expect(contentCalls()).toBe(2));
+      // a further detail read with nothing new does not read the content again
+      await qc.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, "wi-1"] });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(contentCalls()).toBe(2);
+    }
   });
 
   it("keeps its key outside the detail's key prefix, so the detail's invalidation does not refetch it", async () => {
