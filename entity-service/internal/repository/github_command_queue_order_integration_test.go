@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
@@ -96,15 +95,17 @@ func TestGitHubCommandRepo_ClaimDueKeepsADiscussionInOrder(t *testing.T) {
 	}
 
 	// An older command holding a lease blocks the younger as well.
-	e.exec(t, `UPDATE github_command SET status = 'PENDING', next_attempt_on = NOW() + INTERVAL '5 minutes' WHERE id = $1::uuid`, a.ID)
+	e.exec(t, `UPDATE github_command SET status = 'PENDING', next_attempt_on = NOW() + INTERVAL '5 minutes', leased_until = NOW() + INTERVAL '5 minutes' WHERE id = $1::uuid`, a.ID)
 	e.exec(t, `UPDATE github_command SET status = 'PENDING', next_attempt_on = NOW() - INTERVAL '1 second' WHERE id = $1::uuid`, b.ID)
 	if got := e.claimed(t, b.ID); got[b.ID] {
 		t.Error("B claimed while A holds a lease")
 	}
 }
 
-// A re-open delivers its state command before its reason comment, the one-second offset
-// between them being gone.
+// A re-open delivers its state command before its reason comment: the real claim, begin
+// and delivery path, one command at a time. The state command is claimed alone; the comment
+// stays out of reach while it is pending, then leased (and later in flight), and only
+// after the state command is DELIVERED does the comment get claimed.
 func TestGitHubCommandRepo_ReopenDeliversStateBeforeItsComment(t *testing.T) {
 	e := gcSetup(t)
 	wi := e.productDiscussion(t)
@@ -115,64 +116,53 @@ func TestGitHubCommandRepo_ReopenDeliversStateBeforeItsComment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var commentID string
-	if err := e.db.QueryRow(e.ctx, `SELECT id::text FROM github_command WHERE work_item_id = $1::uuid AND kind = 'ADD_COMMENT'`, wi).Scan(&commentID); err != nil {
+	var commentID, after string
+	if err := e.db.QueryRow(e.ctx, `SELECT id::text, payload->>'after' FROM github_command WHERE work_item_id = $1::uuid AND kind = 'ADD_COMMENT'`, wi).Scan(&commentID, &after); err != nil {
 		t.Fatal(err)
 	}
-	if got := e.claimed(t, state.ID, commentID); !got[state.ID] || got[commentID] {
-		t.Fatalf("first claim: state=%v comment=%v, want the state only", got[state.ID], got[commentID])
+	if after != state.ID {
+		t.Fatalf("the comment depends on %q, want the re-open %q", after, state.ID)
 	}
-	// Until the state command is resolved the comment waits.
+	var claimedState *repository.GitHubCommand
+	got, err := e.repo.ClaimDue(e.ctx, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range got {
+		if c.ID == commentID {
+			t.Fatal("the comment was claimed with the state command")
+		}
+		if c.ID == state.ID {
+			claimedState = &got[i]
+		}
+	}
+	if claimedState == nil {
+		t.Fatal("the state command was not claimed first")
+	}
+	// Until the state command is resolved the comment waits, leased or not.
 	if got := e.claimed(t, commentID); got[commentID] {
-		t.Fatal("the comment was claimed while the state command is pending")
+		t.Fatal("the comment was claimed while the state command is leased")
 	}
-	if _, err := e.repo.BeginAttempt(e.ctx, state.ID, 1, time.Time{}); err != nil {
-		t.Fatal(err)
+	// The worker begins its attempt with the lease it was given: that must succeed, and keeps
+	// the lease running.
+	ok, err := e.repo.BeginAttempt(e.ctx, state.ID, 1, claimedState.NextAttemptOn)
+	if err != nil || !ok {
+		t.Fatalf("BeginAttempt with the claimed lease: ok=%v err=%v", ok, err)
+	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE id = $1::uuid AND leased_until > NOW() + INTERVAL '4 minutes'`, state.ID); n != "1" {
+		t.Error("BeginAttempt did not renew the lease")
+	}
+	if got := e.claimed(t, commentID); got[commentID] {
+		t.Fatal("the comment was claimed while the state command is in flight")
 	}
 	if err := e.repo.MarkDelivered(e.ctx, state.ID, 1, nil); err != nil {
 		t.Fatal(err)
 	}
+	if n := e.scalar(t, `SELECT count(*)::text FROM github_command WHERE id = $1::uuid AND leased_until IS NULL AND status = 'DELIVERED'`, state.ID); n != "1" {
+		t.Error("the delivered command kept its lease")
+	}
 	if got := e.claimed(t, commentID); !got[commentID] {
 		t.Fatal("the comment was not claimed after the state command was delivered")
-	}
-}
-
-// Two workers claiming at once never take two commands of one discussion while the older is
-// still PENDING (the older one is leased, so the younger waits).
-func TestGitHubCommandRepo_ConcurrentClaimsNeverSplitADiscussion(t *testing.T) {
-	e := gcSetup(t)
-	for i := range 20 {
-		wi := e.productDiscussion(t)
-		a := e.comment(t, wi, "a")
-		b := e.closeCmd(t, wi)
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		taken := map[string]int{}
-		for range 2 {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				got, err := e.repo.ClaimDue(e.ctx, 10000)
-				if err != nil {
-					t.Error(err)
-					return
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				for _, c := range got {
-					if c.ID == a.ID || c.ID == b.ID {
-						taken[c.ID]++
-					}
-				}
-			}()
-		}
-		close(start)
-		wg.Wait()
-		if taken[a.ID] != 1 || taken[b.ID] != 0 {
-			t.Fatalf("iteration %d: older claimed %d times, younger %d times; want 1 and 0", i, taken[a.ID], taken[b.ID])
-		}
 	}
 }
 

@@ -298,6 +298,8 @@ CREATE TABLE IF NOT EXISTS github_command (
     -- What the command expects to find on GitHub (checked before delivery);
     -- NULL = no expectation.
     expected         JSONB       NULL,
+    -- Set while a worker holds the command (the claim's lease); NULL otherwise.
+    leased_until     TIMESTAMPTZ NULL,
     CONSTRAINT github_command_comment_only_for_add_comment
         CHECK (comment_id IS NULL OR kind = 'ADD_COMMENT')
 );
@@ -325,12 +327,6 @@ CREATE INDEX IF NOT EXISTS idx_github_command_work_item
 CREATE INDEX IF NOT EXISTS idx_github_command_work_item_pending
     ON github_command (work_item_id, id)
     WHERE status = 'PENDING';
-
--- One GitHub comment belongs to one command: two commands with the same text must
--- never both claim the comment one of them posted.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_github_command_github_comment_id
-    ON github_command (github_comment_id)
-    WHERE github_comment_id IS NOT NULL;
 
 -- sla_policy.applies_to names the policy family a row belongs to. NULL (every
 -- other row) keeps the existing behaviour: the case and incident resolvers
@@ -455,4 +451,11 @@ ALTER TABLE github_issue_link
 
 ALTER TABLE github_command
     ADD COLUMN IF NOT EXISTS github_comment_id BIGINT,
-    ADD COLUMN IF NOT EXISTS expected JSONB;
+    ADD COLUMN IF NOT EXISTS expected JSONB,
+    ADD COLUMN IF NOT EXISTS leased_until TIMESTAMPTZ;
+
+-- One GitHub comment belongs to one command: two commands with the same text must
+-- never both claim the comment one of them posted.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_github_command_github_comment_id
+    ON github_command (github_comment_id)
+    WHERE github_comment_id IS NOT NULL;

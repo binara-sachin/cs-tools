@@ -411,10 +411,11 @@ func TestProductDiscussionCommands_PermanentAndRetryableFailures(t *testing.T) {
 func TestProductDiscussionCommands_GivesUpAfter24Hours(t *testing.T) {
 	e := pwcSetup(t)
 	res := e.comment("stuck")
-	e.exec(`UPDATE github_command SET window_started_on = NOW() - interval '25 hours' WHERE id = $1::uuid`, res.Command.ID)
+	// Attempted once already (a never-attempted command starts its window when it is claimed).
+	e.exec(`UPDATE github_command SET window_started_on = NOW() - interval '25 hours', attempts = 1 WHERE id = $1::uuid`, res.Command.ID)
 	e.eng.on("POST", pwcComments, answer(503, ""))
 	e.run()
-	if r := e.row(res.Command.ID); r.status != "FAILED" || r.lastError != "gave up after 24 h" || r.attempts != 1 {
+	if r := e.row(res.Command.ID); r.status != "FAILED" || r.lastError != "gave up after 24 h" || r.attempts != 2 {
 		t.Fatalf("row = %+v", r)
 	}
 	// Retry gives a fresh window: the next failure is only rescheduled.

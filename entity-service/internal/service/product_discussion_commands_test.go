@@ -130,7 +130,8 @@ func boardAt(project int, col string) []engineeringentity.ProjectStatusHistory {
 // The move reads the live column before it writes (the stored copy may be behind): in the
 // target column it is delivered without a write, after a newer change on GitHub it is
 // cancelled as superseded, otherwise it is performed. A command without an expectation (an
-// older row) only gets the "already there" check. The stored board status no longer decides.
+// older row) only gets the "already there" check. The stored board status decides only where
+// there is no live comparison (TestSetBoardStatus_StoredGuardWithoutALiveComparison).
 func TestSetBoardStatus_LiveColumn(t *testing.T) {
 	woc := `{"githubState":"OPEN","boardStatusRaw":"WOC"}`
 	for name, tc := range map[string]struct {
@@ -141,18 +142,18 @@ func TestSetBoardStatus_LiveColumn(t *testing.T) {
 		cancel    string // substring of the cancel reason
 		updates   int
 	}{
-		"already in the target column":      {history: boardAt(3, "WOW"), expected: woc, stored: "WAITING_ON_CS", delivered: true},
-		"target compared loosely":           {history: boardAt(3, " wow "), expected: woc, stored: "WAITING_ON_CS", delivered: true},
-		"in the expected column":            {history: boardAt(3, "WOC"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
-		"expected compared loosely":         {history: boardAt(3, " woc"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
-		"moved elsewhere on GitHub":         {history: boardAt(3, "In Review"), expected: woc, stored: "WAITING_ON_CS", cancel: `"In Review"`},
-		"moved to no status":                {history: boardAt(3, ""), expected: woc, stored: "WAITING_ON_CS", cancel: `"no status"`},
-		"no expectation: performed":         {history: boardAt(3, "In Review"), expected: "", stored: "WAITING_ON_CS", delivered: true, updates: 1},
-		"no expectation: target is a no-op": {history: boardAt(3, "WOW"), expected: "", stored: "WAITING_ON_CS", delivered: true},
-		"stored copy no longer decides":     {history: boardAt(3, "WOC"), expected: woc, stored: "IN_PROGRESS", delivered: true, updates: 1},
-		"not on the tracking board":         {history: boardAt(9, "In Review"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
-		"no board entry at all":             {history: nil, expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
-		"expected without a column":         {history: boardAt(3, "In Review"), expected: `{"githubState":"OPEN","boardStatusRaw":null}`, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"already in the target column":                     {history: boardAt(3, "WOW"), expected: woc, stored: "WAITING_ON_CS", delivered: true},
+		"target compared loosely":                          {history: boardAt(3, " wow "), expected: woc, stored: "WAITING_ON_CS", delivered: true},
+		"in the expected column":                           {history: boardAt(3, "WOC"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"expected compared loosely":                        {history: boardAt(3, " woc"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"moved elsewhere on GitHub":                        {history: boardAt(3, "In Review"), expected: woc, stored: "WAITING_ON_CS", cancel: `"In Review"`},
+		"moved to no status":                               {history: boardAt(3, ""), expected: woc, stored: "WAITING_ON_CS", cancel: `"no status"`},
+		"no expectation: performed":                        {history: boardAt(3, "In Review"), expected: "", stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"no expectation: target is a no-op":                {history: boardAt(3, "WOW"), expected: "", stored: "WAITING_ON_CS", delivered: true},
+		"stored copy is not consulted when it can compare": {history: boardAt(3, "WOC"), expected: woc, stored: "IN_PROGRESS", delivered: true, updates: 1},
+		"not on the tracking board":                        {history: boardAt(9, "In Review"), expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"no board entry at all":                            {history: nil, expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1},
+		"expected without a column":                        {history: boardAt(3, "In Review"), expected: `{"githubState":"OPEN","boardStatusRaw":null}`, stored: "WAITING_ON_CS", delivered: true, updates: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFakeCommandRepo()
@@ -197,11 +198,13 @@ func TestSetBoardStatus_LiveReadFailureIsAnAttempt(t *testing.T) {
 	if cl := classifyCommandError(out.err); cl.permanent {
 		t.Errorf("a 500 on the live read is permanent: %+v", cl)
 	}
-	// A permanent GitHub answer (404 with the GitHub header) fails like a write would.
-	eng.historyErr = &engineeringentity.Error{StatusCode: 502, GitHubStatus: 404}
-	out = w.setBoardStatus(context.Background(), *cmd, &attemptState{})
-	if cl := classifyCommandError(out.err); !cl.permanent {
-		t.Errorf("a GitHub 404 on the live read is not permanent: %+v", cl)
+	// The issue not found (404, with or without the GitHub header) fails the command for good.
+	for _, e := range []*engineeringentity.Error{{StatusCode: 502, GitHubStatus: 404}, {StatusCode: 404}, {StatusCode: 422}} {
+		eng.historyErr = e
+		out = w.setBoardStatus(context.Background(), *cmd, &attemptState{})
+		if out.fail != reasonIssueGone || out.err != nil {
+			t.Errorf("history error %+v: outcome = %+v, want fail %q", e, out, reasonIssueGone)
+		}
 	}
 }
 
@@ -304,5 +307,102 @@ func TestProductDiscussionCommands_BeginPassesTheClaimedLease(t *testing.T) {
 	}
 	if len(f.beginLeases) != 1 || !f.beginLeases[0].Equal(cmd.NextAttemptOn) {
 		t.Errorf("BeginAttempt leases = %v, want [%v]", f.beginLeases, cmd.NextAttemptOn)
+	}
+}
+
+// Where the live column cannot be compared (no expectation, an expectation read on another
+// board, an issue with no entry on the board) the stored board status decides, as before
+// live checks: it must still be WAITING_ON_CS, else the move is CANCELLED "left WOC" (or
+// DELIVERED when an earlier attempt of this very command evidently moved the card).
+func TestSetBoardStatus_StoredGuardWithoutALiveComparison(t *testing.T) {
+	woc := `{"githubState":"OPEN","boardStatusRaw":"WOC"}`
+	wocOn3 := `{"githubState":"OPEN","boardStatusRaw":"WOC","boardProjectNumber":3}`
+	wocOn9 := `{"githubState":"OPEN","boardStatusRaw":"WOC","boardProjectNumber":9}`
+	const target = "WAITING_ON_PRODUCT_TEAM"
+	for name, tc := range map[string]struct {
+		history   []engineeringentity.ProjectStatusHistory
+		expected  string
+		stored    string
+		attempted bool
+		delivered bool
+		cancel    string
+		updates   int
+		reads     int // live reads: 0 when the stored guard decided before any call
+		begun     int
+	}{
+		"no expectation, left WOC":                   {history: boardAt(3, "In Review"), expected: "", stored: "IN_PROGRESS", cancel: reasonLeftWOC},
+		"no expectation, stored WOC":                 {history: boardAt(3, "In Review"), expected: "", stored: "WAITING_ON_CS", delivered: true, updates: 1, reads: 1, begun: 1},
+		"no expectation, left WOC but moved by us":   {history: boardAt(3, "WOC"), expected: "", stored: target, attempted: true, delivered: true},
+		"no expectation, left WOC to another column": {history: boardAt(3, "WOC"), expected: "", stored: "IN_PROGRESS", attempted: true, cancel: reasonLeftWOC},
+		"expectation on the same board compares":     {history: boardAt(3, "In Review"), expected: wocOn3, stored: "WAITING_ON_CS", cancel: `"In Review"`, reads: 1, begun: 1},
+		"expectation on another board: stored rule":  {history: boardAt(3, "In Review"), expected: wocOn9, stored: "IN_PROGRESS", cancel: reasonLeftWOC},
+		"expectation on another board, stored WOC":   {history: boardAt(3, "In Review"), expected: wocOn9, stored: "WAITING_ON_CS", delivered: true, updates: 1, reads: 1, begun: 1},
+		"no entry on the board, left WOC":            {history: boardAt(9, "In Review"), expected: woc, stored: "IN_PROGRESS", cancel: reasonLeftWOC, reads: 1, begun: 1},
+		"no entry on the board, stored WOC":          {history: nil, expected: woc, stored: "WAITING_ON_CS", delivered: true, updates: 1, reads: 1, begun: 1},
+		"no entry on the board, moved by us":         {history: nil, expected: woc, stored: target, attempted: true, delivered: true, reads: 1, begun: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFakeCommandRepo()
+			f.link.BoardStatus = &tc.stored
+			item := "77"
+			f.link.BoardItemID = &item
+			eng := &countingEngineering{history: tc.history}
+			w := NewProductDiscussionCommandWorker(f, eng, time.Second)
+			cmd := f.add("SET_BOARD_STATUS", "PENDING", "")
+			cmd.DeliveryAttempted = tc.attempted
+			if tc.expected != "" {
+				cmd.Expected = json.RawMessage(tc.expected)
+			}
+			out := w.setBoardStatus(context.Background(), *cmd, &attemptState{})
+			if out.delivered != tc.delivered || (tc.cancel == "") != (out.cancel == "") || !strings.Contains(out.cancel, tc.cancel) || out.err != nil {
+				t.Fatalf("outcome = %+v, want delivered=%v cancel~%q", out, tc.delivered, tc.cancel)
+			}
+			if eng.updates != tc.updates || eng.historyReads != tc.reads || len(f.beginLeases) != tc.begun {
+				t.Errorf("writes=%d reads=%d begun=%d, want %d %d %d", eng.updates, eng.historyReads, len(f.beginLeases), tc.updates, tc.reads, tc.begun)
+			}
+		})
+	}
+}
+
+// expectedBoardProjectNumber and expectedGitHubState read the stored expectation; rows
+// written before them (or with null values) read as unknown.
+func TestExpectedFieldsOfACommand(t *testing.T) {
+	if n := expectedBoardProjectNumber(json.RawMessage(`{"boardProjectNumber":7}`)); n == nil || *n != 7 {
+		t.Errorf("board = %v", n)
+	}
+	for _, raw := range []string{``, `{}`, `{"boardProjectNumber":null}`, `not json`} {
+		if n := expectedBoardProjectNumber(json.RawMessage(raw)); n != nil {
+			t.Errorf("board of %q = %d, want unknown", raw, *n)
+		}
+	}
+	if g := expectedGitHubState(json.RawMessage(`{"githubState":" OPEN "}`)); g != "OPEN" {
+		t.Errorf("state = %q", g)
+	}
+	if g := expectedGitHubState(json.RawMessage(`{"githubState":null}`)); g != "" {
+		t.Errorf("state = %q", g)
+	}
+}
+
+// A live read that says the issue does not exist is a permanent failure with a fixed reason;
+// the status history's 422 (page cap) too, the issue detail's is not. Anything else is retried.
+func TestLiveReadFailure(t *testing.T) {
+	for _, tc := range []struct {
+		err       error
+		history   bool
+		permanent bool
+	}{
+		{&engineeringentity.Error{StatusCode: 404}, false, true},
+		{&engineeringentity.Error{StatusCode: 404}, true, true},
+		{&engineeringentity.Error{StatusCode: 502, GitHubStatus: 404}, false, true},
+		{&engineeringentity.Error{StatusCode: 422}, true, true},
+		{&engineeringentity.Error{StatusCode: 422}, false, false},
+		{&engineeringentity.Error{StatusCode: 500}, true, false},
+		{&engineeringentity.Error{StatusCode: 0}, false, false},
+		{errors.New("boom"), true, false},
+	} {
+		out, ok := liveReadFailure(tc.err, tc.history)
+		if ok != tc.permanent || (ok && (out.fail != reasonIssueGone || out.err != nil)) {
+			t.Errorf("%v history=%v: ok=%v out=%+v", tc.err, tc.history, ok, out)
+		}
 	}
 }

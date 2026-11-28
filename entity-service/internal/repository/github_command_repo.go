@@ -51,7 +51,10 @@ const (
 	CommandFailed    = "FAILED"
 	CommandCancelled = "CANCELLED"
 
-	commandLease         = 5 * time.Minute
+	commandLease = 5 * time.Minute
+	// commandOrderingGrace bounds how long an older command holds the younger ones of its
+	// discussion back (see ClaimDue).
+	commandOrderingGrace = 15 * time.Minute
 	commandRecentOthers  = 10
 	commandMaxErrorChars = 300
 	pendingKindIndexName = "github_command_one_pending_per_kind_key"
@@ -204,10 +207,12 @@ type GitHubCommandRepository interface {
 	// re-open is already pending (nothing is written).
 	InsertReopen(ctx context.Context, in ReopenInput) (GitHubCommand, bool, error)
 
-	// ClaimDue takes up to limit due PENDING commands, moving next_attempt_on 5
-	// minutes ahead as the lease (FOR UPDATE SKIP LOCKED). A command is claimable only
-	// when no older command of its discussion (smaller (created_on, id)) is PENDING, so a
-	// discussion's commands are delivered one at a time, in order.
+	// ClaimDue takes up to limit due PENDING commands, at most one per discussion, and
+	// leases them for 5 minutes (leased_until, next_attempt_on). A command is claimable only
+	// while no older command of its discussion is PENDING and fresh (never attempted, or
+	// its window began less than 15 minutes ago) and no other command of it is leased, so
+	// a discussion's commands are delivered one at a time, in order, and a long failure
+	// does not freeze it. Claiming a never-attempted command starts its 24 h window.
 	ClaimDue(ctx context.Context, limit int) ([]GitHubCommand, error)
 	// MarkDelivered, MarkFailed, MarkCancelled and Reschedule record an attempt's
 	// outcome. They act on PENDING rows only (a command cancelled or retried
@@ -216,7 +221,7 @@ type GitHubCommandRepository interface {
 	// engineering entity's status (nil: no answer).
 	// MarkDelivered also stamps github_issue_link.content_changed_on in the same
 	// transaction, after locking the link row (the webhook paths' order: link, then command).
-	// It logs a WARN with the command id when it changed no row. MarkCommentDelivered is MarkDelivered for an ADD_COMMENT: one
+	// Each of them logs a WARN with the command id when it changed no row, and clears leased_until. MarkCommentDelivered is MarkDelivered for an ADD_COMMENT: one
 	// update sets DELIVERED and github_comment_id and removes body and text from the
 	// payload.
 	MarkDelivered(ctx context.Context, id string, attempts int, githubStatus *int) error
@@ -235,9 +240,10 @@ type GitHubCommandRepository interface {
 	// worker re-claimed the command): the run must then not call out.
 	BeginAttempt(ctx context.Context, id string, attempts int, claimedLease time.Time) (ok bool, err error)
 	// Retry puts a FAILED command of the work item back to PENDING (attempts 0,
-	// due now, a fresh 24 h window). The command keeps its original creation time, so
-	// once PENDING again it blocks the younger pending commands of its discussion until it
-	// is delivered, fails or is cancelled. ErrCommandNotFound, ErrCommandNotFailed,
+	// due now, a fresh 24 h window; a CANCELLED reason comment that depends on it, see InsertReopen, is queued again too). The command keeps its original creation time, so
+	// once PENDING again it is fresh (never attempted) and holds the younger pending commands
+	// of its discussion back until it is attempted for 15 minutes, is delivered, fails or is
+	// cancelled; it is not claimed while another command of the discussion is leased. ErrCommandNotFound, ErrCommandNotFailed,
 	// ErrCommandPending (another open command of the kind).
 	Retry(ctx context.Context, workItemID, id string) (GitHubCommand, error)
 
@@ -418,6 +424,13 @@ func portalCommentPayload(githubBody, text string) (json.RawMessage, error) {
 	return json.Marshal(map[string]string{"body": githubBody, "text": text, "bodySha256": commentBodyHash(githubBody)})
 }
 
+// reopenCommentPayload is portalCommentPayload plus "after": the id of the SET_STATE command
+// (the re-open) the comment depends on. The delivery strips body and text only, so "after"
+// stays on the row.
+func reopenCommentPayload(githubBody, text, after string) (json.RawMessage, error) {
+	return json.Marshal(map[string]string{"body": githubBody, "text": text, "bodySha256": commentBodyHash(githubBody), "after": after})
+}
+
 // commentBodyHash is the hex SHA-256 of a comment body with CRLF read as LF, the
 // line-ending rule the echo adoption compares bodies by.
 func commentBodyHash(body string) string {
@@ -452,7 +465,8 @@ func (c GitHubCommand) PendingComment() *domain.ProductDiscussionPendingComment 
 	}
 }
 
-// InsertReopen implements GitHubCommandRepository. The two commands are inserted in one
+// InsertReopen implements GitHubCommandRepository. The comment's payload names the state
+// command ("after"): the worker posts the reason only once the re-open was delivered. The two commands are inserted in one
 // transaction, state first: they share created_on (the transaction's start) and the
 // state command's uuidv7 id is the smaller one (ids rise within a session), so the
 // claim order (created_on, id) delivers the re-open before its reason comment.
@@ -476,7 +490,7 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 			}
 			return result{cmd: stateCmd, existed: true}, nil
 		}
-		payload, err := portalCommentPayload(in.GitHubBody, in.Text)
+		payload, err := reopenCommentPayload(in.GitHubBody, in.Text, stateCmd.ID)
 		if err != nil {
 			return result{}, err
 		}
@@ -493,42 +507,137 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 	return res.cmd, res.existed, nil
 }
 
-// ClaimDue implements GitHubCommandRepository.
+// claimableSQL is the claim condition of a command g ($2: the ordering grace in seconds).
+// A command is claimable when it is PENDING and due, no older command of its discussion is
+// still "fresh" (never attempted, or its attempt window began less than the grace ago), and
+// no OTHER command of the discussion is leased to a worker.
+const claimableSQL = `g.status = 'PENDING' AND g.next_attempt_on <= NOW()
+	   AND NOT EXISTS (SELECT 1 FROM github_command o
+	                    WHERE o.work_item_id = g.work_item_id AND o.status = 'PENDING'
+	                      AND (o.created_on, o.id) < (g.created_on, g.id)
+	                      AND (o.attempts = 0 OR o.window_started_on > NOW() - make_interval(secs => $2::int)))
+	   AND NOT EXISTS (SELECT 1 FROM github_command l
+	                    WHERE l.work_item_id = g.work_item_id AND l.id <> g.id AND l.status = 'PENDING'
+	                      AND l.leased_until > NOW())`
+
+// ClaimDue implements GitHubCommandRepository. One discussion has at most one command in
+// flight, delivered oldest first, and the claim is one transaction of three statements:
+//
+//	(a) pick the work items that have a claimable command (at most limit, oldest-due first);
+//	(b) take a transaction-scoped advisory lock per picked work item (try-lock: an item whose
+//	    lock another claim holds is skipped for this tick);
+//	(c) claim the oldest claimable command of each locked work item.
+//
+// (c) is a separate statement because a READ COMMITTED statement reads the snapshot taken
+// when it starts: a claim that committed (and released its lock) after (a) began would be
+// invisible to its lease check. (c) starts after the locks are held, so it sees every claim
+// committed before them, and a claim still running holds the lock and is skipped in (b).
+// Ordering protects a discussion against short transient failures (a command in backoff
+// holds the younger ones back) but a long failure must not freeze it: an older command only
+// holds the younger ones back while it is fresh, i.e. has never been attempted or its
+// attempt window began less than commandOrderingGrace ago; after that it keeps retrying on
+// its own schedule without blocking. Claiming a never-attempted command starts its 24 h
+// window (a command that waited behind another is not already old). The claim sets
+// leased_until (cleared by every completion or reschedule) and moves next_attempt_on
+// forward by the same lease, so a worker that dies mid-call leaves the row due again on its own.
 func (r *githubCommandRepo) ClaimDue(ctx context.Context, limit int) ([]GitHubCommand, error) {
 	ctx = WithSystemIdentity(ctx)
-	// Claimed by moving next_attempt_on forward, not by a status: a worker that dies
-	// mid-call leaves the row due again on its own once the lease runs out.
-	rows, err := r.db.Query(ctx, `
-		WITH due AS (
-			SELECT g.id FROM github_command g
-			 WHERE g.status = 'PENDING' AND g.next_attempt_on <= NOW()
-			   AND NOT EXISTS (SELECT 1 FROM github_command o
-			                    WHERE o.work_item_id = g.work_item_id AND o.status = 'PENDING'
-			                      AND (o.created_on, o.id) < (g.created_on, g.id))
-			 ORDER BY g.next_attempt_on, g.id
-			 LIMIT $1
-			 FOR UPDATE OF g SKIP LOCKED
-		)
-		UPDATE github_command g
-		   SET next_attempt_on = NOW() + make_interval(secs => $2::int)
-		  FROM due
-		 WHERE g.id = due.id
-		RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.comment_id::TEXT, g.github_comment_id, g.attempts, g.delivery_attempted, g.next_attempt_on,
-		          g.last_error, g.github_status, g.idempotency_key, g.requested_by, g.created_on, g.updated_on, g.delivered_on, g.window_started_on, g.expected`,
-		limit, int(commandLease.Seconds()))
-	if err != nil {
-		return nil, fmt.Errorf("github command: claim due: %w", err)
-	}
-	defer rows.Close()
+	grace := int(commandOrderingGrace.Seconds())
 	var out []GitHubCommand
-	for rows.Next() {
-		c, err := scanGitHubCommand(rows)
+	err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+		out = nil
+		rows, err := tx.Query(ctx, `
+			SELECT w.work_item_id::TEXT FROM (
+				SELECT DISTINCT ON (g.work_item_id) g.work_item_id, g.next_attempt_on, g.id
+				  FROM github_command g
+				 WHERE `+claimableSQL+`
+				 ORDER BY g.work_item_id, g.created_on, g.id
+			) w
+			ORDER BY w.next_attempt_on, w.id
+			LIMIT $1`, limit, grace)
 		if err != nil {
-			return nil, fmt.Errorf("github command: scan claimed: %w", err)
+			return fmt.Errorf("github command: claim candidates: %w", err)
 		}
-		out = append(out, c)
+		var items []string
+		for rows.Next() {
+			var wi string
+			if err := rows.Scan(&wi); err != nil {
+				rows.Close()
+				return fmt.Errorf("github command: scan candidate: %w", err)
+			}
+			items = append(items, wi)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("github command: claim candidates: %w", err)
+		}
+		if len(items) == 0 {
+			return nil
+		}
+		// The call is in the projection, so it runs exactly once per item.
+		lrows, err := tx.Query(ctx, `
+			SELECT w::TEXT, pg_try_advisory_xact_lock(hashtextextended('github-command:' || w::TEXT, 0))
+			  FROM unnest($1::uuid[]) AS w`, items)
+		if err != nil {
+			return fmt.Errorf("github command: claim lock: %w", err)
+		}
+		var locked []string
+		for lrows.Next() {
+			var wi string
+			var ok bool
+			if err := lrows.Scan(&wi, &ok); err != nil {
+				lrows.Close()
+				return fmt.Errorf("github command: scan lock: %w", err)
+			}
+			if ok {
+				locked = append(locked, wi)
+			}
+		}
+		lrows.Close()
+		if err := lrows.Err(); err != nil {
+			return fmt.Errorf("github command: claim lock: %w", err)
+		}
+		if len(locked) == 0 {
+			return nil
+		}
+		crows, err := tx.Query(ctx, `
+			WITH pick AS (
+				SELECT DISTINCT ON (g.work_item_id) g.id
+				  FROM github_command g
+				 WHERE g.work_item_id = ANY($3::uuid[]) AND `+claimableSQL+`
+				 ORDER BY g.work_item_id, g.created_on, g.id
+			), due AS (
+				SELECT g.id FROM github_command g JOIN pick ON pick.id = g.id
+				 WHERE g.status = 'PENDING' AND g.next_attempt_on <= NOW()
+				 ORDER BY g.next_attempt_on, g.id
+				 FOR UPDATE OF g SKIP LOCKED
+			)
+			UPDATE github_command g
+			   SET next_attempt_on = NOW() + make_interval(secs => $1::int),
+			       leased_until = NOW() + make_interval(secs => $1::int),
+			       window_started_on = CASE WHEN g.attempts = 0 THEN NOW() ELSE g.window_started_on END
+			  FROM due
+			 WHERE g.id = due.id
+			RETURNING g.id::TEXT, g.work_item_id::TEXT, g.kind, g.status, g.payload, g.comment_id::TEXT, g.github_comment_id, g.attempts, g.delivery_attempted, g.next_attempt_on,
+			          g.last_error, g.github_status, g.idempotency_key, g.requested_by, g.created_on, g.updated_on, g.delivered_on, g.window_started_on, g.expected`,
+			int(commandLease.Seconds()), grace, locked)
+		if err != nil {
+			return fmt.Errorf("github command: claim due: %w", err)
+		}
+		defer crows.Close()
+		for crows.Next() {
+			c, err := scanGitHubCommand(crows)
+			if err != nil {
+				return fmt.Errorf("github command: scan claimed: %w", err)
+			}
+			out = append(out, c)
+		}
+		return crows.Err()
+	})
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // MarkDelivered implements GitHubCommandRepository. An ADD_COMMENT is never completed
@@ -561,7 +670,7 @@ func (r *githubCommandRepo) markDelivered(ctx context.Context, id string, attemp
 		var workItemID string
 		err := tx.QueryRow(ctx, `
 			UPDATE github_command
-			   SET status = 'DELIVERED', delivered_on = NOW(), updated_on = NOW(), attempts = $2, last_error = NULL, github_status = $3,
+			   SET status = 'DELIVERED', delivered_on = NOW(), updated_on = NOW(), attempts = $2, last_error = NULL, github_status = $3, leased_until = NULL,
 			       github_comment_id = COALESCE($4, github_comment_id),
 			       payload = CASE WHEN kind = 'ADD_COMMENT' THEN payload - 'body' - 'text' ELSE payload END
 			 WHERE id = $1::uuid AND status = 'PENDING'
@@ -604,12 +713,15 @@ func lockLinkOfCommand(ctx context.Context, tx pgx.Tx, commandID string) error {
 // takes no link lock and holds no lock while it waits for one, so it cannot deadlock.
 func (r *githubCommandRepo) MarkFailed(ctx context.Context, id string, attempts int, reason string, githubStatus *int) error {
 	ctx = WithSystemIdentity(ctx)
-	_, err := r.db.Exec(ctx, `
+	tag, err := r.db.Exec(ctx, `
 		UPDATE github_command
-		   SET status = 'FAILED', updated_on = NOW(), attempts = $2, last_error = $3, github_status = $4
+		   SET status = 'FAILED', updated_on = NOW(), attempts = $2, last_error = $3, github_status = $4, leased_until = NULL
 		 WHERE id = $1::uuid AND status = 'PENDING'`, id, attempts, truncateColumn(reason, commandMaxErrorChars), githubStatus)
 	if err != nil {
 		return fmt.Errorf("github command: mark failed %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		slog.WarnContext(ctx, "git internals: a failed command was no longer pending; nothing was recorded", "command", id)
 	}
 	return nil
 }
@@ -617,12 +729,15 @@ func (r *githubCommandRepo) MarkFailed(ctx context.Context, id string, attempts 
 // MarkCancelled implements GitHubCommandRepository.
 func (r *githubCommandRepo) MarkCancelled(ctx context.Context, id string, reason string) error {
 	ctx = WithSystemIdentity(ctx)
-	_, err := r.db.Exec(ctx, `
+	tag, err := r.db.Exec(ctx, `
 		UPDATE github_command
-		   SET status = 'CANCELLED', updated_on = NOW(), last_error = $2
+		   SET status = 'CANCELLED', updated_on = NOW(), last_error = $2, leased_until = NULL
 		 WHERE id = $1::uuid AND status = 'PENDING'`, id, truncateColumn(reason, commandMaxErrorChars))
 	if err != nil {
 		return fmt.Errorf("github command: mark cancelled %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		slog.WarnContext(ctx, "git internals: a cancelled command was no longer pending; nothing was recorded", "command", id)
 	}
 	return nil
 }
@@ -630,12 +745,15 @@ func (r *githubCommandRepo) MarkCancelled(ctx context.Context, id string, reason
 // Reschedule implements GitHubCommandRepository.
 func (r *githubCommandRepo) Reschedule(ctx context.Context, id string, attempts int, next time.Time, reason string, githubStatus *int) error {
 	ctx = WithSystemIdentity(ctx)
-	_, err := r.db.Exec(ctx, `
+	tag, err := r.db.Exec(ctx, `
 		UPDATE github_command
-		   SET attempts = $2, next_attempt_on = $3, last_error = NULLIF($4, ''), github_status = $5, updated_on = NOW()
+		   SET attempts = $2, next_attempt_on = $3, last_error = NULLIF($4, ''), github_status = $5, updated_on = NOW(), leased_until = NULL
 		 WHERE id = $1::uuid AND status = 'PENDING'`, id, attempts, next, truncateColumn(reason, commandMaxErrorChars), githubStatus)
 	if err != nil {
 		return fmt.Errorf("github command: reschedule %s: %w", id, err)
+	}
+	if tag.RowsAffected() == 0 {
+		slog.WarnContext(ctx, "git internals: a rescheduled command was no longer pending; nothing was recorded", "command", id)
 	}
 	return nil
 }
@@ -649,7 +767,8 @@ func (r *githubCommandRepo) BeginAttempt(ctx context.Context, id string, attempt
 	tag, err := r.db.Exec(ctx, `
 		UPDATE github_command
 		   SET attempts = $2, delivery_attempted = TRUE, updated_on = NOW(),
-		       next_attempt_on = NOW() + make_interval(secs => $3::int)
+		       next_attempt_on = NOW() + make_interval(secs => $3::int),
+		       leased_until = NOW() + make_interval(secs => $3::int)
 		 WHERE id = $1::uuid AND status = 'PENDING' AND next_attempt_on > NOW()
 		   AND next_attempt_on = $4::timestamptz`, id, attempts, int(commandLease.Seconds()), claimedLease)
 	if err != nil {
@@ -671,7 +790,18 @@ func (r *githubCommandRepo) Retry(ctx context.Context, workItemID, id string) (G
 			 WHERE id = $1::uuid AND work_item_id = $2::uuid AND status = 'FAILED'
 			RETURNING `+githubCommandColumns, id, workItemID))
 		if err == nil {
-			return c, sp.Commit(ctx)
+			if err := sp.Commit(ctx); err != nil {
+				return GitHubCommand{}, err
+			}
+			// A re-open's reason comment cancelled because the re-open failed is queued again
+			// (fresh window, no attempts), so the note follows the re-open once it succeeds.
+			if _, err := tx.Exec(ctx, `
+				UPDATE github_command
+				   SET status = 'PENDING', attempts = 0, next_attempt_on = NOW(), window_started_on = NOW(), updated_on = NOW(), last_error = NULL, leased_until = NULL
+				 WHERE work_item_id = $2::uuid AND kind = 'ADD_COMMENT' AND status = 'CANCELLED' AND payload->>'after' = $1`, id, workItemID); err != nil {
+				return GitHubCommand{}, fmt.Errorf("github command: revive the comment of retried command %s: %w", id, err)
+			}
+			return c, nil
 		}
 		_ = sp.Rollback(ctx)
 		if isUniqueOn(err, pendingKindIndexName) {
@@ -832,7 +962,9 @@ func PortalCommandEchoByBodyHash(ctx context.Context, tx pgx.Tx, workItemID, bod
 
 // AdoptPendingPortalCommand records a GitHub comment that echoes a portal comment
 // (contract section 5): the oldest ADD_COMMENT command of workItemID that is
-// PENDING (or FAILED: GitHub has the comment, so a retry would post it twice) and
+// PENDING (a PENDING command wins over a FAILED one of the same text: it is the one that
+// posted; a FAILED one is adopted only when no PENDING one matches, since GitHub has the
+// comment and a retry would post it twice) and
 // whose payload body equals body (line endings compared as LF) is marked
 // DELIVERED, gets githubCommentID and loses body and text from its payload, and the
 // link's content_changed_on is stamped. It reports whether a command was adopted.
@@ -853,13 +985,13 @@ func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body 
 	var adoptedWorkItem string
 	err = sp.QueryRow(ctx, `
 		UPDATE github_command
-		   SET status = 'DELIVERED', github_comment_id = $3, delivered_on = NOW(), updated_on = NOW(), last_error = NULL,
+		   SET status = 'DELIVERED', github_comment_id = $3, delivered_on = NOW(), updated_on = NOW(), last_error = NULL, leased_until = NULL,
 		       payload = payload - 'body' - 'text'
 		 WHERE id = (SELECT g.id
 		               FROM github_command g
 		              WHERE g.work_item_id = $1::uuid AND g.kind = 'ADD_COMMENT' AND g.status IN ('PENDING', 'FAILED')
 		                AND replace(g.payload->>'body', E'\r\n', E'\n') = replace($2::text, E'\r\n', E'\n')
-		              ORDER BY g.created_on, g.id
+		              ORDER BY (g.status <> 'PENDING'), g.created_on, g.id
 		              LIMIT 1
 		                FOR UPDATE)
 		   AND status IN ('PENDING', 'FAILED')

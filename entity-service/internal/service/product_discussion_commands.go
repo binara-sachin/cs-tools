@@ -33,11 +33,14 @@ import (
 )
 
 const (
-	commandBatchSize      = 10
-	commandCallTimeout    = 2 * time.Minute
-	commandBackoffBase    = 30 * time.Second
-	commandBackoffMax     = time.Hour
-	commandGiveUpAfter    = 24 * time.Hour
+	commandBatchSize   = 10
+	commandCallTimeout = 2 * time.Minute
+	commandBackoffBase = 30 * time.Second
+	commandBackoffMax  = time.Hour
+	commandGiveUpAfter = 24 * time.Hour
+	// commandAfterWait is how long a comment waits before looking again at the command it
+	// depends on (a re-open still pending).
+	commandAfterWait      = 30 * time.Second
 	commandItemPages      = 50
 	commandItemPageSize   = 100
 	commandCommentPages   = 5
@@ -58,6 +61,13 @@ const (
 	reasonUnknownState  = "unknown state in the command"
 	reasonNoCommentID   = "GitHub did not return the comment id"
 	reasonGaveUp        = "gave up after 24 h"
+	// reasonReopenFailed is the CANCELLED reason of a re-open's reason comment whose re-open
+	// failed or was cancelled.
+	reasonReopenFailed = "The discussion was not re-opened, so this note was not posted."
+	// reasonIssueGone is the FAILED reason when a live read says the issue itself does not
+	// exist (or cannot be read at all).
+	reasonIssueGone  = "The issue no longer exists on GitHub or cannot be read."
+	reasonWaitReopen = "waiting for the re-open to be delivered"
 	// reasonCommentRecorded is the FAILED reason of a delivery whose GitHub comment id
 	// another command already carries.
 	reasonCommentRecorded = "the GitHub comment was already recorded for another portal comment"
@@ -96,6 +106,10 @@ type boardStatusField struct {
 // (not the stored copy, which may be behind) and skips the write when the issue is
 // already where the command puts it; a move also gives way to a newer change made on
 // GitHub (cancelled as superseded).
+// Where a move has no live comparison (no expectation, another board, or the issue not on
+// the board) the stored board status must still be WAITING_ON_CS. A re-open's reason
+// comment waits for the re-open (payload "after") and is cancelled when it failed. Delivery
+// is one command at a time per discussion: ClaimDue leases the command.
 type ProductDiscussionCommandWorker struct {
 	repo     repository.GitHubCommandRepository
 	eng      ProductDiscussionCommandEngineering
@@ -169,6 +183,7 @@ type outcome struct {
 	fail      string // FAILED with this reason, no retry
 	err       error  // a call failed: classified
 	skip      bool   // not run (the claim lease was gone): left for the next claim
+	wait      string // not run yet: rescheduled commandAfterWait ahead with this note, no attempt counted
 }
 
 // retryableError is a failure that is not an answer from the engineering entity
@@ -231,6 +246,8 @@ func (w *ProductDiscussionCommandWorker) record(ctx context.Context, cmd reposit
 	switch {
 	case out.skip:
 		return
+	case out.wait != "":
+		err = w.repo.Reschedule(ctx, cmd.ID, cmd.Attempts, w.now().Add(commandAfterWait), out.wait, nil)
 	case out.delivered && out.commentID != 0:
 		var updated bool
 		updated, err = w.repo.MarkCommentDelivered(ctx, cmd.ID, st.attempts, out.commentID)
@@ -390,6 +407,9 @@ func (w *ProductDiscussionCommandWorker) addComment(ctx context.Context, cmd rep
 	if l.LinkState != "ACTIVE" {
 		return outcome{cancel: reasonLinkInactive}
 	}
+	if out, done := w.afterCommand(ctx, cmd); done {
+		return out
+	}
 	if out, proceed := w.begin(ctx, cmd, st); !proceed {
 		return out
 	}
@@ -421,6 +441,34 @@ func (w *ProductDiscussionCommandWorker) addComment(ctx context.Context, cmd rep
 		return outcome{fail: reasonNoCommentID}
 	}
 	return outcome{delivered: true, commentID: posted.ID}
+}
+
+// afterCommand holds back a comment that depends on another command (payload "after": the
+// re-open whose reason this is). done is false when the comment may go on: no dependency,
+// the other command DELIVERED, or its row gone. PENDING: the comment waits (no attempt
+// counted, its window untouched). FAILED or CANCELLED: the comment is cancelled, the
+// discussion was not re-opened.
+func (w *ProductDiscussionCommandWorker) afterCommand(ctx context.Context, cmd repository.GitHubCommand) (outcome, bool) {
+	var p struct {
+		After string `json:"after"`
+	}
+	if json.Unmarshal(cmd.Payload, &p) != nil || p.After == "" {
+		return outcome{}, false
+	}
+	dep, err := w.repo.Get(ctx, p.After)
+	if err != nil {
+		return outcome{err: err}, true
+	}
+	if dep == nil {
+		return outcome{}, false
+	}
+	switch dep.Status {
+	case repository.CommandPending:
+		return outcome{wait: reasonWaitReopen}, true
+	case repository.CommandFailed, repository.CommandCancelled:
+		return outcome{cancel: reasonReopenFailed}, true
+	}
+	return outcome{}, false
 }
 
 func normaliseNewlines(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
@@ -520,22 +568,38 @@ func (w *ProductDiscussionCommandWorker) setBoardStatus(ctx context.Context, cmd
 	}
 	board := *l.BoardProjectNumber
 	key := boardKey{org: l.Org, board: board}
+	// The live comparison needs what the command expected to find: its column, on the board
+	// the move writes to now. Without that (no expectation, or another board), the stored
+	// copy decides as it did before live checks: the issue must still be in WAITING_ON_CS.
+	expColumn := expectedBoardStatusRaw(cmd.Expected)
+	expBoard := expectedBoardProjectNumber(cmd.Expected)
+	comparable := expColumn != "" && (expBoard == nil || *expBoard == board)
+	if !comparable {
+		if out, stop := storedBoardGuard(cmd, l, p.Status); stop {
+			return out
+		}
+	}
 	if out, proceed := w.begin(ctx, cmd, st); !proceed {
 		return out
 	}
 
 	// GitHub's live column decides, not the stored copy: the command may be delivered long
 	// after it was queued. The tracking board is the link's board_project_number as
-	// LinkForCommand resolves it (the board the move writes to). An issue not on that board
-	// skips the checks and goes on as before (the item lookup below then retries).
+	// LinkForCommand resolves it (the board the move writes to). An issue with no entry on
+	// that board has no live column to compare: the stored guard decides.
 	history, err := w.eng.GetProjectStatusHistory(ctx, l.Org, l.Owner, l.Repository, l.IssueNumber)
 	if err != nil {
+		if out, permanent := liveReadFailure(err, true); permanent {
+			return out
+		}
 		return outcome{err: err}
 	}
+	onBoard := false
 	for _, h := range history {
 		if h.ProjectNumber != board {
 			continue
 		}
+		onBoard = true
 		live := ""
 		if h.CurrentStatus != nil {
 			live = strings.TrimSpace(*h.CurrentStatus)
@@ -543,13 +607,18 @@ func (w *ProductDiscussionCommandWorker) setBoardStatus(ctx context.Context, cmd
 		if normaliseOptionName(live) == normaliseOptionName(p.RawStatus) {
 			return outcome{delivered: true} // already in the target column
 		}
-		if exp := expectedBoardStatusRaw(cmd.Expected); exp != "" && normaliseOptionName(live) != normaliseOptionName(exp) {
+		if comparable && normaliseOptionName(live) != normaliseOptionName(expColumn) {
 			if live == "" {
 				live = "no status"
 			}
 			return outcome{cancel: reasonSupersededMove(live)}
 		}
 		break
+	}
+	if comparable && !onBoard {
+		if out, stop := storedBoardGuard(cmd, l, p.Status); stop {
+			return out
+		}
 	}
 
 	name := normaliseOptionName(p.RawStatus)
@@ -594,6 +663,52 @@ func (w *ProductDiscussionCommandWorker) setBoardStatus(ctx context.Context, cmd
 	return outcome{delivered: true}
 }
 
+// storedBoardGuard is the rule that applies where there is no live column to compare (the
+// rule before live checks): the stored board status must still be WAITING_ON_CS, else the
+// issue left WOC by someone else's hand and the move is cancelled. An earlier attempt of
+// this command may have moved the card (the answer lost, the webhook since recorded the
+// move): the issue is then already where the command put it, and the command is delivered.
+// stop is false when the move may go on.
+func storedBoardGuard(cmd repository.GitHubCommand, l *repository.CommandLink, target string) (out outcome, stop bool) {
+	if l.BoardStatus != nil && *l.BoardStatus == "WAITING_ON_CS" {
+		return outcome{}, false
+	}
+	if cmd.DeliveryAttempted && l.BoardStatus != nil && (target == "" || *l.BoardStatus == target) {
+		return outcome{delivered: true}, true
+	}
+	return outcome{cancel: reasonLeftWOC}, true
+}
+
+// expectedBoardProjectNumber is the board the command's expectation was read on (nil for a
+// row queued before it was stored).
+func expectedBoardProjectNumber(expected json.RawMessage) *int {
+	var e struct {
+		BoardProjectNumber *int `json:"boardProjectNumber"`
+	}
+	if len(expected) == 0 || json.Unmarshal(expected, &e) != nil {
+		return nil
+	}
+	return e.BoardProjectNumber
+}
+
+// liveReadFailure is a permanent failure of a live read (GetIssueDetail,
+// GetProjectStatusHistory): the answer says the issue does not exist (404, GitHub's or the
+// engineering entity's: nothing in the error tells them apart) or, for the status history,
+// that its page cap was hit (422, not retryable). Write calls are classified by
+// classifyCommandError, not here.
+func liveReadFailure(err error, history bool) (outcome, bool) {
+	var ee *engineeringentity.Error
+	if !errors.As(err, &ee) {
+		return outcome{}, false
+	}
+	for _, code := range []int{ee.StatusCode, ee.GitHubStatus} {
+		if code == http.StatusNotFound || (history && code == http.StatusUnprocessableEntity) {
+			return outcome{fail: reasonIssueGone}, true
+		}
+	}
+	return outcome{}, false
+}
+
 // reasonSupersededMove is the CANCELLED reason of a move the card's live column made
 // obsolete; only the column name is quoted.
 func reasonSupersededMove(column string) string {
@@ -610,6 +725,17 @@ func expectedBoardStatusRaw(expected json.RawMessage) string {
 		return ""
 	}
 	return strings.TrimSpace(*e.BoardStatusRaw)
+}
+
+// expectedGitHubState is the issue's state when the command was queued ("" when unknown).
+func expectedGitHubState(expected json.RawMessage) string {
+	var e struct {
+		GitHubState *string `json:"githubState"`
+	}
+	if len(expected) == 0 || json.Unmarshal(expected, &e) != nil || e.GitHubState == nil {
+		return ""
+	}
+	return strings.TrimSpace(*e.GitHubState)
 }
 
 // itemID is the issue's numeric item id on the board: stored on the link, else
@@ -667,9 +793,15 @@ func (w *ProductDiscussionCommandWorker) setState(ctx context.Context, cmd repos
 	// GitHub's live state, not the stored copy: already where the command puts it is done.
 	detail, err := w.eng.GetIssueDetail(ctx, l.Org, l.Owner, l.Repository, l.IssueNumber)
 	if err != nil {
+		if out, permanent := liveReadFailure(err, false); permanent {
+			return out
+		}
 		return outcome{err: err}
 	}
 	if strings.EqualFold(strings.TrimSpace(detail.State), state) {
+		if state == "closed" && strings.EqualFold(expectedGitHubState(cmd.Expected), "open") {
+			slog.InfoContext(ctx, "git internals: the issue was already closed on GitHub", "command", cmd.ID, "workItem", cmd.WorkItemID)
+		}
 		return outcome{delivered: true}
 	}
 	switch state {

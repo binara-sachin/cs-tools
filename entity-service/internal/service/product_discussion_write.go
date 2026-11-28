@@ -253,10 +253,11 @@ func checkReopen(l *repository.CommandLink) error {
 func setStatePayloadState(payload []byte) string { return repository.SetStatePayloadState(payload) }
 
 // commandExpected is what a move, close or re-open expects GitHub to look like when it is
-// delivered: the link's GitHub state and board column as stored now. The worker compares
-// the live column with it and gives way to a newer change made on GitHub.
+// delivered: the link's GitHub state and board column as stored now, and the board the
+// column was read on. The worker compares the live column with it, only on that same board,
+// and gives way to a newer change made on GitHub.
 func commandExpected(l *repository.CommandLink) json.RawMessage {
-	b, _ := json.Marshal(map[string]any{"githubState": l.GitHubState, "boardStatusRaw": l.BoardStatusRaw})
+	b, _ := json.Marshal(map[string]any{"githubState": l.GitHubState, "boardStatusRaw": l.BoardStatusRaw, "boardProjectNumber": l.BoardProjectNumber})
 	return b
 }
 

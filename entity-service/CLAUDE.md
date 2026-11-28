@@ -13478,24 +13478,36 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   are never changed by these routes or the worker**: they change only when GitHub confirms, through the webhook or
   reconciliation (which run SLA and s_dip). The worker (`ProductDiscussionCommandWorker`, started in `cmd/api/main.go` under
   `Config.GitInternalsServed`, the predicate `routes.go` uses; `GIT_INTERNALS_COMMAND_INTERVAL`, default 10s) claims due
-  PENDING rows `FOR UPDATE SKIP LOCKED` with a 5-minute lease and writes the attempt count before the first call (so a crash
+  PENDING rows with a 5-minute lease (`next_attempt_on` and `leased_until`, both cleared or moved by every completion or reschedule) and writes the attempt count before the first call (so a crash
   mid-call leaves `attempts > 0`, which makes an ADD_COMMENT first look for its own body among the issue's comments since
-  `created_on` instead of posting twice). **Order:** a command is claimable only when no OLDER command of its work item is PENDING
-  (`(created_on, id)` smaller; `id` is a uuidv7, so a re-open's two commands inserted together are ordered state first). An older
-  command in backoff or holding a lease holds the younger ones back; FAILED, CANCELLED and DELIVERED ones do not, nor do other
-  discussions. A manual Retry keeps the command's creation time, so it blocks the younger pending commands again until it resolves.
+  `created_on` instead of posting twice). **Order and leases:** one command per discussion is in flight, oldest first. A command is claimable when it is due and (1) no OLDER
+  command of its work item (`(created_on, id)`; `id` is a uuidv7, so a re-open's two commands are ordered state first) is PENDING **and
+  fresh** (never attempted, or `window_started_on` less than 15 minutes ago, `commandOrderingGrace`): ordering protects against short
+  transient failures, a long failure must not freeze a discussion, so a stuck command keeps retrying on its own schedule without blocking;
+  (2) no OTHER PENDING command of it has `leased_until > NOW()` (a Retry or a late insert cannot overtake one mid-delivery). `ClaimDue`
+  is one transaction of three statements: candidates (one per work item, `DISTINCT ON`), `pg_try_advisory_xact_lock` per candidate
+  work item (a held lock skips the item for the tick), then the claiming `UPDATE ... FOR UPDATE SKIP LOCKED` re-evaluating the
+  conditions in a fresh snapshot (a single statement cannot see a claim that committed after it began). Claiming a never-attempted
+  command starts its 24 h window (`window_started_on = NOW()`). Other discussions are unaffected.
+  **Re-open:** its reason comment carries `payload.after` = the SET_STATE id: while that command is PENDING the comment is rescheduled 30 s
+  ahead (no attempt, window untouched); FAILED or CANCELLED cancels the comment ("The discussion was not re-opened, so this note was not
+  posted."); `Retry` of the re-open puts such a CANCELLED comment back to PENDING in the same transaction.
   **Locks:** every worker transaction that touches the command and the link (`markDelivered`) locks the link row first, like the
-  webhook paths (link, then command); a single-row command update (`MarkFailed`, `MarkCancelled`, `Reschedule`, `BeginAttempt`, `ClaimDue`) takes no link lock.
+  webhook paths (link, then command); a single-row command update (`MarkFailed`, `MarkCancelled`, `Reschedule`, `BeginAttempt`) takes no link lock, and neither does the `ClaimDue` transaction (it only try-locks and updates rows it already holds, so it cannot deadlock with them).
   **One GitHub comment, one command:** a unique violation on `github_comment_id` makes the delivery FAILED ("the GitHub comment was
   already recorded for another portal comment"; ids only in the log) and makes an echo adoption (in a savepoint) a non-echo.
   Re-checks before calling: a close, re-open or comment needs an ACTIVE link (else CANCELLED; a move too, "issue left WOC before delivery").
-  A move, close and re-open store `expected = {githubState, boardStatusRaw}` (the link's values at queue time) and, at delivery
+  A move, close and re-open store `expected = {githubState, boardStatusRaw, boardProjectNumber}` (the link's values at queue time) and, at delivery
   and after the attempt is counted, read **GitHub's live state** (`GetIssueDetail`; `GetProjectStatusHistory`, the entry of the link's
   `BoardProjectNumber`) instead of the stored copy: a close or re-open already in its target state, or a move already in the target
   column, is DELIVERED without a write; a move whose live column differs from `expected.boardStatusRaw` (trimmed, case-insensitive) is CANCELLED
-  with `The card was moved on GitHub to "<column>" after this action was requested.` (the text is `lastError`; no reason code exists);
-  NULL `expected` (older rows) gets only the "already there" check; an issue not on the board skips the checks. A failed live read is
-  handled like a failed write (classified, backed off, counts as an attempt).
+  with `The card was moved on GitHub to "<column>" after this action was requested.` (the text is `lastError`; no reason code exists),
+  but only when the board resolved at delivery is the one in `expected.boardProjectNumber` (absent in older rows: compared). Where
+  there is no live comparison (NULL `expected`, another board, or no entry for the board in the live history) the stored
+  `board_status` must still be WAITING_ON_CS, else CANCELLED "issue left WOC before delivery" (DELIVERED when this command had been
+  attempted and the stored status is its target). A failed live read is handled like a failed write (classified, backed off, counts as an
+  attempt), except that the issue not being found (404, either read; 422 on the status history) is FAILED for good: "The issue no longer
+  exists on GitHub or cannot be read." A close that finds the issue already closed is DELIVERED (INFO log, ids only).
   The WOW option is found by name (trimmed, case-insensitive, HTML-unescaped) in the board's Status field, cached per
   (org, board) and re-read once on a miss; the item id is `github_issue_link.board_item_id`, else found by paging
   items-with-content for the link's node id (its `itemId`; 0 or absent = "not on the tracking board") and stored.
@@ -13503,7 +13515,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   Retry-After, or an engineering entity 400; anything else retries at min(30s*2^(n-1), 1h), at least Retry-After, and gives
   up (FAILED "gave up after 24 h") once `window_started_on` is 24 h old; Retry puts FAILED back with a fresh window.
   **Echo:** the webhook's created comment and the first-response read call `AdoptPendingPortalCommand`: the oldest ADD_COMMENT command
-  of the work item whose payload body equals the GitHub body (line endings compared as LF) becomes DELIVERED (PENDING or FAILED) and
+  of the work item whose payload body equals the GitHub body (line endings compared as LF) becomes DELIVERED (a PENDING one wins over a FAILED one; FAILED only when no PENDING matches) and
   takes the GitHub id (`github_command.github_comment_id`), loses body and text from its payload and stamps `content_changed_on`; the comment is not a
   first response. A third rule recognises a **second copy** (a retry posted the text twice): the SHA-256 of the comment's body equals
   `payload->>'bodySha256'` of any ADD_COMMENT command of the item, whatever its status (no state change). A bot sender's `created` comment
