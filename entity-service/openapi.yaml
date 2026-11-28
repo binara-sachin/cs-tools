@@ -10218,15 +10218,29 @@ paths:
 
         A third per-board phase, first response, follows items and missing. No comment is stored; the
         phase sets `first_response_on` (the SLA acknowledgement) for the links a missed webhook left
-        without one. It reads every ACTIVE link of the board's repositories that has no first response
-        and is open or was closed within 7 days of the run start, lists the issue's comments oldest
-        first through the engineering entity and applies the earliest reply that is not by one of the
-        portal's own bot logins and not an echo of a portal comment (a comment whose id or body
+        without one. It reads every ACTIVE link of the board's repositories that has no first response,
+        is open or was closed within 7 days of the run start, and was not read since its content last
+        changed (a watermark, `first_response_checked_on`: a link is read again after 24 hours at the
+        latest). It reads all the issue's comments through the engineering entity (their order is not
+        pinned) and applies the earliest one that is not by one of the portal's own bot logins, not by
+        a login ending in `[bot]` and not an echo of a portal comment (a comment whose id or body
         matches a command the portal queued; a pending command it matches is marked delivered). A link
-        with no such reply stays without a first response and is read again by the next run. A read
-        that cannot reach the end (page cap, or the call's whole budget) counts in `failed` and writes
-        nothing. Each applied reply is one transaction under the link lock, and the SLA clocks are
-        rebuilt when a first response was set (`commentsChecked`, `firstResponsesSet`).
+        with no such reply stays without a first response. A read that cannot reach the end (page cap,
+        or the call's whole budget) counts in `failed` and writes nothing. One transaction per link
+        under the link lock ends the read, and the SLA clocks are rebuilt when a first response was set
+        (`commentsChecked`, `firstResponsesSet`).
+
+        Three phases follow the last board. Boardless: ACTIVE links of repositories whose mapping has no
+        board are refreshed like a link not seen on a board (open ones every run, closed ones weekly).
+        Recover: INACCESSIBLE links not looked at for 23 hours are read again; a readable issue sets the
+        link ACTIVE (`linksRecovered`), GitHub's 404, 410 or 403 only stamps `last_synced_on`, any other
+        error leaves the link for the next run (`failed`). History: the board history of each open ACTIVE
+        link of a repository with a board is read once per 23 hours and the status events a missed
+        webhook left out (a move to another column and back) are recorded with GitHub's timestamps
+        (`statusHistoriesChecked`, `statusEventsRecovered`).
+
+        The call that ends the run (`more` false) also carries three alert counts, 0 in every other call:
+        `linksNeedingAttention`, `commandsFailed` and `commandsStuck`.
 
         One call runs at a time (a session advisory lock): a second one gets 409 `reconcile_in_progress`.
       operationId: reconcileProductWorkItems
@@ -46615,7 +46629,7 @@ components:
           description: The most board items and linked issues one call works on.
     ProductDiscussionReconcileResponse:
       type: object
-      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, firstResponsesSet, failed, nextCursor, more]
+      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, firstResponsesSet, linksRecovered, statusHistoriesChecked, statusEventsRecovered, linksNeedingAttention, commandsFailed, commandsStuck, failed, nextCursor, more]
       properties:
         boards:
           type: integer
@@ -46638,6 +46652,26 @@ components:
         firstResponsesSet:
           type: integer
           description: Links the first-response phase gave a first response (`first_response_on`).
+        linksRecovered:
+          type: integer
+          description: INACCESSIBLE links found readable again and set ACTIVE.
+        statusHistoriesChecked:
+          type: integer
+          description: Open links whose board history was read (once per 23 hours each).
+        statusEventsRecovered:
+          type: integer
+          description: Board status events the history read found missing and recorded.
+        linksNeedingAttention:
+          type: integer
+          description: >-
+            Links in INACCESSIBLE or TRANSFERRED. Non-zero only in the call that ends a run (`more` false), and
+            only in the first run of a UTC day that read an INACCESSIBLE link again; 0 otherwise, so one alert a day.
+        commandsFailed:
+          type: integer
+          description: Portal commands (`github_command`) that went FAILED in the last 65 minutes. Only in the call that ends a run; 0 otherwise.
+        commandsStuck:
+          type: integer
+          description: Portal commands still PENDING that crossed two hours of age within the last 65 minutes (each stuck command is reported once by the hourly run). Only in the call that ends a run; 0 otherwise.
         failed:
           type: integer
           description: Boards or issues that could not be processed (the cause is logged; the next run tries again).

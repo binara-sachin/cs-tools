@@ -13428,13 +13428,41 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   - **First-response phase** (third per-board phase, after items and missing). Reads ACTIVE links of the board's repositories (same
     board scoping as the missing phase) with `first_response_on IS NULL` that are OPEN or were closed within 7 days of the run
     start (`COALESCE(github_closed_on, github_updated_on)`; a link with a value drops out, so a resumed cursor stays idempotent;
-    this is not the missing phase's `last_synced_on` rule). `ListIssueComments` 100 a page, oldest first, no `since`, capped at 200
-    pages; it stops at the first comment that is not by a bot login and not a portal echo (`RecordFirstResponseCandidate`: the same
-    echo rule and `LEAST` update as the webhook, no delivery row) and applies it, then converges the issue (the SLA facts read
-    `first_response_on`). A read that cannot reach a reply within one call's whole budget, or hits the page cap, is skipped and
-    counted in `failed`; a link with no qualifying reply stays NULL and is read again next run. Counters `commentsChecked` (comments
-    read) and `firstResponsesSet`. **Run lock:** a call holds a session advisory lock for its whole run; a
-    second call gets 409 `reconcile_in_progress` (data safety does not depend on it; it saves GitHub budget).
+    this is not the missing phase's `last_synced_on` rule) **and** whose watermark allows it: `first_response_checked_on IS NULL`, or
+    `content_changed_on > first_response_checked_on`, or checked over 24 h ago. `ListIssueComments` 100 a page, no `since`, capped at
+    200 pages. **All pages are read** and the earliest qualifying comment (creation time, then id) is picked: the engineering
+    entity's route passes no sort or direction to GitHub, so the order is not pinned (its doc says "oldest first", which is only
+    GitHub's default). Echoes are told in memory (`LoadCommentCommands` once per link: comment ids, body hashes, bodies of
+    PENDING/FAILED commands; `CommentCommands.Match`), and ONE transaction per link (`FinishFirstResponseRead`, under the link
+    lock) adopts the echoes of waiting commands, applies the reply (re-checked in the transaction with the webhook's
+    `recordFirstResponseInTx`) and stamps `first_response_checked_on` with the database time taken before the first page was
+    requested; a reply found to be an echo then (a worker delivered meanwhile) stamps nothing. Not a first reply: a configured bot
+    login, a login ending in `[bot]` (any case; also `github-project-automation[bot]`; in the webhook path too, in
+    `recordFirstResponseInTx`) and a portal echo. The SLA facts read `first_response_on`, so the issue is converged when it is set. A
+    read that cannot reach the end within one call's whole budget, or hits the page cap, is skipped and counted in `failed`, writing
+    nothing; a link with no qualifying reply stays NULL and is read again once its watermark is old or its content changed.
+    Counters `commentsChecked` (comments read) and `firstResponsesSet`. **Run lock:** a call holds a session advisory lock for its
+    whole run; a second call gets 409 `reconcile_in_progress` (data safety does not depend on it; it saves GitHub budget).
+  - **Phases after the last board** (cursor `phase` `boardless`, `recover`, `history`, then the run ends):
+    - `boardless`: ACTIVE links of repositories that have `product_repo_mapping` rows but none with a board (`ListBoards` never
+      returns them) go through the same refresh as the missing phase (`ListBoardlessLinksNotSeen`: not synced since the run start,
+      CLOSED weekly). A repository with a board is never listed here, so a link seen on a board is not read twice. No first-response
+      read for them.
+    - `recover` (R1): INACCESSIBLE links with `last_synced_on` NULL or over 23 h old are read with `GetIssueDetail`. Readable: the
+      link is set ACTIVE, the snapshot applied and converged, counted in `linksRecovered` (and `linksUpdated`). GitHub's 404, 410 or
+      403: `last_synced_on` is stamped (`SetLinkState` to the same state), so the next look is a day away. Any other error
+      (5xx, timeout): untouched, retried next run, counted in `failed`; a 429 stops the call. `linksNeedingAttention` = INACCESSIBLE
+      plus TRANSFERRED links, reported by the call that finishes the run, **once per UTC day**: only when the recover phase began on
+      a UTC day on which no INACCESSIBLE link had been stamped yet (`InaccessibleCheckedSince`, decided before the run looks at any
+      link, carried in the cursor as `d`) and the run looked at one (`c`); 0 otherwise. No durable "last reported" marker exists.
+    - `history` (R2): ACTIVE OPEN links of repositories with a board and `status_history_checked_on` NULL or over 23 h old get
+      `GetProjectStatusHistory`; `ApplyStatusHistory` records the missing events with `applyBoardSync` (same event-node-id and
+      column-and-time dedupe as the board-difference path), writes no synthetic event, moves the current column only if the link has
+      none, and stamps `status_history_checked_on`. Counters `statusHistoriesChecked`, `statusEventsRecovered`; the issue is
+      converged when events were inserted. A failed read leaves the link unstamped (`failed`).
+  - **Alert counts** (call that ends the run, else 0): `commandsFailed` = `github_command` FAILED with `updated_on` in the last 65
+    min; `commandsStuck` = still PENDING with `created_on` between 2 h and 3 h 5 min ago (each stuck command is reported once by
+    the hourly run); `linksNeedingAttention` as above.
   - **Known limits.** A board item whose history read failed is counted in `failed` and its link is rechecked in the
     missing phase, where it counts as not on the board for that run. Items added to or removed from a board between
     two calls can shift the page offset, so a status correction may wait for the next hourly run. The REST board
@@ -13482,7 +13510,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   mid-call leaves `attempts > 0`, which makes an ADD_COMMENT first look for its own body among the issue's comments since
   `created_on` instead of posting twice). **Order and leases:** one command per discussion is in flight, oldest first. A command is claimable when it is due and (1) no OLDER
   command of its work item (`(created_on, id)`; `id` is a uuidv7, so a re-open's two commands are ordered state first) is PENDING **and
-  fresh** (never attempted, or `window_started_on` less than 15 minutes ago, `commandOrderingGrace`): ordering protects against short
+  fresh** (never attempted **and due** (`next_attempt_on <= NOW()`; one parked in the future, like a re-open's reason comment waiting for its re-open, does not hold the younger ones back, apart from its first 15 minutes), or `window_started_on` less than 15 minutes ago, `commandOrderingGrace`): ordering protects against short
   transient failures, a long failure must not freeze a discussion, so a stuck command keeps retrying on its own schedule without blocking;
   (2) no OTHER PENDING command of it has `leased_until > NOW()` (a Retry or a late insert cannot overtake one mid-delivery). `ClaimDue`
   is one transaction of three statements: candidates (one per work item, `DISTINCT ON`), `pg_try_advisory_xact_lock` per candidate

@@ -130,12 +130,29 @@ type fakeSyncRepo struct {
 	recorded    []repository.FirstResponseComment
 	echoIDs     map[int64]bool
 	frUnchanged bool
+	// finishes counts FirstResponseRead calls (one transaction each); adopted are the echoes
+	// handed over for adoption, checkedOn the watermarks stamped, openCommands the waiting commands.
+	finishes     int
+	adopted      []repository.FirstResponseComment
+	checkedOn    []time.Time
+	openCommands []repository.OpenCommentCommand
+
+	// The phases after the boards.
+	boardless      []repository.LinkedIssue
+	inaccessible   []repository.LinkedIssue
+	checkedToday   bool
+	needAttention  int
+	historyLinks   []repository.StatusHistoryLink
+	historyDone    map[string]bool
+	historyApplied []*repository.BoardSync
+	cmdFailed      int
+	cmdStuck       int
 }
 
 func newFakeSyncRepo() *fakeSyncRepo {
 	return &fakeSyncRepo{byNode: map[string]*repository.LinkedIssue{}, byIssue: map[string]*repository.LinkedIssue{},
 		tracking: true, mapped: true, caseByWSO2: map[string]string{}, caseByNumber: map[string]string{}, setStates: map[string]string{},
-		linked: map[string]bool{}, attached: map[string]string{}, echoIDs: map[int64]bool{}}
+		linked: map[string]bool{}, attached: map[string]string{}, echoIDs: map[int64]bool{}, historyDone: map[string]bool{}}
 }
 
 func (r *fakeSyncRepo) LinkByIssue(_ context.Context, owner, repo string, n int) (*repository.LinkedIssue, error) {
@@ -190,6 +207,63 @@ func (r *fakeSyncRepo) RecordFirstResponseCandidate(_ context.Context, c reposit
 	if r.echoIDs[c.CommentID] {
 		return repository.FirstResponseOutcome{Echo: true}, nil
 	}
+	return repository.FirstResponseOutcome{Changed: !r.frUnchanged}, nil
+}
+func (r *fakeSyncRepo) ListBoardlessLinksNotSeen(_ context.Context, _ time.Time, afterID string, limit int) ([]repository.LinkedIssue, error) {
+	var out []repository.LinkedIssue
+	for _, l := range r.boardless {
+		if l.WorkItemID > afterID && len(out) < limit {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+func (r *fakeSyncRepo) ListInaccessibleLinksDue(_ context.Context, afterID string, limit int) ([]repository.LinkedIssue, error) {
+	var out []repository.LinkedIssue
+	for _, l := range r.inaccessible {
+		if l.WorkItemID > afterID && len(out) < limit && r.setStates[l.WorkItemID] == "" {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+func (r *fakeSyncRepo) InaccessibleCheckedSince(context.Context, time.Time) (bool, error) {
+	return r.checkedToday, nil
+}
+func (r *fakeSyncRepo) CountLinksNeedingAttention(context.Context) (int, error) {
+	return r.needAttention, nil
+}
+func (r *fakeSyncRepo) ListLinksForStatusHistory(_ context.Context, afterID string, limit int) ([]repository.StatusHistoryLink, error) {
+	var out []repository.StatusHistoryLink
+	for _, l := range r.historyLinks {
+		if l.WorkItemID > afterID && len(out) < limit && !r.historyDone[l.WorkItemID] {
+			out = append(out, l)
+		}
+	}
+	return out, nil
+}
+func (r *fakeSyncRepo) ApplyStatusHistory(_ context.Context, id string, b *repository.BoardSync) (int, error) {
+	r.historyApplied = append(r.historyApplied, b)
+	r.historyDone[id] = true
+	if b == nil {
+		return 0, nil
+	}
+	return len(b.Changes), nil
+}
+func (r *fakeSyncRepo) CommandAlertCounts(context.Context) (int, int, error) {
+	return r.cmdFailed, r.cmdStuck, nil
+}
+func (r *fakeSyncRepo) LoadCommentCommands(context.Context, string) (*repository.CommentCommands, error) {
+	return &repository.CommentCommands{CommentIDs: r.echoIDs, BodyHashes: map[string]bool{}, Open: r.openCommands}, nil
+}
+func (r *fakeSyncRepo) FinishFirstResponseRead(_ context.Context, in repository.FirstResponseRead) (repository.FirstResponseOutcome, error) {
+	r.finishes++
+	r.checkedOn = append(r.checkedOn, in.CheckedOn)
+	r.adopted = append(r.adopted, in.Adopt...)
+	if in.Reply == nil {
+		return repository.FirstResponseOutcome{}, nil
+	}
+	r.recorded = append(r.recorded, *in.Reply)
 	return repository.FirstResponseOutcome{Changed: !r.frUnchanged}, nil
 }
 func (r *fakeSyncRepo) MappedRepository(_ context.Context, owner, repo string) (string, string, bool, error) {
@@ -896,7 +970,7 @@ func TestBackfill_TimeBudgetStopsAfterOneIssue(t *testing.T) {
 	}
 }
 
-func TestBackfill_FirstReplyIgnoresTheConfiguredBotsAndPortalEchoesButNotProjectAutomation(t *testing.T) {
+func TestBackfill_FirstReplyIgnoresTheConfiguredBotsAnyBotLoginAndPortalEchoes(t *testing.T) {
 	eng, repo, svc := backfillFixture()
 	svc.bots = botLoginSet([]string{"Portal-Bot", "github-project-automation[bot]"})
 	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
@@ -914,9 +988,9 @@ func TestBackfill_FirstReplyIgnoresTheConfiguredBotsAndPortalEchoesButNotProject
 			{ID: 4, Body: "no author"},
 		}, nil
 	}
-	// Project automation's comment (2) is the earliest reply that counts; it is an echo of a
-	// portal comment here, so the next one (3) is the first response and the read stops.
-	repo.echoIDs[2] = true
+	// Project automation's comment (2) ends in [bot]: it never counts as a reply. A portal
+	// comment's echo (an id a command carries) is passed over too, so the person's (3) wins.
+	repo.echoIDs[4] = true
 	resp, err := svc.Backfill(context.Background(), domain.ProductDiscussionBackfillRequest{Owner: "example-org", Repository: "example-repo"})
 	if err != nil || len(repo.created) != 1 {
 		t.Fatalf("resp = %+v err=%v", resp, err)
@@ -925,8 +999,11 @@ func TestBackfill_FirstReplyIgnoresTheConfiguredBotsAndPortalEchoesButNotProject
 	for _, c := range repo.recorded {
 		ids = append(ids, c.CommentID)
 	}
-	if fmt.Sprint(ids) != "[2 3]" {
-		t.Errorf("candidates = %v, want [2 3]: the bot's is skipped, the echo is passed over, the read stops at the first reply that counts", ids)
+	if fmt.Sprint(ids) != "[3]" {
+		t.Errorf("candidates = %v, want [3]: the configured bot, the [bot] login and the echo are passed over", ids)
+	}
+	if repo.finishes != 1 {
+		t.Errorf("%d first-response transactions for one issue, want 1", repo.finishes)
 	}
 }
 
@@ -1159,7 +1236,7 @@ func TestReconcile_FirstResponseIsTheEarliestReplyThatIsNeitherABotNorAnEcho(t *
 	svc := newTestSync(eng, repo, clock)
 	svc.bots = botLoginSet([]string{"portal-bot"})
 	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
-	if err != nil || resp.CommentsChecked != 3 || resp.FirstResponsesSet != 1 {
+	if err != nil || resp.CommentsChecked != 4 || resp.FirstResponsesSet != 1 {
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
 	var ids []int64
@@ -1169,16 +1246,16 @@ func TestReconcile_FirstResponseIsTheEarliestReplyThatIsNeitherABotNorAnEcho(t *
 			t.Errorf("candidate for %q, want wi1", c.WorkItemID)
 		}
 	}
-	if fmt.Sprint(ids) != "[2 3]" {
-		t.Errorf("candidates = %v, want the echo (2) passed over and the read stopped at 3", ids)
+	if fmt.Sprint(ids) != "[3]" {
+		t.Errorf("candidates = %v, want only the earliest that is neither a bot nor an echo (3: same time as 4, lower id)", ids)
 	}
-	if repo.recorded[1].Author != "dana" || !repo.recorded[1].CreatedOn.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) {
-		t.Errorf("candidate = %+v, want dana at the comment's created_at", repo.recorded[1])
+	if repo.recorded[0].Author != "dana" || !repo.recorded[0].CreatedOn.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("candidate = %+v, want dana at the comment's created_at", repo.recorded[0])
 	}
 }
 
-// Comments are listed oldest first, page by page, and the read goes on to the next page
-// when the first holds nothing that counts.
+// Comments are listed page by page and every page is read (the order is not pinned); the
+// reply comes from the second page when the first holds nothing that counts.
 func TestReconcile_FirstResponseIsFoundOnALaterPage(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
 	repo := firstResponseRepo("wi1")
@@ -1192,7 +1269,7 @@ func TestReconcile_FirstResponseIsFoundOnALaterPage(t *testing.T) {
 	svc := newTestSync(eng, repo, clock)
 	svc.bots = botLoginSet([]string{"octo"})
 	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
-	if err != nil || resp.FirstResponsesSet != 1 || resp.CommentsChecked != reconcileCommentPageSize+1 || len(repo.recorded) != 1 || repo.recorded[0].CommentID != 500 {
+	if err != nil || resp.FirstResponsesSet != 1 || resp.CommentsChecked != reconcileCommentPageSize+2 || len(repo.recorded) != 1 || repo.recorded[0].CommentID != 500 {
 		t.Fatalf("resp = %+v err=%v recorded=%+v", resp, err, repo.recorded)
 	}
 	if len(eng.commentQueries) != 2 || eng.commentQueries[0].Page != 1 || eng.commentQueries[1].Page != 2 ||

@@ -110,7 +110,7 @@ func TestProductDiscussionReconcileComments_FirstResponseIsFoundOnTheSecondPage(
 	})
 	svc := e.service(eng)
 	svc.bots = botLoginSet([]string{"portal-bot"})
-	if resp := e.run(svc); resp.FirstResponsesSet != 1 || resp.CommentsChecked != reconcileCommentPageSize+1 || resp.Failed != 1 { // Failed is the harness's unscripted missing-phase issue read
+	if resp := e.run(svc); resp.FirstResponsesSet != 1 || resp.CommentsChecked != reconcileCommentPageSize+2 || resp.Failed != 1 { // Failed is the harness's unscripted missing-phase issue read
 		t.Fatalf("resp = %+v", resp)
 	}
 	on, by, _ := e.firstResponse(wi)
@@ -167,6 +167,12 @@ func TestProductDiscussionReconcileComments_NoQualifyingReplyLeavesNullAndIsRetr
 		t.Fatalf("a bot comment set first_response_on=%v", on)
 	}
 	reply = true
+	// Nothing changed on GitHub's side as far as the link knows: the watermark keeps it unread...
+	if resp := e.run(svc); resp.FirstResponsesSet != 0 || reads != 1 {
+		t.Fatalf("a run inside the watermark = %+v reads=%d", resp, reads)
+	}
+	// ...until its content changes (a webhook for the new comment).
+	e.exec(`UPDATE github_issue_link SET content_changed_on = NOW() WHERE work_item_id = $1::uuid`, wi)
 	if resp := e.run(svc); resp.FirstResponsesSet != 1 || reads != 2 {
 		t.Errorf("second run = %+v reads=%d, want the link read again and set", resp, reads)
 	}

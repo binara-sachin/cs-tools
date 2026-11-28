@@ -209,8 +209,8 @@ type GitHubCommandRepository interface {
 
 	// ClaimDue takes up to limit due PENDING commands, at most one per discussion, and
 	// leases them for 5 minutes (leased_until, next_attempt_on). A command is claimable only
-	// while no older command of its discussion is PENDING and fresh (never attempted, or
-	// its window began less than 15 minutes ago) and no other command of it is leased, so
+	// while no older command of its discussion is PENDING and fresh (never attempted and
+	// due, or its window began less than 15 minutes ago) and no other command of it is leased, so
 	// a discussion's commands are delivered one at a time, in order, and a long failure
 	// does not freeze it. Claiming a never-attempted command starts its 24 h window.
 	ClaimDue(ctx context.Context, limit int) ([]GitHubCommand, error)
@@ -509,13 +509,15 @@ func (r *githubCommandRepo) InsertReopen(ctx context.Context, in ReopenInput) (G
 
 // claimableSQL is the claim condition of a command g ($2: the ordering grace in seconds).
 // A command is claimable when it is PENDING and due, no older command of its discussion is
-// still "fresh" (never attempted, or its attempt window began less than the grace ago), and
-// no OTHER command of the discussion is leased to a worker.
+// still "fresh" (never attempted AND due, i.e. next in line, or its attempt window began less
+// than the grace ago), and no OTHER command of the discussion is leased to a worker. A
+// never-attempted command that is parked in the future (a re-open's reason comment waiting
+// for its re-open is rescheduled with attempts = 0) does not hold the younger ones back.
 const claimableSQL = `g.status = 'PENDING' AND g.next_attempt_on <= NOW()
 	   AND NOT EXISTS (SELECT 1 FROM github_command o
 	                    WHERE o.work_item_id = g.work_item_id AND o.status = 'PENDING'
 	                      AND (o.created_on, o.id) < (g.created_on, g.id)
-	                      AND (o.attempts = 0 OR o.window_started_on > NOW() - make_interval(secs => $2::int)))
+	                      AND ((o.attempts = 0 AND o.next_attempt_on <= NOW()) OR o.window_started_on > NOW() - make_interval(secs => $2::int)))
 	   AND NOT EXISTS (SELECT 1 FROM github_command l
 	                    WHERE l.work_item_id = g.work_item_id AND l.id <> g.id AND l.status = 'PENDING'
 	                      AND l.leased_until > NOW())`

@@ -59,8 +59,14 @@ func TestGitHubCommandRepo_OrderingGraceBoundsTheHeadOfLineBlock(t *testing.T) {
 		t.Error("attempted, window 16 minutes old: the younger command still waits")
 	}
 	backoff("30 hours", 0)
+	e.exec(t, `UPDATE github_command SET next_attempt_on = NOW() - INTERVAL '1 second' WHERE id = $1::uuid`, a.ID)
 	if got := e.claimed(t, b.ID); got[b.ID] {
-		t.Error("never attempted (however old): it is next in line and must block")
+		t.Error("never attempted and due (however old): it is next in line and must block")
+	}
+	e.exec(t, `UPDATE github_command SET leased_until = NULL WHERE id = $1::uuid`, a.ID) // the claim above leased it
+	backoff("30 hours", 0)                                                               // never attempted but parked in the future: the younger command goes
+	if got := e.claimed(t, b.ID); !got[b.ID] {
+		t.Error("never attempted and parked: it must not block the younger command")
 	}
 }
 

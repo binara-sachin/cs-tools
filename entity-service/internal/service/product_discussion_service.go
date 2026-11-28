@@ -598,7 +598,7 @@ func (s *productDiscussionService) recordFirstResponse(ctx context.Context, work
 			if c.AuthorLogin != nil {
 				author = *c.AuthorLogin
 			}
-			if isBotLogin(s.bots, author) {
+			if isBotLogin(s.bots, author) || repository.IsBracketBotLogin(author) {
 				continue
 			}
 			created := s.clockNow().UTC()

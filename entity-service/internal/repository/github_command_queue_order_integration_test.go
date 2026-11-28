@@ -75,7 +75,7 @@ func TestGitHubCommandRepo_ClaimDueKeepsADiscussionInOrder(t *testing.T) {
 	b := e.closeCmd(t, wi)
 	o := e.closeCmd(t, other)
 	// A is in backoff.
-	e.exec(t, `UPDATE github_command SET next_attempt_on = NOW() + INTERVAL '10 minutes' WHERE id = $1::uuid`, a.ID)
+	e.exec(t, `UPDATE github_command SET attempts = 1, window_started_on = NOW(), next_attempt_on = NOW() + INTERVAL '10 minutes' WHERE id = $1::uuid`, a.ID)
 
 	got := e.claimed(t, a.ID, b.ID, o.ID)
 	if got[a.ID] || got[b.ID] || !got[o.ID] {
@@ -84,7 +84,7 @@ func TestGitHubCommandRepo_ClaimDueKeepsADiscussionInOrder(t *testing.T) {
 
 	for _, status := range []string{"FAILED", "CANCELLED", "DELIVERED"} {
 		e.exec(t, `UPDATE github_command SET status = 'PENDING', next_attempt_on = NOW() - INTERVAL '1 second' WHERE id = $1::uuid`, b.ID)
-		e.exec(t, `UPDATE github_command SET status = 'PENDING', next_attempt_on = NOW() + INTERVAL '10 minutes' WHERE id = $1::uuid`, a.ID)
+		e.exec(t, `UPDATE github_command SET status = 'PENDING', attempts = 1, window_started_on = NOW(), next_attempt_on = NOW() + INTERVAL '10 minutes' WHERE id = $1::uuid`, a.ID)
 		if got := e.claimed(t, b.ID); got[b.ID] {
 			t.Fatalf("B claimed while A is PENDING")
 		}
@@ -99,6 +99,30 @@ func TestGitHubCommandRepo_ClaimDueKeepsADiscussionInOrder(t *testing.T) {
 	e.exec(t, `UPDATE github_command SET status = 'PENDING', next_attempt_on = NOW() - INTERVAL '1 second' WHERE id = $1::uuid`, b.ID)
 	if got := e.claimed(t, b.ID); got[b.ID] {
 		t.Error("B claimed while A holds a lease")
+	}
+}
+
+// A never-attempted command blocks the younger ones only while it is due (next in line). One
+// parked in the future (a re-open's reason comment waiting for its re-open is rescheduled with
+// attempts = 0) lets them go once its window is older than the ordering grace (the second
+// condition of claimableSQL is unchanged); once it is due it blocks them again.
+func TestGitHubCommandRepo_ParkedNeverAttemptedCommandDoesNotBlockYoungerOnes(t *testing.T) {
+	e := gcSetup(t)
+	wi := e.productDiscussion(t)
+	a := e.comment(t, wi, "parked")
+	b := e.closeCmd(t, wi)
+	// A: never attempted, parked 2 hours ahead.
+	e.exec(t, `UPDATE github_command SET attempts = 0, window_started_on = NOW() - INTERVAL '16 minutes', next_attempt_on = NOW() + INTERVAL '2 hours' WHERE id = $1::uuid`, a.ID)
+	if got := e.claimed(t, a.ID, b.ID); got[a.ID] || !got[b.ID] {
+		t.Fatalf("parked: claimed a=%v b=%v, want only b", got[a.ID], got[b.ID])
+	}
+	// A due and never attempted is next in line: B waits.
+	e.exec(t, `UPDATE github_command SET status = 'PENDING', leased_until = NULL, attempts = 0, next_attempt_on = NOW() - INTERVAL '1 second' WHERE id = $1::uuid`, b.ID)
+	e.exec(t, `UPDATE github_command SET next_attempt_on = NOW() + INTERVAL '10 minutes' WHERE id = $1::uuid`, a.ID)
+	e.exec(t, `UPDATE github_command SET next_attempt_on = NOW() - INTERVAL '1 second' WHERE id = $1::uuid`, a.ID)
+	got := e.claimed(t, a.ID, b.ID)
+	if !got[a.ID] || got[b.ID] {
+		t.Fatalf("due: claimed a=%v b=%v, want only a", got[a.ID], got[b.ID])
 	}
 }
 

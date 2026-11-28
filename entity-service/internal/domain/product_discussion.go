@@ -337,18 +337,34 @@ type ProductDiscussionReconcileRequest struct {
 // cause is logged). More is true while work is left: call again with NextCursor.
 // RetryAfterSeconds is set when the engineering entity answered 429: the call
 // stopped, and the caller should wait that long (or give up for the day).
+//
+// LinksRecovered counts INACCESSIBLE links found readable again and set ACTIVE.
+// StatusHistoriesChecked counts the open links whose board history was read, and
+// StatusEventsRecovered the board events that read found missing. The last three
+// are alert counts and are non-zero only in the call that finishes a run (More is
+// false): LinksNeedingAttention is the number of INACCESSIBLE or TRANSFERRED links,
+// reported in the first run of a UTC day that rechecked an INACCESSIBLE link (0
+// otherwise); CommandsFailed the portal commands that went FAILED in the last 65
+// minutes; CommandsStuck the commands still PENDING that crossed two hours of age
+// since the previous hourly run.
 type ProductDiscussionReconcileResponse struct {
-	Boards              int    `json:"boards"`
-	ItemsChecked        int    `json:"itemsChecked"`
-	LinksUpdated        int    `json:"linksUpdated"`
-	StatusEventsWritten int    `json:"statusEventsWritten"`
-	NotOnBoard          int    `json:"notOnBoard"`
-	CommentsChecked     int    `json:"commentsChecked"`
-	FirstResponsesSet   int    `json:"firstResponsesSet"`
-	Failed              int    `json:"failed"`
-	NextCursor          string `json:"nextCursor"`
-	More                bool   `json:"more"`
-	RetryAfterSeconds   int    `json:"retryAfterSeconds,omitempty"`
+	Boards                 int    `json:"boards"`
+	ItemsChecked           int    `json:"itemsChecked"`
+	LinksUpdated           int    `json:"linksUpdated"`
+	StatusEventsWritten    int    `json:"statusEventsWritten"`
+	NotOnBoard             int    `json:"notOnBoard"`
+	CommentsChecked        int    `json:"commentsChecked"`
+	FirstResponsesSet      int    `json:"firstResponsesSet"`
+	LinksRecovered         int    `json:"linksRecovered"`
+	StatusHistoriesChecked int    `json:"statusHistoriesChecked"`
+	StatusEventsRecovered  int    `json:"statusEventsRecovered"`
+	LinksNeedingAttention  int    `json:"linksNeedingAttention"`
+	CommandsFailed         int    `json:"commandsFailed"`
+	CommandsStuck          int    `json:"commandsStuck"`
+	Failed                 int    `json:"failed"`
+	NextCursor             string `json:"nextCursor"`
+	More                   bool   `json:"more"`
+	RetryAfterSeconds      int    `json:"retryAfterSeconds,omitempty"`
 }
 
 // ProductDiscussionBackfillRequest is the body of POST /product-work-items/backfill:

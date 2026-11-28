@@ -97,6 +97,8 @@ func (e *rcEnv) mkLinked(n int, title, rawStatus string) string {
 	e.exec(`INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id, github_updated_on) VALUES ($1::uuid, $2, $3, $4, $5, '2026-11-01T10:00:00Z')`,
 		id, rcOwner, rcRepo, n, fmt.Sprintf("I_rc%d", n))
 	e.exec(`INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by) VALUES ($1::uuid, $2::uuid, 'AFFECTS', 'MANUAL', 'test', 'test')`, id, pwiCaseID)
+	// The status-history phase has its own tests: a link made here is already checked.
+	e.exec(`UPDATE github_issue_link SET status_history_checked_on = NOW() WHERE work_item_id = $1::uuid`, id)
 	if rawStatus != "" {
 		e.exec(`UPDATE github_issue_link SET board_status_raw = $2, board_status = 'OPEN', board_project_number = $3 WHERE work_item_id = $1::uuid`, id, rawStatus, rcBoard)
 	}

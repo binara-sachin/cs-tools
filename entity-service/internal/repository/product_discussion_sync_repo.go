@@ -745,6 +745,12 @@ type FirstResponseOutcome struct {
 	Inactive bool
 }
 
+// IsBracketBotLogin reports whether a GitHub login ends with [bot] (case-insensitive): an app
+// account. Its comments never count as an issue's first reply.
+func IsBracketBotLogin(login string) bool {
+	return strings.HasSuffix(strings.ToLower(strings.TrimSpace(login)), "[bot]")
+}
+
 // recordFirstResponseInTx applies a comment that may be the issue's first reply: an
 // echo of a portal comment is adopted and ignored, any other lowers first_response_on
 // to the comment's creation time when it is earlier than the stored one (or none is
@@ -768,6 +774,10 @@ func recordFirstResponseInTx(ctx context.Context, tx pgx.Tx, c FirstResponseComm
 	}
 	if echo {
 		out.Echo = true
+		return out, nil
+	}
+	// A GitHub App's or Actions' own comment (login ending in [bot]) is automation, never a reply.
+	if IsBracketBotLogin(c.Author) {
 		return out, nil
 	}
 	created := c.CreatedOn

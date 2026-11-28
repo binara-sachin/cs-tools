@@ -120,6 +120,9 @@ CREATE TABLE IF NOT EXISTS github_issue_link (
     content_changed_on   TIMESTAMPTZ  NULL,
     status_history_checked_on TIMESTAMPTZ NULL,
     first_response_checked_on TIMESTAMPTZ NULL,
+    -- GitHub's numeric id of the repository, learned from webhook payloads; the
+    -- webhook redelivery task uses it to pick deliveries of product repositories.
+    repository_id    BIGINT      NULL,
     created_on           TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_on           TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
@@ -447,7 +450,8 @@ ALTER TABLE github_issue_link
     ADD COLUMN IF NOT EXISTS first_response_by TEXT,
     ADD COLUMN IF NOT EXISTS content_changed_on TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS status_history_checked_on TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS first_response_checked_on TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS first_response_checked_on TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS repository_id BIGINT;
 
 ALTER TABLE github_command
     ADD COLUMN IF NOT EXISTS github_comment_id BIGINT,

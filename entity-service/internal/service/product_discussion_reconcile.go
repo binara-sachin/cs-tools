@@ -48,13 +48,22 @@ import (
 //     lock and comment ids are unique); it keeps two runs from spending the GitHub
 //     budget twice.
 //   - No comment is stored. The first-response phase reads only ACTIVE links that have no
-//     first_response_on and are open or were closed within a week of the run start, oldest
-//     comment first, and stops at the first reply that is not the portal's own (a bot
-//     login, or an echo of a portal comment). A link with no such reply stays NULL and is
-//     read again by the next run.
-//   - An issue whose comments cannot be read up to its first reply in one call (a call's
-//     whole budget, or the page cap) is skipped and counted in failed; nothing is written
-//     for it. A link that is not the call's first unit resumes in the next call instead.
+//     first_response_on, are open or were closed within a week of the run start, and were not
+//     read since their content last changed (first_response_checked_on is the watermark; a
+//     link is read again after 24 hours at the latest). It reads ALL the comments (the
+//     engineering entity's listing is not pinned to an order by a parameter) and applies the
+//     earliest one (creation time, then id) that is not the portal's own (a configured bot
+//     login, a login ending in [bot], or an echo of a portal comment), in one transaction per
+//     link. A link with no such reply stays NULL and is read again once its watermark is old.
+//   - An issue whose comments cannot be read to the end in one call (a call's whole budget,
+//     or the page cap) is skipped and counted in failed; nothing is written for it. A link
+//     that is not the call's first unit resumes in the next call instead.
+//   - After the boards, three phases work on links in no board's listing: boardless (ACTIVE
+//     links of repositories whose mapping has no board, refreshed like a link not seen on a
+//     board), recover (INACCESSIBLE links not looked at for 23 hours are read again) and
+//     history (open links' board history is read once per 23 hours, so a move out of a
+//     column and back that no webhook delivered is recorded). A boardless link gets no
+//     first-response read here.
 //   - A board item whose history read failed is counted as failed and its link is
 //     rechecked in the missing phase of the same run, where it counts as not on
 //     the board for that run.
@@ -98,8 +107,12 @@ const (
 	phaseItems         = "items"
 	phaseMissing       = "missing"
 	phaseFirstResponse = "firstResponse"
-	phaseOpen          = "open"
-	phaseClosed        = "closed"
+	// The phases after the last board: boardless links, INACCESSIBLE links, status history.
+	phaseBoardless = "boardless"
+	phaseRecover   = "recover"
+	phaseHistory   = "history"
+	phaseOpen      = "open"
+	phaseClosed    = "closed"
 )
 
 // ProductDiscussionSyncService reconciles linked product discussions with GitHub and
@@ -231,6 +244,15 @@ type reconcileCursor struct {
 	Offset  int       `json:"n,omitempty"`
 	LastID  string    `json:"w,omitempty"`
 	Started time.Time `json:"s"`
+	// Fd and Rc carry the linksNeedingAttention decision through the run: Fd is set when the
+	// recover phase began on a UTC day with no INACCESSIBLE link looked at yet (the first run
+	// of the day), Rc when the run has looked at one.
+	Fd bool `json:"d,omitempty"`
+	Rc bool `json:"c,omitempty"`
+}
+
+func isGlobalPhase(p string) bool {
+	return p == phaseBoardless || p == phaseRecover || p == phaseHistory
 }
 
 type reconcileRun struct {
@@ -288,7 +310,9 @@ func (s *productDiscussionSync) Reconcile(ctx context.Context, req domain.Produc
 	run := &reconcileRun{resp: &resp, budget: s.newBudget(ctx), limit: limit}
 
 	start := 0
-	if cur.Owner != "" || cur.Board != 0 {
+	if isGlobalPhase(cur.Phase) {
+		start = len(boards)
+	} else if cur.Owner != "" || cur.Board != 0 {
 		start = sort.Search(len(boards), func(i int) bool {
 			o := strings.ToLower(boards[i].Owner)
 			c := strings.ToLower(cur.Owner)
@@ -319,7 +343,277 @@ func (s *productDiscussionSync) Reconcile(ctx context.Context, req domain.Produc
 			return resp, nil
 		}
 	}
+	pos := reconcileCursor{Started: cur.Started, Fd: cur.Fd, Rc: cur.Rc}
+	if isGlobalPhase(cur.Phase) {
+		pos.Phase, pos.LastID = cur.Phase, cur.LastID
+	}
+	next, retry, err := s.reconcileGlobal(ctx, run, &pos)
+	if err != nil {
+		return resp, err
+	}
+	if next != nil {
+		resp.NextCursor, resp.More = encodeSyncCursor(next), true
+		if retry > 0 {
+			resp.RetryAfterSeconds = retrySeconds(retry)
+		}
+		return resp, nil
+	}
+	s.finishRun(ctx, &resp, pos)
 	return resp, nil
+}
+
+// finishRun fills the alert counts of the call that completes a run (0 in every other call).
+// linksNeedingAttention is reported once a day: only in the run that began the recover phase
+// on a UTC day with no INACCESSIBLE link looked at yet and looked at one (pos.Fd, pos.Rc).
+// A failed count is logged and leaves the field 0: the work of the run is done.
+func (s *productDiscussionSync) finishRun(ctx context.Context, resp *domain.ProductDiscussionReconcileResponse, pos reconcileCursor) {
+	if pos.Fd && pos.Rc {
+		n, err := s.repo.CountLinksNeedingAttention(ctx)
+		if err != nil {
+			slog.ErrorContext(ctx, "product discussion reconcile: counting the links needing attention failed", "err", err)
+		} else {
+			resp.LinksNeedingAttention = n
+		}
+	}
+	failed, stuck, err := s.repo.CommandAlertCounts(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "product discussion reconcile: counting the portal commands to alert on failed", "err", err)
+		return
+	}
+	resp.CommandsFailed, resp.CommandsStuck = failed, stuck
+}
+
+// reconcileGlobal works the phases that follow the last board, from pos (its Phase says
+// where a resumed run stands; "" starts at the first). It returns where to resume (nil: all
+// done) and, on a 429, how long to wait.
+func (s *productDiscussionSync) reconcileGlobal(ctx context.Context, run *reconcileRun, pos *reconcileCursor) (*reconcileCursor, time.Duration, error) {
+	stages := []string{phaseBoardless, phaseRecover, phaseHistory}
+	from := 0
+	for i, st := range stages {
+		if st == pos.Phase {
+			from = i
+		}
+	}
+	for _, st := range stages[from:] {
+		fresh := pos.Phase != st
+		pos.Phase = st
+		if fresh {
+			pos.LastID = ""
+		}
+		var next *reconcileCursor
+		var wait time.Duration
+		var err error
+		switch st {
+		case phaseBoardless:
+			next, wait, err = s.boardlessPhase(ctx, run, pos)
+		case phaseRecover:
+			next, wait, err = s.recoverPhase(ctx, run, pos, fresh)
+		default:
+			next, wait, err = s.historyPhase(ctx, run, pos)
+		}
+		if err != nil || next != nil {
+			return next, wait, err
+		}
+	}
+	return nil, 0, nil
+}
+
+// resumeAt is the cursor that continues pos's phase after the work item lastID.
+func resumeAt(pos *reconcileCursor, lastID string) *reconcileCursor {
+	c := *pos
+	c.LastID = lastID
+	return &c
+}
+
+// refreshMissing refreshes the links list returns (in batches, by id) from the issues
+// themselves, until none is left. resume says where to continue.
+func (s *productDiscussionSync) refreshMissing(ctx context.Context, run *reconcileRun, lastID string,
+	list func(afterID string) ([]repository.LinkedIssue, error), resume func(lastID string) *reconcileCursor) (*reconcileCursor, time.Duration, error) {
+	for {
+		if run.stop(ctx) {
+			return resume(lastID), 0, nil
+		}
+		links, err := list(lastID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(links) == 0 {
+			return nil, 0, nil
+		}
+		for _, l := range links {
+			if run.stop(ctx) {
+				return resume(lastID), 0, nil
+			}
+			run.work++
+			wait, err := s.refreshMissingLink(ctx, run, l)
+			if err != nil {
+				return nil, 0, err
+			}
+			if wait > 0 {
+				return resume(lastID), wait, nil
+			}
+			lastID = l.WorkItemID
+		}
+	}
+}
+
+// boardlessPhase refreshes, once per run, the ACTIVE links of repositories whose mapping has
+// no board: ListBoards never returns them, so nothing else would ever read them. Same
+// "not seen in this run" rule and weekly cadence for CLOSED links as a board's missing phase.
+func (s *productDiscussionSync) boardlessPhase(ctx context.Context, run *reconcileRun, pos *reconcileCursor) (*reconcileCursor, time.Duration, error) {
+	return s.refreshMissing(ctx, run, pos.LastID, func(after string) ([]repository.LinkedIssue, error) {
+		return s.repo.ListBoardlessLinksNotSeen(ctx, pos.Started, after, reconcileMissingBatch)
+	}, func(lastID string) *reconcileCursor { return resumeAt(pos, lastID) })
+}
+
+// recoverPhase reads again the INACCESSIBLE links not looked at for 23 hours (once a day per
+// link). fresh is true on the phase's first call of the run: it decides, before this run
+// looks at any link, whether this is the first run of the UTC day to do so.
+func (s *productDiscussionSync) recoverPhase(ctx context.Context, run *reconcileRun, pos *reconcileCursor, fresh bool) (*reconcileCursor, time.Duration, error) {
+	if fresh {
+		checked, err := s.repo.InaccessibleCheckedSince(ctx, pos.Started.UTC().Truncate(24*time.Hour))
+		if err != nil {
+			return nil, 0, err
+		}
+		pos.Fd, pos.Rc = !checked, false
+	}
+	lastID := pos.LastID
+	for {
+		if run.stop(ctx) {
+			return resumeAt(pos, lastID), 0, nil
+		}
+		links, err := s.repo.ListInaccessibleLinksDue(ctx, lastID, reconcileMissingBatch)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(links) == 0 {
+			return nil, 0, nil
+		}
+		for _, l := range links {
+			if run.stop(ctx) {
+				return resumeAt(pos, lastID), 0, nil
+			}
+			run.work++
+			if wait := s.recheckDeadLink(ctx, run, pos, l); wait > 0 {
+				return resumeAt(pos, lastID), wait, nil
+			}
+			lastID = l.WorkItemID
+		}
+	}
+}
+
+// isDeniedOnGitHub reports whether GitHub itself answered 403 (not a rate limit: callers
+// check rateLimited first).
+func isDeniedOnGitHub(err error) bool {
+	var ee *engineeringentity.Error
+	return errors.As(err, &ee) && ee.GitHubStatus == http.StatusForbidden
+}
+
+// recheckDeadLink reads one INACCESSIBLE link's issue again. Readable: the link is set ACTIVE,
+// the snapshot applied and the link converged (counted in linksRecovered). Not found or
+// forbidden: last_synced_on is stamped (SetLinkState to the same state), so the next look is
+// a day away. Any other error leaves the link untouched (retried by the next run) and counts
+// in failed. It returns a wait on a 429.
+func (s *productDiscussionSync) recheckDeadLink(ctx context.Context, run *reconcileRun, pos *reconcileCursor, l repository.LinkedIssue) time.Duration {
+	detail, err := s.eng.GetIssueDetail(ctx, l.Owner, l.Owner, l.Repository, l.IssueNumber)
+	if err != nil {
+		if wait, ok := rateLimited(err); ok {
+			return wait
+		}
+		if ctx.Err() != nil {
+			return 0
+		}
+		if isGoneOnGitHub(err) || isDeniedOnGitHub(err) {
+			if err := s.repo.SetLinkState(ctx, l.WorkItemID, repository.LinkStateInaccessible); err != nil {
+				slog.ErrorContext(ctx, "product discussion reconcile: stamping an inaccessible link failed", "workItemId", l.WorkItemID, "err", err)
+				run.resp.Failed++
+				return 0
+			}
+			pos.Rc = true
+			return 0
+		}
+		slog.WarnContext(ctx, "product discussion reconcile: reading an inaccessible issue failed; tried again by the next run", "workItemId", l.WorkItemID, "err", err)
+		run.resp.Failed++
+		return 0
+	}
+	// ReconcileLink leaves a link that is not ACTIVE alone, so the state moves first; a failure
+	// after it leaves an ACTIVE link the board and missing phases of the next run pick up.
+	if err := s.repo.SetLinkState(ctx, l.WorkItemID, repository.LinkStateActive); err != nil {
+		slog.ErrorContext(ctx, "product discussion reconcile: reactivating a link failed", "workItemId", l.WorkItemID, "err", err)
+		run.resp.Failed++
+		return 0
+	}
+	pos.Rc = true
+	run.resp.LinksRecovered++
+	run.resp.LinksUpdated++
+	snap := issueSnapshotFromDetail(l.WorkItemID, detail)
+	if _, err := s.repo.ReconcileLink(ctx, repository.ReconcileParams{WorkItemID: l.WorkItemID, Issue: &snap}); err != nil {
+		slog.ErrorContext(ctx, "product discussion reconcile: updating a recovered link failed", "workItemId", l.WorkItemID, "err", err)
+		run.resp.Failed++
+		return 0
+	}
+	s.afterReconcile(ctx, l.WorkItemID)
+	return 0
+}
+
+// historyPhase reads the board history of each open ACTIVE link not read for 23 hours and
+// records the status events a missed webhook left out (a move to another column and back
+// leaves the link's current column unchanged, so the board listing never shows it).
+func (s *productDiscussionSync) historyPhase(ctx context.Context, run *reconcileRun, pos *reconcileCursor) (*reconcileCursor, time.Duration, error) {
+	lastID := pos.LastID
+	for {
+		if run.stop(ctx) {
+			return resumeAt(pos, lastID), 0, nil
+		}
+		links, err := s.repo.ListLinksForStatusHistory(ctx, lastID, reconcileMissingBatch)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(links) == 0 {
+			return nil, 0, nil
+		}
+		for _, l := range links {
+			if run.stop(ctx) {
+				return resumeAt(pos, lastID), 0, nil
+			}
+			run.work++
+			if wait := s.syncStatusHistory(ctx, run, l); wait > 0 {
+				return resumeAt(pos, lastID), wait, nil
+			}
+			lastID = l.WorkItemID
+		}
+	}
+}
+
+// syncStatusHistory reads one link's board history and applies it with the board-difference
+// path's own function (applyBoardSync: events deduped by the timeline node id and by column
+// and time), without a synthetic "current" event. A failed read leaves the link unstamped
+// (the next run tries again) and counts in failed.
+func (s *productDiscussionSync) syncStatusHistory(ctx context.Context, run *reconcileRun, l repository.StatusHistoryLink) time.Duration {
+	history, err := s.eng.GetProjectStatusHistory(ctx, l.Owner, l.Owner, l.Repository, l.IssueNumber)
+	if err != nil {
+		if wait, ok := rateLimited(err); ok {
+			return wait
+		}
+		if ctx.Err() != nil {
+			return 0
+		}
+		slog.WarnContext(ctx, "product discussion reconcile: reading the board history failed; tried again by the next run", "workItemId", l.WorkItemID, "err", err)
+		run.resp.Failed++
+		return 0
+	}
+	events, err := s.repo.ApplyStatusHistory(ctx, l.WorkItemID, boardSyncFromHistory(history, l.Boards, repository.StatusSourceReconcile))
+	if err != nil {
+		slog.ErrorContext(ctx, "product discussion reconcile: recording the board history failed", "workItemId", l.WorkItemID, "err", err)
+		run.resp.Failed++
+		return 0
+	}
+	run.resp.StatusHistoriesChecked++
+	run.resp.StatusEventsRecovered += events
+	if events > 0 {
+		s.afterReconcile(ctx, l.WorkItemID)
+	}
+	return 0
 }
 
 // reconcileBoard works one board from pos. It returns where to resume (nil: the
@@ -376,32 +670,11 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 		if pos.Phase == phaseMissing {
 			lastID = pos.LastID
 		}
-	missing:
-		for {
-			if run.stop(ctx) {
-				return resume(phaseMissing, "", 0, lastID), 0, nil
-			}
-			links, err := s.repo.ListLinksNotSeen(ctx, b.Owner, b.ProjectNumber, pos.Started, lastID, reconcileMissingBatch)
-			if err != nil {
-				return nil, 0, err
-			}
-			if len(links) == 0 {
-				break missing
-			}
-			for _, l := range links {
-				if run.stop(ctx) {
-					return resume(phaseMissing, "", 0, lastID), 0, nil
-				}
-				run.work++
-				wait, err := s.refreshMissingLink(ctx, run, l)
-				if err != nil {
-					return nil, 0, err
-				}
-				if wait > 0 {
-					return resume(phaseMissing, "", 0, lastID), wait, nil
-				}
-				lastID = l.WorkItemID
-			}
+		next, wait, err := s.refreshMissing(ctx, run, lastID, func(after string) ([]repository.LinkedIssue, error) {
+			return s.repo.ListLinksNotSeen(ctx, b.Owner, b.ProjectNumber, pos.Started, after, reconcileMissingBatch)
+		}, func(last string) *reconcileCursor { return resume(phaseMissing, "", 0, last) })
+		if err != nil || next != nil {
+			return next, wait, err
 		}
 	}
 
@@ -446,13 +719,27 @@ var (
 	errFirstResponsePages  = errors.New("product discussion: too many comment pages")
 )
 
-// findFirstResponse reads an issue's comments oldest first and applies the first one
-// that is neither the portal's own (a bot login) nor an echo of a portal comment: it
-// lowers first_response_on to that comment's creation time. checked is the number of
-// comments read; set is true when first_response_on moved. A read that ends without a
-// qualifying reply leaves everything as it was. low, when it returns true before a
-// further page, ends the read with errFirstResponseBudget.
+// findFirstResponse reads ALL of an issue's comments (the engineering entity's listing is not
+// pinned to an order by a parameter, so no early stop) and applies the earliest one (creation
+// time, then id) that is neither the portal's own (a configured bot login, a login ending in
+// [bot], or an echo of a portal comment) nor later than what is stored: it lowers
+// first_response_on to that comment's creation time. Echoes are told in memory, from the
+// work item's commands loaded once; the echoes of PENDING or FAILED commands are adopted. One
+// transaction per link ends the read, and stamps first_response_checked_on with the database
+// time taken before the first page was requested. checked is the number of comments read;
+// set is true when first_response_on moved. A read that does not reach the end writes nothing.
+// low, when it returns true before a further page, ends the read with errFirstResponseBudget.
 func (s *productDiscussionSync) findFirstResponse(ctx context.Context, l repository.FirstResponseLink, low func() bool) (checked int, set bool, err error) {
+	checkedOn, err := s.repo.DatabaseNow(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	cmds, err := s.repo.LoadCommentCommands(ctx, l.WorkItemID)
+	if err != nil {
+		return 0, false, err
+	}
+	var reply *repository.FirstResponseComment
+	var adopt []repository.FirstResponseComment
 	for page := 1; ; page++ {
 		if page > 1 && low() {
 			return checked, false, errFirstResponseBudget
@@ -478,20 +765,31 @@ func (s *productDiscussionSync) findFirstResponse(ctx context.Context, l reposit
 			if t := parseRFC3339(c.CreatedAt); t != nil {
 				created = *t
 			}
-			out, err := s.repo.RecordFirstResponseCandidate(ctx, repository.FirstResponseComment{
-				WorkItemID: l.WorkItemID, CommentID: c.ID, Body: c.Body, Author: author, CreatedOn: created})
-			if err != nil {
-				return checked, false, err
-			}
-			if out.Echo {
+			fc := repository.FirstResponseComment{WorkItemID: l.WorkItemID, CommentID: c.ID, Body: c.Body, Author: author, CreatedOn: created}
+			switch cmds.Match(c.ID, c.Body) {
+			case repository.CommentIsEchoToAdopt:
+				adopt = append(adopt, fc)
+				continue
+			case repository.CommentIsEcho:
 				continue
 			}
-			return checked, out.Changed, nil
+			if repository.IsBracketBotLogin(author) {
+				continue
+			}
+			if reply == nil || created.Before(reply.CreatedOn) || (created.Equal(reply.CreatedOn) && c.ID < reply.CommentID) {
+				reply = &fc
+			}
 		}
 		if len(batch) < reconcileCommentPageSize {
-			return checked, false, nil
+			break
 		}
 	}
+	out, err := s.repo.FinishFirstResponseRead(ctx, repository.FirstResponseRead{
+		WorkItemID: l.WorkItemID, CheckedOn: checkedOn, Adopt: adopt, Reply: reply})
+	if err != nil {
+		return checked, false, err
+	}
+	return checked, out.Changed, nil
 }
 
 // syncFirstResponse sets first_response_on for one linked issue a missed webhook left

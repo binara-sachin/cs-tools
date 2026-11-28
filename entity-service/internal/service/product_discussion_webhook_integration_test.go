@@ -596,7 +596,8 @@ func TestProductDiscussionWebhookIntegration_BotLoginsAndAutomation(t *testing.T
 		t.Errorf("a bot-authored comment set first_response_on=%v", on)
 	}
 	// The project automation account is never ignored, even listed: its board event
-	// and its comment are both applied.
+	// is applied and its comment stamps the content, but a login ending in [bot] never
+	// counts as a first reply.
 	e.ok(svc, pwhFixture(t, "07"))
 	if l := e.link(e.wi1); l.Status != "OPEN" {
 		t.Errorf("the automation's Status change was ignored: %+v", l)
@@ -605,8 +606,8 @@ func TestProductDiscussionWebhookIntegration_BotLoginsAndAutomation(t *testing.T
 		m["sender"].(map[string]any)["login"] = "github-project-automation[bot]"
 		m["comment"].(map[string]any)["user"].(map[string]any)["login"] = "github-project-automation[bot]"
 	}))
-	if on, by, _ := e.firstResponse(e.wi1); on == nil || by == nil || *by != "github-project-automation[bot]" {
-		t.Errorf("the automation's comment was ignored: %v %v", on, by)
+	if on, by, _ := e.firstResponse(e.wi1); on != nil || by != nil {
+		t.Errorf("the automation's comment became the first response: %v %v", on, by)
 	}
 	// The bot's issue events (labels, close) are not comment loops and are applied.
 	e.ok(svc, pwhFixture(t, "19"))
