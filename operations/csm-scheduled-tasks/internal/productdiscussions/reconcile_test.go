@@ -292,13 +292,13 @@ func TestRunReconcile_SumsTheRecoveryCounters(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	defer slog.SetDefault(prev)
 	f := &fakeReconciler{pages: []response{
-		{CommentsChecked: 5, FirstResponsesSet: 1, LinksRecovered: 2, StatusHistoriesChecked: 3, StatusEventsRecovered: 4, NextCursor: "c1", More: true},
-		{CommentsChecked: 6, FirstResponsesSet: 10, LinksRecovered: 20, StatusHistoriesChecked: 30, StatusEventsRecovered: 40},
+		{CommentsChecked: 5, FirstResponsesSet: 1, LinksRecovered: 2, StatusHistoriesChecked: 3, StatusEventsRecovered: 4, CreationsRecovered: 1, CreationsAbandoned: 2, NextCursor: "c1", More: true},
+		{CommentsChecked: 6, FirstResponsesSet: 10, LinksRecovered: 20, StatusHistoriesChecked: 30, StatusEventsRecovered: 40, CreationsRecovered: 10, CreationsAbandoned: 20},
 	}}
 	if err := handler(f, nil)(periodCtx()); err != nil {
 		t.Fatalf("err = %v", err)
 	}
-	for _, want := range []string{"commentsChecked=11", "firstResponsesSet=11", "linksRecovered=22", "statusHistoriesChecked=33", "statusEventsRecovered=44"} {
+	for _, want := range []string{"commentsChecked=11", "firstResponsesSet=11", "linksRecovered=22", "statusHistoriesChecked=33", "statusEventsRecovered=44", "creationsRecovered=11", "creationsAbandoned=22"} {
 		if !strings.Contains(buf.String(), want) {
 			t.Errorf("finished line lacks %s: %s", want, buf.String())
 		}

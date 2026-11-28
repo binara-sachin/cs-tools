@@ -107,6 +107,8 @@ type response struct {
 	LinksRecovered         int    `json:"linksRecovered"`
 	StatusHistoriesChecked int    `json:"statusHistoriesChecked"`
 	StatusEventsRecovered  int    `json:"statusEventsRecovered"`
+	CreationsRecovered     int    `json:"creationsRecovered"`
+	CreationsAbandoned     int    `json:"creationsAbandoned"`
 	NextCursor             string `json:"nextCursor"`
 	More                   bool   `json:"more"`
 	RetryAfterSeconds      int    `json:"retryAfterSeconds"`
@@ -240,6 +242,8 @@ func runReconcile(client Reconciler, baseURL, expr string, callTimeout, maxRun t
 			total.LinksRecovered += r.LinksRecovered
 			total.StatusHistoriesChecked += r.StatusHistoriesChecked
 			total.StatusEventsRecovered += r.StatusEventsRecovered
+			total.CreationsRecovered += r.CreationsRecovered
+			total.CreationsAbandoned += r.CreationsAbandoned
 			if r.RetryAfterSeconds > 0 {
 				wait := time.Duration(r.RetryAfterSeconds) * time.Second
 				if wait > maxRateLimitWait || waits >= maxRateLimitWaits || !r.More || r.NextCursor == "" || now().Add(wait).Add(callTimeout).After(deadline) {
@@ -276,6 +280,7 @@ func runReconcile(client Reconciler, baseURL, expr string, callTimeout, maxRun t
 			"commentsChecked", total.CommentsChecked, "firstResponsesSet", total.FirstResponsesSet,
 			"linksRecovered", total.LinksRecovered, "statusHistoriesChecked", total.StatusHistoriesChecked,
 			"statusEventsRecovered", total.StatusEventsRecovered,
+			"creationsRecovered", total.CreationsRecovered, "creationsAbandoned", total.CreationsAbandoned,
 			"commandsFailed", last.CommandsFailed, "commandsStuck", last.CommandsStuck, "linksNeedingAttention", last.LinksNeedingAttention)
 		return failedError(total.Failed, last.CommandsFailed, last.CommandsStuck, last.LinksNeedingAttention)
 	}

@@ -57,7 +57,7 @@ type Redeliverer interface {
 	ProductDiscussionWebhookRedeliveries(ctx context.Context) ([]byte, error)
 }
 
-// redeliveryResponse is {"checked","redelivered","skipped","failed"} or, when entity-service
+// redeliveryResponse is {"checked","redelivered","skipped","failed","givenUp"} or, when entity-service
 // cannot redeliver, {"skipped":"not_configured"}: skipped is a number in the first form and a
 // string in the second, so it is kept raw and decoded by what it holds.
 type redeliveryResponse struct {
@@ -65,6 +65,9 @@ type redeliveryResponse struct {
 	Redelivered int             `json:"redelivered"`
 	Skipped     json.RawMessage `json:"skipped"`
 	Failed      int             `json:"failed"`
+	// GivenUp counts events that already had three redelivery attempts and are no longer
+	// retried. Absent means 0; it does not fail the run.
+	GivenUp int `json:"givenUp"`
 }
 
 // RunWebhookRedelivery returns the product_discussion_webhook_redelivery handler: one call of
@@ -115,10 +118,13 @@ func RunWebhookRedelivery(client Redeliverer, baseURL string, timeout time.Durat
 			}
 		}
 		slog.InfoContext(ctx, "product discussion webhook redelivery: finished",
-			"checked", r.Checked, "redelivered", r.Redelivered, "skipped", skipped, "failed", r.Failed)
+			"checked", r.Checked, "redelivered", r.Redelivered, "skipped", skipped, "failed", r.Failed, "givenUp", r.GivenUp)
 		if r.Failed > 0 {
 			return fmt.Errorf("product discussion webhook redelivery: %d of %d checked webhook deliveries could not be redelivered (%d redelivered, %d skipped); see entity-service's log for each error",
 				r.Failed, r.Checked, r.Redelivered, skipped)
+		}
+		if r.GivenUp > 0 {
+			slog.WarnContext(ctx, fmt.Sprintf("product discussion webhook redelivery: %d webhook deliveries were given up after three redelivery attempts", r.GivenUp))
 		}
 		return nil
 	}

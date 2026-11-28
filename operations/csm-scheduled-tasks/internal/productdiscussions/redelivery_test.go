@@ -17,7 +17,9 @@
 package productdiscussions
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -66,6 +68,33 @@ func TestRunWebhookRedelivery_HappyPath(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != "POST /product-work-items/webhook-redeliveries" {
 		t.Errorf("requests = %v", got)
+	}
+}
+
+func TestRunWebhookRedelivery_GivenUpWarnsAndDoesNotFailTheRun(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+	err, _ := runRedelivery(t, 200, `{"checked":10,"redelivered":2,"skipped":6,"failed":0,"givenUp":2}`)
+	if err != nil {
+		t.Fatalf("givenUp alone must not fail the run, got %v", err)
+	}
+	for _, want := range []string{"givenUp=2", "2 webhook deliveries were given up after three redelivery attempts", "level=WARN"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log lacks %q: %s", want, buf.String())
+		}
+	}
+	buf.Reset()
+	if err, _ := runRedelivery(t, 200, `{"checked":1,"failed":0}`); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "given up") {
+		t.Errorf("no warning expected without givenUp: %s", buf.String())
+	}
+	buf.Reset()
+	if err, _ := runRedelivery(t, 200, `{"checked":5,"failed":1,"givenUp":3}`); err == nil {
+		t.Error("failed > 0 must still fail the run")
 	}
 }
 

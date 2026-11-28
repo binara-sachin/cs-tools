@@ -926,7 +926,8 @@ no alert. Only a 404 on the first call is treated so; any other status, or a 404
   words (portal actions not delivered to GitHub, waiting more than 2 hours, linked issues needing attention).
 - The `finished` log line carries `boards`, `itemsChecked`, `linksUpdated`, `statusEventsWritten`,
   `notOnBoard`, `failed`, `commentsChecked`, `firstResponsesSet`, `linksRecovered`,
-  `statusHistoriesChecked`, `statusEventsRecovered`, and the three last-response counts above.
+  `statusHistoriesChecked`, `statusEventsRecovered`, `creationsRecovered`, `creationsAbandoned` (all summed over
+  the calls; absent = 0, no alerting), and the three last-response counts above.
 - Calls entity-service with the shared `OAUTH2_*` client through `acp/entity`, 2-minute timeout per call
   (entity-service stops short of its own request deadline and answers with a cursor).
 - There is no backfill task: the one-off backfill of existing issues is an operator's tool (entity-service
@@ -943,7 +944,9 @@ redelivers failed GitHub webhook deliveries. Answer `{"checked","redelivered","s
 `null` = 0, a number = that count, exactly `"not_configured"` = log and succeed, any other string fails the run
 quoting it). A 404 (feature off in entity-service; logged as a warning with path and host) and `not_configured`
 succeed with no alert; `failed > 0` fails the run naming the counts (engine alert path); any other error fails it. `MaxAttempts` 1: the next hourly run does the work again.
-Counts are logged on success.
+The answer may also carry `givenUp` (events that already had three redelivery attempts and are no longer retried;
+absent = 0): it never fails the run on its own, but when it is above 0 and the run otherwise succeeded one WARN line
+"N webhook deliveries were given up after three redelivery attempts" is logged. Counts (including `givenUp`) are logged on success.
 
 ## ACP reopen check
 

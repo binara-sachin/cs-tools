@@ -339,7 +339,7 @@ Two tasks: the reconcile (on unless `PRODUCT_DISCUSSION_RECONCILE_ENABLED=false`
 ### `product_discussion_webhook_redelivery`
 
 - **Registered when:** `PRODUCT_DISCUSSION_WEBHOOK_REDELIVERY_ENABLED=true`. **Triggers:** `50 * * * *`.
-- **Does:** `POST /product-work-items/webhook-redeliveries` (no body); entity-service redelivers failed GitHub webhook deliveries. A 404 or `{"skipped":"not_configured"}` is logged and succeeds.
+- **Does:** `POST /product-work-items/webhook-redeliveries` (no body); entity-service redelivers failed GitHub webhook deliveries. A 404 or `{"skipped":"not_configured"}` is logged and succeeds. The answer's `givenUp` (events past three redelivery attempts) is logged and, when above 0, warned about; it does not fail the run.
 - **Fails when:** the answer's `failed` is above 0, or the call errors. Not retried.
 
 ## 13b. Product discussion reports
