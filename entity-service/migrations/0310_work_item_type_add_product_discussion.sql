@@ -13,10 +13,10 @@
 -- KIND, either express or implied.  See the License for the
 -- specific language governing permissions and limitations
 -- under the License.
--- A product discussion can affect many cases (one GitHub issue reported by several
--- customers): one active AFFECTS link per (product discussion, case) pair replaces the
--- one active link per product discussion of 0304. Existing data has at most one active
--- link per product discussion, so it already satisfies the new index.
-CREATE UNIQUE INDEX IF NOT EXISTS work_item_link_one_active_affects_per_case_key
-    ON work_item_link (from_id, to_id) WHERE kind = 'AFFECTS' AND is_active;
-DROP INDEX IF EXISTS work_item_link_one_active_affects_key;
+
+-- A Product Discussion is a work item of its own (PD number, product_discussion,
+-- migration 0311): the support case's internal counterpart, backed by one GitHub
+-- issue in a product team's repository. Kept in its own file: ALTER TYPE ... ADD
+-- VALUE can't run in the same transaction as a statement that uses the new value,
+-- and one runner applies each file in a single transaction.
+ALTER TYPE work_item_type_enum ADD VALUE IF NOT EXISTS 'PRODUCT_DISCUSSION';

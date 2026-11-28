@@ -14,10 +14,13 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Row-level security for Product Discussions (migrations 0303-0305). Internal only.
+-- Row-level security for Product Discussions (migration 0310). Internal only.
 --
--- 1. Every new table is readable and writable by internal sessions only
+-- 1. Every table is readable and writable by internal sessions only
 --    (app.is_internal = 'true'), the shape of 100026_standard_change_rls.sql.
+--    This covers github_command and case_tag_automation as well: a product
+--    discussion is itself invisible to customers, and so is every command
+--    raised on it and every tag the system added by rule.
 --
 -- 2. work_item. A product discussion's work_item row copies its case's project_id, and
 --    work_item_visibility (100008) lets any member of that project read a row, so
@@ -47,7 +50,6 @@ BEGIN
         'github_issue_link',
         'work_item_link',
         'work_item_status_event',
-        'comment_github_ref',
         'board_status_map',
         'work_item_creation_request'
     ] LOOP
@@ -60,7 +62,21 @@ BEGIN
     END LOOP;
 END $$;
 
--- The one list of work item types customers never see. The policy above wraps
+ALTER TABLE case_tag_automation ENABLE ROW LEVEL SECURITY;
+ALTER TABLE case_tag_automation FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS case_tag_automation_internal_only ON case_tag_automation;
+CREATE POLICY case_tag_automation_internal_only ON case_tag_automation FOR ALL
+    USING (current_setting('app.is_internal', true) = 'true')
+    WITH CHECK (current_setting('app.is_internal', true) = 'true');
+
+ALTER TABLE github_command ENABLE ROW LEVEL SECURITY;
+ALTER TABLE github_command FORCE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS github_command_internal_only ON github_command;
+CREATE POLICY github_command_internal_only ON github_command FOR ALL
+    USING (current_setting('app.is_internal', true) = 'true')
+    WITH CHECK (current_setting('app.is_internal', true) = 'true');
+
+-- The one list of work item types customers never see. The policy below wraps
 -- the setting in (SELECT ...) like work_item's other policies, so Postgres
 -- evaluates it once per statement, not once per row.
 CREATE OR REPLACE FUNCTION work_item_type_is_internal_only(p_type work_item_type_enum)
