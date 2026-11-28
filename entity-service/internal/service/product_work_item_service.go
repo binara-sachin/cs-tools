@@ -76,14 +76,15 @@ const (
 	adoptionMaxPages = 5
 	adoptionPageSize = 100
 
-	// productDuplicateWindow is how recent an unfinished creation request of the same
-	// requester, case and title must be for a new key to continue it (a lost answer,
-	// a reopened dialog) instead of filing a second issue.
-	productDuplicateWindow = 15 * time.Minute
+	// productTwinWindow is how close in creation time two requests of the same requester, case and
+	// request hash must be to be twins: one request sent twice under two keys (a lost answer, a
+	// reopened dialog). A twin's issue is the same issue; a request that changed anything, or came
+	// later, is a new one.
+	productTwinWindow = 15 * time.Minute
 	// productRecoverAfter and productRecoverWithin bound the reconcile's recovery of
 	// creation requests left unfinished: older than the first, younger than the second.
 	productRecoverAfter  = 10 * time.Minute
-	productRecoverWithin = 7 * 24 * time.Hour
+	productRecoverWithin = 24 * time.Hour
 )
 
 // UpstreamFailureError is a refusal that is the engineering entity's (and so
@@ -194,10 +195,9 @@ func canonicalProductRequest(req domain.CreateProductWorkItemRequest) []byte {
 }
 
 // creationSnapshot is all an unfinished creation request keeps of its request, in the
-// response column: the kind and the title. That is what recognising a duplicate (same
-// requester, case, kind and title) and adopting an orphan's issue (title, the case's WSO2 id
-// and the requester, which are the case's and the row's own) need. The description and every
-// other text of the issue are never stored.
+// response column: the kind and the title. That is what the reconcile's recovery needs to find
+// an orphan's issue (title, the case's WSO2 id and the requester, which are the case's and the
+// row's own). The description and every other text of the issue are never stored.
 type creationSnapshot struct {
 	Kind  string `json:"kind"`
 	Title string `json:"title"`
@@ -212,13 +212,13 @@ func creationSnapshotOf(kind, title string) []byte {
 func titleFromSnapshot(raw []byte) (string, error) {
 	var f creationSnapshot
 	if len(raw) == 0 {
-		return "", errors.New("the creation request carries no stored request")
+		return "", errNoStoredTitle
 	}
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return "", fmt.Errorf("stored request of a creation request: %w", err)
+		return "", fmt.Errorf("%w: %v", errNoStoredTitle, err)
 	}
 	if strings.TrimSpace(f.Title) == "" {
-		return "", errors.New("the stored request of a creation request has no title")
+		return "", errNoStoredTitle
 	}
 	return f.Title, nil
 }
@@ -311,20 +311,186 @@ func (s *productWorkItemService) CreateProductWorkItem(ctx context.Context, req 
 			Msg: "A request with this idempotency key is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
 	}
 
-	// A new key for what an unfinished earlier request of this user already files
-	// (the answer was lost and the dialog reopened): continue that request instead.
+	// A row that knows its issue only finishes registration. A PENDING row is about to go to
+	// GitHub: its twins (the same request under another key) are asked first.
+	var twins []repository.CreationRequest
 	if cr.Status == repository.CreationStatusPending {
-		if resp, served, err := s.serveFromDuplicate(ctx, req, kase, kind, cr, email); served || err != nil {
-			return resp, served, err
+		view, err := s.twinsOf(ctx, cr, email)
+		if err != nil {
+			return domain.CreateProductWorkItemResponse{}, false, err
+		}
+		switch {
+		case view.completed != nil:
+			ans, err := s.serveCompleted(ctx, cr, email, *view.completed)
+			if err != nil {
+				return domain.CreateProductWorkItemResponse{}, false, err
+			}
+			return ans.resp, ans.created, nil
+		case view.inFlight:
+			// Frees this key's own row (FAILED when it never touched GitHub, else a short ambiguity
+			// lease), so its replay is not held for the full lease and asks the twins again.
+			s.recordOutcome(ctx, cr.ID, email, "an identical request of this user is still being processed", ownsRow(cr))
+			return domain.CreateProductWorkItemResponse{}, false, &apierror.ConflictError{
+				Msg: "An identical request is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
+		}
+		twins = view.open
+	}
+	return s.runCreation(ctx, req, kase, kind, cr, email, twins, false)
+}
+
+// servedAnswer is the answer of a request that a twin finished.
+type servedAnswer struct {
+	resp    domain.CreateProductWorkItemResponse
+	created bool
+}
+
+// twinView is what a request's twins say.
+type twinView struct {
+	// completed is a COMPLETED twin, whose answer this request returns.
+	completed *repository.CreationRequest
+	// inFlight is true when another attempt is running a twin.
+	inFlight bool
+	// open are the unfinished twins that nobody is running, whose issue may exist on GitHub.
+	open []repository.CreationRequest
+}
+
+// twinsOf reads the twins of cr (same case, requester and request hash, created within
+// productTwinWindow of it) and sorts them out. A failed read records the outcome on cr's own row.
+func (s *productWorkItemService) twinsOf(ctx context.Context, cr repository.CreationRequest, email string) (twinView, error) {
+	requester := strings.TrimSpace(cr.CreatedBy)
+	if requester == "" {
+		requester = email
+	}
+	twins, err := s.repo.FindTwinCreations(ctx, repository.TwinCreationParams{
+		CaseID: cr.CaseID, Requester: requester, Hash: cr.RequestHash, ExcludeID: cr.ID, Around: cr.CreatedOn, Within: productTwinWindow,
+	})
+	if err != nil {
+		s.recordOutcome(ctx, cr.ID, email, "twin check failed: "+err.Error(), ownsRow(cr))
+		return twinView{}, err
+	}
+	var v twinView
+	for i := range twins {
+		t := twins[i]
+		switch {
+		case t.Status == repository.CreationStatusCompleted:
+			if v.completed == nil {
+				v.completed = &twins[i]
+			}
+		case repository.CreationInFlight(t, productRequestLease, productAmbiguousLease):
+			v.inFlight = true
+		default:
+			v.open = append(v.open, t)
 		}
 	}
-	return s.runCreation(ctx, req, kase, kind, cr, email)
+	return v, nil
+}
+
+// serveCompleted records cr as served by the COMPLETED twin (same work item and answer) and
+// returns the twin's answer. A failure to record is logged only: the twin holds the work.
+func (s *productWorkItemService) serveCompleted(ctx context.Context, cr repository.CreationRequest, email string, twin repository.CreationRequest) (*servedAnswer, error) {
+	var stored domain.CreateProductWorkItemResponse
+	if err := json.Unmarshal(twin.Response, &stored); err != nil {
+		return nil, fmt.Errorf("stored response of creation request %s: %w", twin.ID, err)
+	}
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
+	defer cancel()
+	if err := s.repo.CompleteServedRequest(dbCtx, cr.ID, email, twin.ID, twin.WorkItemID, twin.Response); err != nil {
+		slog.ErrorContext(ctx, "product work item: a request served by its twin could not be recorded; a replay of its key asks again",
+			"caseId", cr.CaseID, "request", cr.ID, "servedBy", twin.ID, "err", err)
+	}
+	return &servedAnswer{resp: stored}, nil
+}
+
+// isTwin reports whether other is a twin of cr: the same request (case, requester, hash) under
+// another key.
+func isTwin(cr, other repository.CreationRequest) bool {
+	return other.ID != cr.ID && other.CaseID == cr.CaseID && other.CreatedBy == cr.CreatedBy && other.RequestHash == cr.RequestHash
+}
+
+// pickTwin returns the twin of cr among the requests, a COMPLETED one first; nil when none.
+func pickTwin(cr repository.CreationRequest, reqs []repository.CreationRequest) *repository.CreationRequest {
+	var found *repository.CreationRequest
+	for i := range reqs {
+		if !isTwin(cr, reqs[i]) {
+			continue
+		}
+		if reqs[i].Status == repository.CreationStatusCompleted {
+			return &reqs[i]
+		}
+		if found == nil {
+			found = &reqs[i]
+		}
+	}
+	return found
+}
+
+// twinHolding returns the twin of cr that records the GitHub issue ref, nil when none does.
+func (s *productWorkItemService) twinHolding(ctx context.Context, cr repository.CreationRequest, ref repository.GitHubIssueRef) (*repository.CreationRequest, error) {
+	claims, err := s.repo.IssueClaims(ctx, ref.Owner, ref.Repository, ref.Number)
+	if err != nil {
+		return nil, err
+	}
+	return pickTwin(cr, claims.Requests), nil
+}
+
+// serveHeldByTwin ends cr when a twin already holds the issue cr found or filed: a COMPLETED twin's
+// answer is returned; a twin that has the issue but is not finished is finished here, under its
+// own key and the lease logic of any attempt (nothing is filed: it knows its issue), and cr is
+// served by it. A twin another attempt is running is a 409.
+func (s *productWorkItemService) serveHeldByTwin(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
+	cr repository.CreationRequest, email string, twin repository.CreationRequest) (*servedAnswer, error) {
+	if twin.Status == repository.CreationStatusCompleted {
+		return s.serveCompleted(ctx, cr, email, twin)
+	}
+	inProgress := func() error {
+		s.recordOutcome(ctx, cr.ID, email, "an identical request of this user holds the issue and is still being finished", ownsRow(cr))
+		return &apierror.ConflictError{Msg: "An identical request is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
+	}
+	claimed, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
+		CaseID: twin.CaseID, Key: twin.IdempotencyKey, Hash: twin.RequestHash, Kind: twin.Kind, Actor: email,
+		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease,
+	})
+	if err != nil {
+		s.recordOutcome(ctx, cr.ID, email, "claiming the twin that holds the issue failed: "+err.Error(), ownsRow(cr))
+		return nil, err
+	}
+	switch {
+	case claimed.Status == repository.CreationStatusCompleted:
+		return s.serveCompleted(ctx, cr, email, claimed)
+	case claimed.InFlight || claimed.Status != repository.CreationStatusGitHubCreated:
+		return nil, inProgress()
+	}
+	otherReq := req
+	otherReq.CaseID, otherReq.IdempotencyKey = claimed.CaseID, claimed.IdempotencyKey
+	slog.InfoContext(ctx, "product work item: a twin already holds the issue; finishing its registration",
+		"caseId", req.CaseID, "request", claimed.ID, "servedRequest", cr.ID)
+	resp, _, err := s.runCreation(ctx, otherReq, kase, claimed.Kind, claimed, email, nil, true)
+	if err != nil {
+		s.recordOutcome(ctx, cr.ID, email, "finishing the twin that holds the issue failed: "+err.Error(), ownsRow(cr))
+		return nil, err
+	}
+	answer, merr := json.Marshal(resp)
+	if merr == nil {
+		var workItemID *string
+		if resp.WorkItem != nil && resp.WorkItem.ID != "" {
+			workItemID = &resp.WorkItem.ID
+		}
+		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
+		merr = s.repo.CompleteServedRequest(dbCtx, cr.ID, email, claimed.ID, workItemID, answer)
+		cancel()
+	}
+	if merr != nil {
+		slog.ErrorContext(ctx, "product work item: a request served by its twin could not be recorded; a replay of its key asks again",
+			"caseId", req.CaseID, "request", cr.ID, "servedBy", claimed.ID, "err", merr)
+	}
+	return &servedAnswer{resp: resp, created: true}, nil
 }
 
 // runCreation finishes a creation request this call holds: the GitHub issue (an
-// earlier attempt's, adopted, or a new one), then the registration.
+// earlier attempt's, adopted, or a new one), then the registration. twins are the unfinished twins
+// nobody is running; viaTwin is true when this call finishes a twin's row on behalf of another.
 func (s *productWorkItemService) runCreation(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
-	kind string, cr repository.CreationRequest, email string) (domain.CreateProductWorkItemResponse, bool, error) {
+	kind string, cr repository.CreationRequest, email string, twins []repository.CreationRequest, viaTwin bool) (domain.CreateProductWorkItemResponse, bool, error) {
 	var err error
 	mapping, mappingLabel, mapErr := s.resolveRepository(ctx, kase)
 	err = mapErr
@@ -334,6 +500,18 @@ func (s *productWorkItemService) runCreation(ctx context.Context, req domain.Cre
 		// mapping look like now.
 		ref = repository.GitHubIssueRef{Owner: *cr.GitHubOwner, Repository: *cr.GitHubRepository, Number: *cr.GitHubNumber,
 			NodeID: derefString(cr.GitHubNodeID), HTMLURL: derefString(cr.GitHubHTMLURL)}
+		if !viaTwin {
+			if t, terr := s.twinHolding(ctx, cr, ref); terr != nil {
+				s.recordOutcome(ctx, cr.ID, email, "reading who holds the issue failed: "+terr.Error(), false)
+				return domain.CreateProductWorkItemResponse{}, false, terr
+			} else if t != nil {
+				ans, aerr := s.serveHeldByTwin(ctx, req, kase, cr, email, *t)
+				if aerr != nil {
+					return domain.CreateProductWorkItemResponse{}, false, aerr
+				}
+				return ans.resp, ans.created, nil
+			}
+		}
 	} else {
 		if err == nil {
 			err = checkCaseState(kase)
@@ -342,13 +520,29 @@ func (s *productWorkItemService) runCreation(ctx context.Context, req domain.Cre
 			s.recordOutcome(ctx, cr.ID, email, "refused before GitHub: "+err.Error(), ownsRow(cr))
 			return domain.CreateProductWorkItemResponse{}, false, err
 		}
-		ref, err = s.fileIssue(ctx, req, kase, mapping, mappingLabel, cr, email)
+		var served *servedAnswer
+		ref, served, err = s.fileIssue(ctx, req, kase, mapping, mappingLabel, cr, email, twins)
 		if err != nil {
 			return domain.CreateProductWorkItemResponse{}, false, err
 		}
+		if served != nil {
+			return served.resp, served.created, nil
+		}
 	}
 
-	return s.finishCreation(ctx, req, kase, kind, cr, email, ref, mapping, mapErr)
+	resp, created, err := s.finishCreation(ctx, req, kase, kind, cr, email, ref, mapping, mapErr)
+	var ce *apierror.ConflictError
+	if err != nil && !viaTwin && errors.As(err, &ce) && ce.Code != apierror.CodeRequestInProgress {
+		// "Already linked": a twin may have registered this very issue.
+		if t, terr := s.twinHolding(ctx, cr, ref); terr == nil && t != nil {
+			ans, aerr := s.serveHeldByTwin(ctx, req, kase, cr, email, *t)
+			if aerr != nil {
+				return domain.CreateProductWorkItemResponse{}, false, aerr
+			}
+			return ans.resp, ans.created, nil
+		}
+	}
+	return resp, created, err
 }
 
 // finishCreation registers the GitHub issue ref of a creation request: the work
@@ -403,7 +597,10 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 	// The rest runs even if the caller has gone away: the issue exists.
 	regCtx, regCancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
 	defer regCancel()
+	// A failed tail frees the request's lease at once (a note on the row), so the retry the caller
+	// is told to make is not refused as "in progress".
 	notRecorded := func(step string, err error) error {
+		s.recordOutcome(ctx, cr.ID, email, "registration stopped at "+step, false)
 		var nfe *apierror.NotFoundError
 		var ce *apierror.ConflictError
 		if errors.As(err, &nfe) || errors.As(err, &ce) {
@@ -504,79 +701,6 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 	return resp, created, err
 }
 
-// serveFromDuplicate looks, before a creation request goes to GitHub, for another
-// unfinished request of the same requester for the same case and title younger
-// than productDuplicateWindow: the user's earlier attempt whose answer was lost.
-// The webapp reuses its idempotency key only while the dialog stays open, so a
-// reopened dialog sends a new key and would file a second issue. When one exists
-// it is claimed under its own key and continued with the ordinary adopt-or-create
-// logic, and this call (cr, the new key's row) is answered with its result and
-// recorded COMPLETED with the same answer and work item, so a replay of the new
-// key returns it too. served is false when there is no such request (or it was
-// finished meanwhile): the caller carries on with its own. A request another
-// attempt is working on is a 409 request_in_progress.
-func (s *productWorkItemService) serveFromDuplicate(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
-	kind string, cr repository.CreationRequest, email string) (domain.CreateProductWorkItemResponse, bool, error) {
-	dup, err := s.repo.FindDuplicateCreation(ctx, repository.DuplicateCreationParams{
-		CaseID: req.CaseID, Requester: email, Kind: kind, Title: req.Title, ExcludeID: cr.ID, Within: productDuplicateWindow,
-	})
-	if err != nil {
-		return domain.CreateProductWorkItemResponse{}, false, err
-	}
-	if dup == nil {
-		return domain.CreateProductWorkItemResponse{}, false, nil
-	}
-	// Claim it with the lease logic of any attempt for its key.
-	other, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
-		CaseID: dup.CaseID, Key: dup.IdempotencyKey, Hash: dup.RequestHash, Kind: dup.Kind, Actor: email,
-		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease,
-	})
-	if err != nil {
-		return domain.CreateProductWorkItemResponse{}, false, err
-	}
-	switch {
-	case other.Status == repository.CreationStatusCompleted:
-		return domain.CreateProductWorkItemResponse{}, false, nil // finished meanwhile: not a duplicate
-	case other.RetryOfFailed:
-		// It failed definitely meanwhile and the claim took it for a retry: give it back.
-		s.recordOutcome(ctx, other.ID, email, "returned: failed definitely before a duplicate check claimed it", true)
-		return domain.CreateProductWorkItemResponse{}, false, nil
-	case other.InFlight:
-		// Shorten this row's own lease to the ambiguous one so its replay is not held up.
-		s.recordOutcome(ctx, cr.ID, email, "an earlier request for the same case and title is still being processed", false)
-		return domain.CreateProductWorkItemResponse{}, false, &apierror.ConflictError{
-			Msg: "A request for the same title is still being processed. Please retry shortly.", Code: apierror.CodeRequestInProgress}
-	}
-	// The earlier request kept no description, so it is continued with this call's request: same
-	// requester, case, kind and title, within the window, under the earlier request's own key.
-	otherReq := req
-	otherReq.CaseID, otherReq.IdempotencyKey = other.CaseID, other.IdempotencyKey
-	slog.InfoContext(ctx, "product work item: a new key repeats an unfinished request; continuing that one",
-		"caseId", req.CaseID, "request", other.ID, "newRequest", cr.ID)
-	resp, _, err := s.runCreation(ctx, otherReq, kase, other.Kind, other, email)
-	if err != nil {
-		// The new key's row stays PENDING: its replay runs this check again.
-		return domain.CreateProductWorkItemResponse{}, false, err
-	}
-	// Record the answer on the new key. A failure here is logged only: the work is
-	// done and the other request holds it.
-	answer, merr := json.Marshal(resp)
-	if merr == nil {
-		var workItemID *string
-		if resp.WorkItem != nil && resp.WorkItem.ID != "" {
-			workItemID = &resp.WorkItem.ID
-		}
-		dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
-		merr = s.repo.CompleteServedRequest(dbCtx, cr.ID, email, other.ID, workItemID, answer)
-		cancel()
-	}
-	if merr != nil {
-		slog.ErrorContext(ctx, "product work item: a request served by another could not be recorded; a replay of its key may file the issue again",
-			"caseId", req.CaseID, "request", cr.ID, "servedBy", other.ID, "err", merr)
-	}
-	return resp, true, nil
-}
-
 // CreationRecoveryOutcome is what the reconcile's recovery did with one request.
 type CreationRecoveryOutcome int
 
@@ -593,12 +717,14 @@ const (
 // lost, the process gone) for the product discussion reconcile.
 type ProductCreationRecovery interface {
 	// ListStaleCreations lists unfinished requests last written more than 10
-	// minutes ago and created less than 7 days ago, by id after afterID.
+	// minutes ago and created less than 24 hours ago, by id after afterID.
 	ListStaleCreations(ctx context.Context, afterID string, limit int) ([]repository.CreationRequest, error)
 	// RecoverCreation runs the earlier-issue search for one: an issue found is
-	// registered exactly as the create path does, none found marks the request
-	// FAILED. It never creates an issue. An engineering failure is returned (the
-	// request stays as it is).
+	// registered exactly as the create path does (or the request is served by the twin that holds
+	// it), a complete search that finds none marks the request FAILED, and a definite error
+	// (case or mapping gone, issue linked elsewhere) abandons it with the reason. It never
+	// creates an issue. A transient error (engineering entity failure, a search that stopped at
+	// its page limit) is returned and the request stays for the next run.
 	RecoverCreation(ctx context.Context, stale repository.CreationRequest) (CreationRecoveryOutcome, error)
 }
 
@@ -616,19 +742,37 @@ func (s *productWorkItemService) ListStaleCreations(ctx context.Context, afterID
 	return s.repo.ListStaleCreations(ctx, afterID, productRecoverAfter, productRecoverWithin, limit)
 }
 
+// errAdoptionTruncated is a recovery whose earlier-issue search stopped at its page limit: not
+// finding the issue then proves nothing.
+var errAdoptionTruncated = errors.New("the earlier-issue search stopped at its page limit; the request is kept for the next run")
+
+// definiteRecoveryError reports whether a recovery failed for a reason a later run cannot change:
+// the case is gone, the repository is not mapped, the request's stored title is unusable, or the
+// issue is already linked to another work item. Engineering entity failures, rate limits,
+// timeouts, a truncated search and database errors are transient.
+func definiteRecoveryError(err error) bool {
+	var nfe *apierror.NotFoundError
+	var ve *apierror.ValidationError
+	var ce *apierror.ConflictError
+	switch {
+	case errors.As(err, &nfe), errors.As(err, &ve):
+		return true
+	case errors.As(err, &ce):
+		return ce.Code != apierror.CodeRequestInProgress
+	}
+	return errors.Is(err, errNoStoredTitle)
+}
+
+var errNoStoredTitle = errors.New("the creation request carries no stored title")
+
 // RecoverCreation implements ProductCreationRecovery.
 func (s *productWorkItemService) RecoverCreation(ctx context.Context, stale repository.CreationRequest) (CreationRecoveryOutcome, error) {
 	// The caller is the reconcile's service credential; the work is the requester's,
 	// written under their email, so the database steps run with the system scope.
 	ctx = repository.WithSystemIdentity(ctx)
 	email := strings.TrimSpace(stale.CreatedBy)
-	// Only the title was kept: recovery adopts an issue GitHub already has, it never creates one.
-	title, err := titleFromSnapshot(stale.Response)
-	if err != nil {
-		return CreationSkipped, err
-	}
-	req := domain.CreateProductWorkItemRequest{CaseID: stale.CaseID, IdempotencyKey: stale.IdempotencyKey, Title: title}
-	// Claimed under its own key with the lease logic of any attempt.
+	// Claimed under its own key with the lease logic of any attempt (the claim keeps the status:
+	// a GITHUB_CREATED request is claimed for its tail, so a user retry cannot run it too).
 	cr, err := s.repo.BeginCreationRequest(ctx, repository.BeginCreationParams{
 		CaseID: stale.CaseID, Key: stale.IdempotencyKey, Hash: stale.RequestHash, Kind: stale.Kind, Actor: email,
 		Lease: productRequestLease, AmbiguousLease: productAmbiguousLease,
@@ -643,38 +787,108 @@ func (s *productWorkItemService) RecoverCreation(ctx context.Context, stale repo
 		s.recordOutcome(ctx, cr.ID, email, "returned: failed definitely before the recovery claimed it", true)
 		return CreationSkipped, nil
 	}
+	outcome, err := s.recoverClaimed(ctx, cr, email)
+	switch {
+	case err == nil:
+		return outcome, nil
+	case definiteRecoveryError(err):
+		s.abandonCreation(ctx, cr.ID, email, "abandoned by the reconcile: "+err.Error())
+		return CreationAbandoned, nil
+	}
+	// Transient: free the lease so the next run (or a retry) is not held up, and try again then.
+	s.recordOutcome(ctx, cr.ID, email, "recovery failed, to be retried: "+err.Error(), false)
+	return CreationSkipped, err
+}
+
+// recoverClaimed is the recovery of one request this call holds.
+func (s *productWorkItemService) recoverClaimed(ctx context.Context, cr repository.CreationRequest, email string) (CreationRecoveryOutcome, error) {
+	// Only the title was kept: recovery adopts an issue GitHub already has, it never creates one.
+	title, err := titleFromSnapshot(cr.Response)
+	if err != nil {
+		return CreationSkipped, err
+	}
+	req := domain.CreateProductWorkItemRequest{CaseID: cr.CaseID, IdempotencyKey: cr.IdempotencyKey, Title: title}
 	kase, err := s.repo.LoadCase(ctx, cr.CaseID)
 	if err != nil {
 		return CreationSkipped, err
 	}
 	mapping, _, mapErr := s.resolveRepository(ctx, kase)
+	// finishServed answers a recovery that a COMPLETED twin settled; a twin that is not finished
+	// has its own request in the reconcile's list, so this one waits for it.
+	finishServed := func(twin *repository.CreationRequest) (CreationRecoveryOutcome, error) {
+		if twin.Status != repository.CreationStatusCompleted {
+			s.recordOutcome(ctx, cr.ID, email, "waiting for an identical request that holds the issue", false)
+			return CreationSkipped, nil
+		}
+		if _, err := s.serveCompleted(ctx, cr, email, *twin); err != nil {
+			return CreationSkipped, err
+		}
+		return CreationRecovered, nil
+	}
+
 	var ref repository.GitHubIssueRef
 	if cr.Status == repository.CreationStatusGitHubCreated && cr.GitHubNumber != nil && cr.GitHubOwner != nil && cr.GitHubRepository != nil {
 		ref = repository.GitHubIssueRef{Owner: *cr.GitHubOwner, Repository: *cr.GitHubRepository, Number: *cr.GitHubNumber,
 			NodeID: derefString(cr.GitHubNodeID), HTMLURL: derefString(cr.GitHubHTMLURL)}
+		if t, err := s.twinHolding(ctx, cr, ref); err != nil {
+			return CreationSkipped, err
+		} else if t != nil {
+			return finishServed(t)
+		}
 	} else {
 		if mapErr != nil {
-			s.recordOutcome(ctx, cr.ID, email, "recovery could not resolve the repository: "+mapErr.Error(), false)
 			return CreationSkipped, mapErr
+		}
+		view, err := s.twinsOf(ctx, cr, email)
+		if err != nil {
+			return CreationSkipped, err
+		}
+		switch {
+		case view.completed != nil:
+			return finishServed(view.completed)
+		case view.inFlight:
+			s.recordOutcome(ctx, cr.ID, email, "an identical request is being processed", false)
+			return CreationSkipped, nil
 		}
 		phaseCtx, cancel := context.WithTimeout(ctx, productGitHubPhaseTimeout)
 		defer cancel()
-		found, err := s.findEarlierIssue(phaseCtx, mapping.Owner, mapping.Repository, cr, req.Title, kase.InternalID, email)
+		found, err := s.findEarlierIssue(phaseCtx, mapping.Owner, mapping.Repository, cr, req.Title, kase.InternalID, email, view.open)
 		if err != nil {
-			s.recordOutcome(ctx, cr.ID, email, "recovery search failed: "+err.Error(), false)
 			return CreationSkipped, err
 		}
-		if found == nil {
+		switch {
+		case found.Issue != nil:
+			ref, err = s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{
+				Owner: mapping.Owner, Repository: mapping.Repository, Number: found.Issue.Number, NodeID: found.Issue.NodeID, HTMLURL: found.Issue.HTMLURL}, cr.CaseID)
+			if errors.Is(err, repository.ErrIssueClaimed) {
+				// A twin recorded it first.
+				t, terr := s.twinHolding(ctx, cr, repository.GitHubIssueRef{Owner: mapping.Owner, Repository: mapping.Repository, Number: found.Issue.Number})
+				if terr != nil || t == nil {
+					return CreationSkipped, errors.New("the issue was recorded by another creation request")
+				}
+				return finishServed(t)
+			}
+			if err != nil {
+				return CreationSkipped, err
+			}
+		case found.HeldByTwin != nil:
+			return finishServed(found.HeldByTwin)
+		case found.Truncated:
+			// Not finding it proves nothing: the request stays.
+			return CreationSkipped, errAdoptionTruncated
+		default:
 			s.abandonCreation(ctx, cr.ID, email, "abandoned by the reconcile: no GitHub issue was found for it")
 			return CreationAbandoned, nil
 		}
-		ref, err = s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{
-			Owner: mapping.Owner, Repository: mapping.Repository, Number: found.Number, NodeID: found.NodeID, HTMLURL: found.HTMLURL}, cr.CaseID)
-		if err != nil {
-			return CreationSkipped, err
-		}
 	}
 	if _, _, err := s.finishCreation(ctx, req, kase, cr.Kind, cr, email, ref, mapping, errRecoveredWithoutRequest); err != nil {
+		var ce *apierror.ConflictError
+		if errors.As(err, &ce) {
+			// "Already linked": a twin may have registered this very issue.
+			if t, terr := s.twinHolding(ctx, cr, ref); terr == nil && t != nil {
+				return finishServed(t)
+			}
+		}
 		return CreationSkipped, err
 	}
 	return CreationRecovered, nil
@@ -762,7 +976,8 @@ func (s *productWorkItemService) resolveRepository(ctx context.Context, c reposi
 // fileIssue returns the GitHub issue for the request: an earlier attempt's, when
 // there may be one, else a new one. It records GITHUB_CREATED before returning.
 func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
-	mapping domain.ProductRepoMapping, footerLabel string, cr repository.CreationRequest, email string) (repository.GitHubIssueRef, error) {
+	mapping domain.ProductRepoMapping, footerLabel string, cr repository.CreationRequest, email string,
+	twins []repository.CreationRequest) (repository.GitHubIssueRef, *servedAnswer, error) {
 
 	footer := productDiscussionFooterContext{
 		Product: firstNonEmpty(kase.ProductSlug, kase.DisplayName, kase.ProductName),
@@ -771,7 +986,7 @@ func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.Creat
 	body := buildProductDiscussionBody(req, footerLabel, footer)
 	if utf8.RuneCountInString(body) > maxProductDiscussionBodyChars {
 		s.recordOutcome(ctx, cr.ID, email, "refused before GitHub: body too long", ownsRow(cr))
-		return repository.GitHubIssueRef{}, &apierror.ValidationError{Msg: msgProductBodyTooLong}
+		return repository.GitHubIssueRef{}, nil, &apierror.ValidationError{Msg: msgProductBodyTooLong}
 	}
 	labels := buildProductDiscussionLabels(mappingLabelForLabels(mapping), req)
 	owner, repoName := mapping.Owner, mapping.Repository
@@ -779,19 +994,31 @@ func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.Creat
 	phaseCtx, cancel := context.WithTimeout(ctx, productGitHubPhaseTimeout)
 	defer cancel()
 
-	// A PENDING row that this call did not insert and that did not fail
-	// definitely may have an issue behind it: look before creating again.
-	if !cr.Inserted && !cr.RetryOfFailed {
-		found, err := s.findEarlierIssue(phaseCtx, owner, repoName, cr, req.Title, kase.InternalID, email)
+	// Look for an issue an earlier attempt filed when there may be one: this row was not inserted
+	// by this call and did not fail definitely, or an unfinished twin (the same request under
+	// another key, whose attempt may have filed it) exists.
+	if (!cr.Inserted && !cr.RetryOfFailed) || len(twins) > 0 {
+		found, err := s.findEarlierIssue(phaseCtx, owner, repoName, cr, req.Title, kase.InternalID, email, twins)
 		if err != nil {
 			// Cannot tell whether the issue exists: creating could duplicate it.
 			s.recordOutcome(ctx, cr.ID, email, "earlier issue search failed: "+err.Error(), false)
-			return repository.GitHubIssueRef{}, upstreamFailure(err)
+			return repository.GitHubIssueRef{}, nil, upstreamFailure(err)
 		}
-		if found != nil {
+		switch {
+		case found.Issue != nil:
 			slog.InfoContext(ctx, "product work item: adopted the issue an earlier attempt created",
-				"caseId", req.CaseID, "repo", owner+"/"+repoName, "number", found.Number)
-			return s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{Owner: owner, Repository: repoName, Number: found.Number, NodeID: found.NodeID, HTMLURL: found.HTMLURL}, req.CaseID)
+				"caseId", req.CaseID, "repo", owner+"/"+repoName, "number", found.Issue.Number)
+			return s.recordCreatedOrDefer(ctx, req, kase, cr, email, repository.GitHubIssueRef{Owner: owner, Repository: repoName,
+				Number: found.Issue.Number, NodeID: found.Issue.NodeID, HTMLURL: found.Issue.HTMLURL})
+		case found.HeldByTwin != nil:
+			ans, err := s.serveHeldByTwin(ctx, req, kase, cr, email, *found.HeldByTwin)
+			return repository.GitHubIssueRef{}, ans, err
+		case found.Truncated:
+			// The search stopped at its page limit without an answer. As before, the issue is
+			// created: refusing would leave a request that can never be filed. If the earlier
+			// issue was beyond the limit this duplicates it.
+			slog.WarnContext(ctx, "product work item: the earlier-issue search stopped at its page limit; creating a new issue",
+				"caseId", req.CaseID, "repo", owner+"/"+repoName)
 		}
 	}
 
@@ -804,13 +1031,13 @@ func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.Creat
 		switch {
 		case errors.As(err, &ee) && ee.StatusCode == http.StatusNotFound:
 			s.recordOutcome(ctx, cr.ID, email, "engineering entity: repository not found", ownsRow(cr))
-			return repository.GitHubIssueRef{}, &apierror.ValidationError{Msg: msgProductRepoNotMapped}
+			return repository.GitHubIssueRef{}, nil, &apierror.ValidationError{Msg: msgProductRepoNotMapped}
 		case errors.As(err, &ee) && (ee.StatusCode == http.StatusTooManyRequests || ee.GitHubStatus == http.StatusTooManyRequests ||
 			(ee.GitHubStatus == http.StatusForbidden && ee.RetryAfter > 0)):
 			// The engineering entity answers 500 with GitHub's status and Retry-After
 			// in headers; it never answers 429 itself.
 			s.recordOutcome(ctx, cr.ID, email, "engineering entity: rate limited", false)
-			return repository.GitHubIssueRef{}, &UpstreamFailureError{Status: http.StatusServiceUnavailable, Msg: msgProductRateLimited, RetryAfter: ee.RetryAfter}
+			return repository.GitHubIssueRef{}, nil, &UpstreamFailureError{Status: http.StatusServiceUnavailable, Msg: msgProductRateLimited, RetryAfter: ee.RetryAfter}
 		case errors.As(err, &ee) && (ee.GitHubStatus == http.StatusForbidden || ee.GitHubStatus == http.StatusGone || ee.GitHubStatus == http.StatusUnprocessableEntity):
 			// GitHub itself refused the create: nothing was created.
 			s.recordOutcome(ctx, cr.ID, email, fmt.Sprintf("GitHub refused the create (%d)", ee.GitHubStatus), ownsRow(cr))
@@ -821,9 +1048,9 @@ func (s *productWorkItemService) fileIssue(ctx context.Context, req domain.Creat
 			s.recordOutcome(ctx, cr.ID, email, "create ended without a clear answer: "+err.Error(), false)
 		}
 		slog.ErrorContext(ctx, "product work item: engineering entity create failed", "caseId", req.CaseID, "repo", owner+"/"+repoName, "err", err)
-		return repository.GitHubIssueRef{}, upstreamFailure(err)
+		return repository.GitHubIssueRef{}, nil, upstreamFailure(err)
 	}
-	return s.recordCreated(ctx, cr.ID, email, repository.GitHubIssueRef{Owner: owner, Repository: repoName, Number: issue.Number, NodeID: issue.NodeID}, req.CaseID)
+	return s.recordCreatedOrDefer(ctx, req, kase, cr, email, repository.GitHubIssueRef{Owner: owner, Repository: repoName, Number: issue.Number, NodeID: issue.NodeID})
 }
 
 // recordCreated writes GITHUB_CREATED at once, whether or not the caller is
@@ -833,6 +1060,9 @@ func (s *productWorkItemService) recordCreated(ctx context.Context, requestID, a
 	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), productRecordTimeout)
 	defer cancel()
 	if err := s.repo.RecordGitHubCreated(dbCtx, requestID, actor, ref); err != nil {
+		if errors.Is(err, repository.ErrIssueClaimed) {
+			return repository.GitHubIssueRef{}, err
+		}
 		slog.ErrorContext(ctx, "product work item: the GitHub issue exists but its creation could not be recorded; a retry will adopt it",
 			"caseId", caseID, "repo", ref.Owner+"/"+ref.Repository, "number", ref.Number, "err", err)
 		// Best effort: mark the row ambiguous so the retry runs the earlier-issue
@@ -842,6 +1072,25 @@ func (s *productWorkItemService) recordCreated(ctx context.Context, requestID, a
 		return repository.GitHubIssueRef{}, &apierror.ServiceUnavailableError{Msg: msgProductNotRecorded}
 	}
 	return ref, nil
+}
+
+// recordCreatedOrDefer is recordCreated for the create path: when another request already records
+// the issue and it is a twin, cr is served by that twin instead.
+func (s *productWorkItemService) recordCreatedOrDefer(ctx context.Context, req domain.CreateProductWorkItemRequest, kase repository.ProductWorkItemCase,
+	cr repository.CreationRequest, email string, ref repository.GitHubIssueRef) (repository.GitHubIssueRef, *servedAnswer, error) {
+	got, err := s.recordCreated(ctx, cr.ID, email, ref, req.CaseID)
+	if err == nil {
+		return got, nil, nil
+	}
+	if !errors.Is(err, repository.ErrIssueClaimed) {
+		return repository.GitHubIssueRef{}, nil, err
+	}
+	if t, terr := s.twinHolding(ctx, cr, ref); terr == nil && t != nil {
+		ans, aerr := s.serveHeldByTwin(ctx, req, kase, cr, email, *t)
+		return repository.GitHubIssueRef{}, ans, aerr
+	}
+	s.recordOutcome(ctx, cr.ID, email, fmt.Sprintf("issue %s/%s#%d is already recorded by another request", ref.Owner, ref.Repository, ref.Number), false)
+	return repository.GitHubIssueRef{}, nil, &apierror.ServiceUnavailableError{Msg: msgProductNotRecorded}
 }
 
 // ownsRow reports whether this attempt owns the row's history: it inserted it
@@ -877,39 +1126,69 @@ func upstreamFailure(err error) error {
 	return &UpstreamFailureError{Status: http.StatusBadGateway, Msg: msgProductUpstream}
 }
 
-// findEarlierIssue looks, among the repository's Origin/CS issues updated since a
-// minute before the request was first made, for the issue an earlier attempt
-// created: the same title, and the footer's exact "WSO2 case id" and "Opened by"
-// lines. An issue already recorded against another request is never adopted.
-func (s *productWorkItemService) findEarlierIssue(ctx context.Context, owner, repoName string, cr repository.CreationRequest, title, caseInternalID, email string) (*engineeringentity.IssueDetail, error) {
-	since := cr.CreatedOn.Add(-time.Minute).UTC().Format(time.RFC3339)
+// adoptionResult is the outcome of the earlier-issue search.
+type adoptionResult struct {
+	// Issue is a matching issue nobody holds: the one to adopt.
+	Issue *engineeringentity.IssueDetail
+	// HeldByTwin is the twin of the request that already records a matching issue.
+	HeldByTwin *repository.CreationRequest
+	// Truncated is true when the search stopped at adoptionMaxPages with a full last page: it did
+	// not see every issue, so an empty result is not "no issue exists".
+	Truncated bool
+}
+
+// findEarlierIssue looks, among the repository's Origin/CS issues updated since a minute before
+// the earliest of the request and its twins was made, for the issue an earlier attempt created:
+// the same title, and the footer's exact "WSO2 case id" and "Opened by" lines. An issue recorded
+// against another request is never adopted; one recorded by a twin is reported as HeldByTwin.
+// The window starts at the earliest twin, never a later row's time: the issue may be the earlier
+// row's.
+func (s *productWorkItemService) findEarlierIssue(ctx context.Context, owner, repoName string, cr repository.CreationRequest, title, caseInternalID, email string,
+	twins []repository.CreationRequest) (adoptionResult, error) {
+	earliest := cr.CreatedOn
+	for _, t := range twins {
+		if t.CreatedOn.Before(earliest) {
+			earliest = t.CreatedOn
+		}
+	}
+	since := earliest.Add(-time.Minute).UTC().Format(time.RFC3339)
 	wantCase := footerLine("WSO2 case id", caseInternalID)
 	wantBy := footerLine("Opened by", email)
+	var res adoptionResult
+	lastLen := 0
 	for page := 1; page <= adoptionMaxPages; page++ {
 		issues, err := s.eng.ListIssueDetails(ctx, owner, owner, repoName, engineeringentity.ListIssueDetailsQuery{
 			State: "all", Labels: []string{originLabel}, Since: since, PerPage: adoptionPageSize, Page: page,
 		})
 		if err != nil {
-			return nil, err
+			return adoptionResult{}, err
 		}
 		if len(issues) == 0 {
-			return nil, nil
+			break
 		}
+		lastLen = len(issues)
 		for i := range issues {
 			d := issues[i]
 			if strings.TrimSpace(d.Title) != title || d.Body == nil || !bodyHasLines(*d.Body, wantCase, wantBy) {
 				continue
 			}
-			claimed, err := s.repo.IssueClaimed(ctx, owner, repoName, d.Number)
+			claims, err := s.repo.IssueClaims(ctx, owner, repoName, d.Number)
 			if err != nil {
-				return nil, err
+				return adoptionResult{}, err
 			}
-			if !claimed {
-				return &d, nil
+			if len(claims.Requests) == 0 && !claims.Linked {
+				res.Issue = &d
+				return res, nil
+			}
+			if t := pickTwin(cr, claims.Requests); t != nil && (res.HeldByTwin == nil || (res.HeldByTwin.Status != repository.CreationStatusCompleted && t.Status == repository.CreationStatusCompleted)) {
+				res.HeldByTwin = t
 			}
 		}
+		if page == adoptionMaxPages && lastLen >= adoptionPageSize {
+			res.Truncated = true
+		}
 	}
-	return nil, nil
+	return res, nil
 }
 
 // bodyHasLines reports whether every wanted line appears in body as a whole line.

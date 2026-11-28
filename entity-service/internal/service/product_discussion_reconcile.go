@@ -613,12 +613,14 @@ func (s *productDiscussionSync) historyPhase(ctx context.Context, run *reconcile
 }
 
 // creationsPhase finishes the creation requests left unfinished for more than 10
-// minutes and less than 7 days (a create whose answer was lost, a process that
+// minutes and less than 24 hours (a create whose answer was lost, a process that
 // died between GitHub and the database): the earlier-issue search runs for each;
-// an issue found is registered as the create path would have, none found marks the
-// request FAILED so it is not looked at again. At most reconcileCreationsPerCall
-// requests per call; the cursor continues after the last one. Skipped when no
-// recovery is wired.
+// an issue found is registered as the create path would have (or the request is
+// served by its identical twin), a complete search that finds none marks the
+// request FAILED so it is not looked at again, a definite error abandons it, and a
+// truncated or failed search leaves it for the next run (counted in failed). At most
+// reconcileCreationsPerCall requests per call; the cursor continues after the last
+// one. Skipped when no recovery is wired.
 func (s *productDiscussionSync) creationsPhase(ctx context.Context, run *reconcileRun, pos *reconcileCursor) (*reconcileCursor, time.Duration, error) {
 	if s.creations == nil {
 		return nil, 0, nil

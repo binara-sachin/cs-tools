@@ -75,3 +75,18 @@ func TestClient_HookDeliveries_Errors(t *testing.T) {
 		t.Errorf("429: err = %v", err)
 	}
 }
+
+func TestClient_GetRepository(t *testing.T) {
+	c, s := capture(t, 200, nil, `{"id":1460909058,"name":"product","topics":[],"url":"u","description":null,"forksCount":0,"stargazersCount":0,"watchersCount":0,"openIssuesCount":0}`)
+	got, err := c.GetRepository(context.Background(), "org", "own", "product")
+	if err != nil || got.ID != 1460909058 {
+		t.Fatalf("got %+v err=%v", got, err)
+	}
+	if s.method != "GET" || s.path != "/orgs/org/repos/own/product" {
+		t.Fatalf("request %+v", s)
+	}
+	c, _ = capture(t, 200, nil, `{"name":"product"}`)
+	if _, err := c.GetRepository(context.Background(), "org", "own", "product"); err == nil {
+		t.Error("an answer with no id must be an error")
+	}
+}

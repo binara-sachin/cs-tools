@@ -38,6 +38,25 @@ const (
 	CreationStatusFailed        = "FAILED"
 )
 
+// ErrIssueClaimed is returned by RecordGitHubCreated when another creation request already records
+// the same GitHub issue: one issue belongs to one request.
+var ErrIssueClaimed = errors.New("github issue already recorded by another creation request")
+
+// CreationInFlight reports whether another attempt holds the row, the one lease rule every caller
+// shares. A PENDING row counts as held for lease when it has recorded no outcome and for
+// ambiguousLease when it carries an ambiguity note (zero disables that gate). A GITHUB_CREATED row
+// is held for lease while its tail runs (no note); a note written by a failed tail frees it at once.
+func CreationInFlight(cr CreationRequest, lease, ambiguousLease time.Duration) bool {
+	age := time.Since(cr.UpdatedOn)
+	switch cr.Status {
+	case CreationStatusPending:
+		return (cr.Error == nil && age < lease) || (cr.Error != nil && age < ambiguousLease)
+	case CreationStatusGitHubCreated:
+		return cr.Error == nil && age < lease
+	}
+	return false
+}
+
 // ProductWorkItemCase is what creating a product work item needs to know about
 // its case, read in one statement. The footer fields are computed here from the
 // database, the same values the portal backend derived from GetCase.
@@ -86,9 +105,9 @@ type CreationRequest struct {
 	// RetryOfFailed is true when the row was FAILED (a definite failure) and this
 	// call has claimed it for a retry.
 	RetryOfFailed bool
-	// InFlight is true when another attempt holds the row: it is PENDING and was
-	// touched less than the lease ago (Lease when it has no recorded outcome,
-	// AmbiguousLease when it carries an ambiguity note).
+	// InFlight is true when another attempt holds the row (CreationInFlight). A GITHUB_CREATED
+	// or PENDING row that is not in flight is claimed by Begin for this call; exactly one caller
+	// gets it.
 	InFlight bool
 }
 
@@ -102,11 +121,10 @@ type BeginCreationParams struct {
 	// that carries an ambiguity note (Error set) may be resumed by another
 	// attempt; shorter than that it counts as in flight. Zero disables the gate.
 	AmbiguousLease time.Duration
-	// Snapshot is what an unfinished request keeps in the row's response column so a later
-	// attempt (a retry under a new key, the reconcile's recovery) can recognise it: the kind
-	// and the title, never the description or any other issue text. COMPLETED replaces it with
-	// the answer, an abandoned request drops it. The insert stores it; a claim of a row that
-	// lost it (a FAILED one) puts it back.
+	// Snapshot is what an unfinished request keeps in the row's response column for the
+	// reconcile's recovery (it searches GitHub by title): the kind and the title, never the
+	// description or any other issue text. COMPLETED replaces it with the answer, an abandoned
+	// request drops it. The insert stores it; a claim of a row that lost it (a FAILED one) puts it back.
 	Snapshot []byte
 }
 
@@ -162,16 +180,23 @@ type ProductWorkItemRepository interface {
 	// and claims it for this attempt, in one short transaction under an advisory
 	// lock on (case, key).
 	BeginCreationRequest(ctx context.Context, p BeginCreationParams) (CreationRequest, error)
-	// IssueClaimed reports whether a GitHub issue is already recorded against any
-	// creation request or product discussion, so adoption never takes another's.
-	IssueClaimed(ctx context.Context, owner, repository string, number int) (bool, error)
+	// IssueClaims returns who claims a GitHub issue: the creation requests that record it (any
+	// status) and whether a product discussion is linked to it.
+	IssueClaims(ctx context.Context, owner, repository string, number int) (IssueClaims, error)
+	// RecordGitHubCreated records the issue on the request (GITHUB_CREATED, a fresh lease for its
+	// tail). It is ErrIssueClaimed when another creation request already records that issue: one
+	// issue belongs to one request.
 	RecordGitHubCreated(ctx context.Context, requestID, actor string, ref GitHubIssueRef) error
 	// RecordOutcome records a failure: definite true marks the request FAILED (the
 	// issue certainly was not created); false leaves it PENDING with the note, so
-	// the next attempt looks for the issue before creating again.
+	// the next attempt looks for the issue before creating again. On a GITHUB_CREATED request
+	// (a failed tail) only a non-definite outcome is written: the note frees it at once, the
+	// status stays.
 	RecordOutcome(ctx context.Context, requestID, actor, note string, definite bool) error
-	// AbandonCreation marks an unfinished request FAILED for good (the reconcile found no issue
-	// for it) and removes its stored snapshot, so nothing of it is kept or looked at again.
+	// AbandonCreation marks an unfinished request (PENDING, or GITHUB_CREATED when its
+	// registration can never succeed) FAILED for good with the reason in its error column, and
+	// removes its stored snapshot, so nothing of it is looked at again. A request that recorded an
+	// issue keeps the issue's columns, so the issue stays claimed.
 	AbandonCreation(ctx context.Context, requestID, actor, note string) error
 	// RegisterProductDiscussion writes the product discussion, its GitHub link and its case
 	// link in one transaction and records work_item_id on the request (status stays
@@ -181,14 +206,12 @@ type ProductWorkItemRepository interface {
 	// CompleteRequest marks the request COMPLETED with the stored response, after the
 	// case's work note (and patch tag) were written through the case service.
 	CompleteRequest(ctx context.Context, p RegisterParams) (RegisterOutcome, error)
-	// FindDuplicateCreation returns the oldest other creation request of the same
-	// requester for the same case and kind with the same stored title that is
-	// unfinished (PENDING or GITHUB_CREATED) and was created less than Within ago;
-	// nil when there is none. It only reads: the caller claims it with
-	// BeginCreationRequest under that request's own key.
-	FindDuplicateCreation(ctx context.Context, p DuplicateCreationParams) (*CreationRequest, error)
-	// CompleteServedRequest marks a PENDING request COMPLETED with the answer (and
-	// work item) of the request that served it; servedBy is that request's id.
+	// FindTwinCreations returns the other creation requests of the same case, requester and
+	// request hash created within p.Within of p.Around (before or after) that are unfinished
+	// (PENDING or GITHUB_CREATED) or COMPLETED, oldest first. It only reads.
+	FindTwinCreations(ctx context.Context, p TwinCreationParams) ([]CreationRequest, error)
+	// CompleteServedRequest marks a PENDING or GITHUB_CREATED request COMPLETED with the answer
+	// (and work item) of the twin that served it; servedBy is that request's id.
 	CompleteServedRequest(ctx context.Context, requestID, actor, servedBy string, workItemID *string, response json.RawMessage) error
 	// ListStaleCreations lists, by id after afterID, the unfinished creation requests
 	// that carry a stored request, were last written more than olderThan ago and
@@ -196,10 +219,18 @@ type ProductWorkItemRepository interface {
 	ListStaleCreations(ctx context.Context, afterID string, olderThan, newerThan time.Duration, limit int) ([]CreationRequest, error)
 }
 
-// DuplicateCreationParams are the arguments of FindDuplicateCreation.
-type DuplicateCreationParams struct {
-	CaseID, Requester, Kind, Title, ExcludeID string
-	Within                                    time.Duration
+// TwinCreationParams are the arguments of FindTwinCreations.
+type TwinCreationParams struct {
+	CaseID, Requester, Hash, ExcludeID string
+	Around                             time.Time
+	Within                             time.Duration
+}
+
+// IssueClaims is what holds a GitHub issue: the creation requests recording it and whether a
+// product discussion is linked to it.
+type IssueClaims struct {
+	Linked   bool
+	Requests []CreationRequest
 }
 
 type productWorkItemRepo struct {
@@ -307,25 +338,34 @@ func (r *productWorkItemRepo) BeginCreationRequest(ctx context.Context, p BeginC
 		if cr.RequestHash != p.Hash {
 			return cr, nil // the caller answers 409 idempotency_key_reused; nothing is claimed
 		}
+		if CreationInFlight(cr, p.Lease, p.AmbiguousLease) {
+			cr.InFlight = true
+			return cr, nil
+		}
+		keepStatus := ""
 		switch cr.Status {
 		case CreationStatusPending:
-			age := time.Since(cr.UpdatedOn)
-			if (cr.Error == nil && age < p.Lease) || (cr.Error != nil && age < p.AmbiguousLease) {
-				cr.InFlight = true
-				return cr, nil
-			}
+		case CreationStatusGitHubCreated:
+			// Its tail is claimed like a PENDING attempt: one runner at a time.
+			keepStatus = CreationStatusGitHubCreated
 		case CreationStatusFailed:
-			// A definite failure: this attempt retries the create.
-			cr.Status = CreationStatusPending
-			cr.RetryOfFailed = true
+			if cr.GitHubNumber != nil {
+				// Abandoned after its issue was recorded: it resumes where it knows the issue.
+				keepStatus = CreationStatusGitHubCreated
+				cr.Status = CreationStatusGitHubCreated
+			} else {
+				// A definite failure: this attempt retries the create.
+				cr.Status = CreationStatusPending
+				cr.RetryOfFailed = true
+			}
 		default:
-			return cr, nil // GITHUB_CREATED / COMPLETED need no claim
+			return cr, nil // COMPLETED needs no claim
 		}
 		// Claim: a fresh lease for this attempt and no recorded outcome.
 		if _, err := tx.Exec(ctx, `
-			UPDATE work_item_creation_request SET status = 'PENDING', error = NULL, updated_on = NOW(), updated_by = $2,
+			UPDATE work_item_creation_request SET status = COALESCE(NULLIF($4, ''), 'PENDING'), error = NULL, updated_on = NOW(), updated_by = $2,
 			       response = COALESCE(response, $3::jsonb)
-			WHERE id = $1::uuid`, cr.ID, p.Actor, snapshotArg(p.Snapshot)); err != nil {
+			WHERE id = $1::uuid`, cr.ID, p.Actor, snapshotArg(p.Snapshot), keepStatus); err != nil {
 			return CreationRequest{}, fmt.Errorf("claim creation request: %w", err)
 		}
 		cr.Error = nil
@@ -333,39 +373,72 @@ func (r *productWorkItemRepo) BeginCreationRequest(ctx context.Context, p BeginC
 	})
 }
 
-// IssueClaimed implements ProductWorkItemRepository.
-func (r *productWorkItemRepo) IssueClaimed(ctx context.Context, owner, repository string, number int) (bool, error) {
+// IssueClaims implements ProductWorkItemRepository.
+func (r *productWorkItemRepo) IssueClaims(ctx context.Context, owner, repository string, number int) (IssueClaims, error) {
 	ctx = WithSystemIdentity(ctx)
-	var claimed bool
-	err := r.db.QueryRow(ctx, `
+	var out IssueClaims
+	if err := r.db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM github_issue_link
-		                WHERE lower(owner) = lower($1) AND lower(repository) = lower($2) AND issue_number = $3)
-		    OR EXISTS (SELECT 1 FROM work_item_creation_request
-		                WHERE lower(github_owner) = lower($1) AND lower(github_repository) = lower($2) AND github_issue_number = $3)`,
-		owner, repository, number).Scan(&claimed)
-	if err != nil {
-		return false, fmt.Errorf("check issue claimed: %w", err)
+		                WHERE lower(owner) = lower($1) AND lower(repository) = lower($2) AND issue_number = $3)`,
+		owner, repository, number).Scan(&out.Linked); err != nil {
+		return IssueClaims{}, fmt.Errorf("check issue linked: %w", err)
 	}
-	return claimed, nil
+	rows, err := r.db.Query(ctx, `
+		SELECT `+creationRequestColumns+` FROM work_item_creation_request
+		 WHERE lower(github_owner) = lower($1) AND lower(github_repository) = lower($2) AND github_issue_number = $3
+		 ORDER BY created_on, id`, owner, repository, number)
+	if err != nil {
+		return IssueClaims{}, fmt.Errorf("list issue claims: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		cr, err := scanCreationRequest(rows)
+		if err != nil {
+			return IssueClaims{}, fmt.Errorf("scan issue claim: %w", err)
+		}
+		out.Requests = append(out.Requests, cr)
+	}
+	return out, rows.Err()
 }
 
-// RecordGitHubCreated implements ProductWorkItemRepository.
+// RecordGitHubCreated implements ProductWorkItemRepository. The issue is locked while it is
+// recorded, so two requests (a retry and a twin that both found it) cannot both record it.
 func (r *productWorkItemRepo) RecordGitHubCreated(ctx context.Context, requestID, actor string, ref GitHubIssueRef) error {
 	ctx = WithSystemIdentity(ctx)
-	tag, err := r.db.Exec(ctx, `
-		UPDATE work_item_creation_request
-		   SET status = 'GITHUB_CREATED', github_owner = $2, github_repository = $3, github_issue_number = $4,
-		       github_node_id = NULLIF($5, ''), github_html_url = NULLIF($6, ''), error = NULL,
-		       updated_on = NOW(), updated_by = $7
-		 WHERE id = $1::uuid AND status IN ('PENDING', 'GITHUB_CREATED')`,
-		requestID, ref.Owner, ref.Repository, ref.Number, ref.NodeID, ref.HTMLURL, actor)
-	if err != nil {
-		return fmt.Errorf("record github created: %w", err)
+	_, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (struct{}, error) {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('issue:' || lower($1::text) || '/' || lower($2::text) || '#' || $3::int::text, 0))`,
+			ref.Owner, ref.Repository, ref.Number); err != nil {
+			return struct{}{}, fmt.Errorf("lock github issue: %w", err)
+		}
+		var taken bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM work_item_creation_request
+			                WHERE id <> $4::uuid AND lower(github_owner) = lower($1) AND lower(github_repository) = lower($2)
+			                  AND github_issue_number = $3)`, ref.Owner, ref.Repository, ref.Number, requestID).Scan(&taken); err != nil {
+			return struct{}{}, fmt.Errorf("check github issue recorded: %w", err)
+		}
+		if taken {
+			return struct{}{}, ErrIssueClaimed
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE work_item_creation_request
+			   SET status = 'GITHUB_CREATED', github_owner = $2, github_repository = $3, github_issue_number = $4,
+			       github_node_id = NULLIF($5, ''), github_html_url = NULLIF($6, ''), error = NULL,
+			       updated_on = NOW(), updated_by = $7
+			 WHERE id = $1::uuid AND status IN ('PENDING', 'GITHUB_CREATED')`,
+			requestID, ref.Owner, ref.Repository, ref.Number, ref.NodeID, ref.HTMLURL, actor)
+		if err != nil {
+			return struct{}{}, fmt.Errorf("record github created: %w", err)
+		}
+		if tag.RowsAffected() == 0 {
+			return struct{}{}, fmt.Errorf("record github created: creation request %s is not pending", requestID)
+		}
+		return struct{}{}, nil
+	})
+	if errors.Is(err, ErrIssueClaimed) {
+		return ErrIssueClaimed
 	}
-	if tag.RowsAffected() == 0 {
-		return fmt.Errorf("record github created: creation request %s is not pending", requestID)
-	}
-	return nil
+	return err
 }
 
 // RecordOutcome implements ProductWorkItemRepository.
@@ -379,8 +452,10 @@ func (r *productWorkItemRepo) RecordOutcome(ctx context.Context, requestID, acto
 		note = note[:500]
 	}
 	_, err := r.db.Exec(ctx, `
-		UPDATE work_item_creation_request SET status = $2, error = $3, updated_on = NOW(), updated_by = $4
-		 WHERE id = $1::uuid AND status IN ('PENDING', 'FAILED')`, requestID, status, note, actor)
+		UPDATE work_item_creation_request
+		   SET status = CASE WHEN status = 'GITHUB_CREATED' THEN status ELSE $2 END, error = $3, updated_on = NOW(), updated_by = $4
+		 WHERE id = $1::uuid AND (status IN ('PENDING', 'FAILED') OR (status = 'GITHUB_CREATED' AND NOT $5::boolean))`,
+		requestID, status, note, actor, definite)
 	if err != nil {
 		return fmt.Errorf("record creation outcome: %w", err)
 	}
@@ -518,24 +593,30 @@ func snapshotArg(b []byte) any {
 	return string(b)
 }
 
-// FindDuplicateCreation implements ProductWorkItemRepository.
-func (r *productWorkItemRepo) FindDuplicateCreation(ctx context.Context, p DuplicateCreationParams) (*CreationRequest, error) {
+// FindTwinCreations implements ProductWorkItemRepository.
+func (r *productWorkItemRepo) FindTwinCreations(ctx context.Context, p TwinCreationParams) ([]CreationRequest, error) {
 	ctx = WithSystemIdentity(ctx)
-	cr, err := scanCreationRequest(r.db.QueryRow(ctx, `
+	rows, err := r.db.Query(ctx, `
 		SELECT `+creationRequestColumns+` FROM work_item_creation_request
-		 WHERE case_id = $1::uuid AND created_by = $2 AND kind = $3 AND id <> $4::uuid
-		   AND status IN ('PENDING', 'GITHUB_CREATED')
-		   AND response IS NOT NULL AND response ->> 'title' = $5
-		   AND created_on > NOW() - make_interval(secs => $6)
-		 ORDER BY created_on, id LIMIT 1`,
-		p.CaseID, p.Requester, p.Kind, p.ExcludeID, p.Title, p.Within.Seconds()))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
-	}
+		 WHERE case_id = $1::uuid AND created_by = $2 AND request_hash = $3 AND id <> $4::uuid
+		   AND status IN ('PENDING', 'GITHUB_CREATED', 'COMPLETED')
+		   AND created_on > $5::timestamptz - make_interval(secs => $6)
+		   AND created_on < $5::timestamptz + make_interval(secs => $6)
+		 ORDER BY created_on, id`,
+		p.CaseID, p.Requester, p.Hash, p.ExcludeID, p.Around, p.Within.Seconds())
 	if err != nil {
-		return nil, fmt.Errorf("find duplicate creation request: %w", err)
+		return nil, fmt.Errorf("find twin creation requests: %w", err)
 	}
-	return &cr, nil
+	defer rows.Close()
+	var out []CreationRequest
+	for rows.Next() {
+		cr, err := scanCreationRequest(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan twin creation request: %w", err)
+		}
+		out = append(out, cr)
+	}
+	return out, rows.Err()
 }
 
 // CompleteServedRequest implements ProductWorkItemRepository.
@@ -545,7 +626,7 @@ func (r *productWorkItemRepo) CompleteServedRequest(ctx context.Context, request
 		UPDATE work_item_creation_request
 		   SET status = 'COMPLETED', work_item_id = $2::uuid, response = $3::jsonb, error = $4,
 		       updated_on = NOW(), updated_by = $5
-		 WHERE id = $1::uuid AND status = 'PENDING'`,
+		 WHERE id = $1::uuid AND status IN ('PENDING', 'GITHUB_CREATED')`,
 		requestID, workItemID, string(response), "served by creation request "+servedBy, actor)
 	if err != nil {
 		return fmt.Errorf("complete served creation request: %w", err)

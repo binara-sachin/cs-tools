@@ -9209,8 +9209,11 @@ paths:
         request files the issue and adds the `patch` case tag but registers no work item
         (kind UNTRACKED_PATCH). The request is idempotent on (case, idempotencyKey): repeating
         it returns the stored result with 200; a different body under the same key is a 409
-        `idempotency_key_reused`. The case must be open, work in progress, waiting on WSO2 or
-        reopened. A GitHub or engineering entity failure is a 502 (or 503 with Retry-After
+        `idempotency_key_reused`. The same request (same case, requester and body) sent under a NEW key
+        within 15 minutes of an earlier one is answered with the earlier one's result (200) when that is
+        finished, or with `request_in_progress` while it runs; it never files a second issue. A request
+        that changed anything, or came later, is a new issue. The case must be open, work in progress,
+        waiting on WSO2 or reopened. A GitHub or engineering entity failure is a 502 (or 503 with Retry-After
         when rate limited) with a generic message.
       operationId: createProductWorkItem
       parameters:
@@ -9267,8 +9270,8 @@ paths:
         "409":
           description: >-
             The case is not in a state that allows filing a GitHub issue, the idempotency key was used for a
-            different request (`idempotency_key_reused`), or another attempt with the key is still running
-            (`request_in_progress`).
+            different request (`idempotency_key_reused`), or another attempt with the key, or with an identical
+            request under another key, is still running (`request_in_progress`).
           content:
             application/json:
               schema:
@@ -10246,10 +10249,13 @@ paths:
 
         A last phase, creations, finishes the create requests of `POST /cases/{id}/product-work-items`
         left unfinished (the answer was lost, or the process died between GitHub and the database) for
-        more than 10 minutes and less than 7 days, at most 20 per call (the cursor continues). It runs the
+        more than 10 minutes and less than 24 hours, at most 20 per call (the cursor continues). It runs the
         create's earlier-issue search (title and footer lines): an issue found is registered exactly as the
-        create would have (work item, links, work note, case tag; `creationsRecovered`), none found marks
-        the request FAILED so it is not looked at again (`creationsAbandoned`). It never creates an issue.
+        create would have (work item, links, work note, case tag; `creationsRecovered`, which also counts a
+        request served by its identical twin), a complete search that finds none marks the request FAILED so
+        it is not looked at again (`creationsAbandoned`). A search that stopped at its page limit or failed
+        (5xx, 429, timeout) leaves the request for the next run (counted in `failed`); a definite error
+        (case or repository mapping gone, issue linked elsewhere) abandons it at once. It never creates an issue.
         Requests made before this phase existed carry no stored request and are not touched.
 
         One call runs at a time (a session advisory lock): a second one gets 409 `reconcile_in_progress`.
@@ -10317,11 +10323,14 @@ paths:
         24 hours through the engineering entity, groups the attempts of one event by `guid`, and for each
         event whose newest attempt (by `deliveredAt`) has a status code outside 200-299 requests ONE
         redelivery of that attempt. Only the events `issues`, `issue_comment` and `projects_v2_item` are
-        considered, and of those only deliveries of a product repository (a repository id stored on a
-        github_issue_link) or a `projects_v2_item`, which carries no repository; deliveries of other
-        repositories (the customer repository sync) are left alone. An event already redelivered 3 times in
-        the window is given up (counted in `failed`). At most 200 redeliveries per call; the rest wait for
-        the next call (counted in `skipped`). A truncated listing is logged and the call goes on with what
+        considered, and of those only deliveries of a product repository (a distinct repository of
+        product_repo_mapping under the hook's organisation, whose GitHub id is resolved through the
+        engineering entity and remembered for 24 hours; one that cannot be resolved is left out of that
+        call) or a `projects_v2_item`, which carries no repository; deliveries of other repositories (the
+        customer repository sync) are left alone. An event already redelivered 3 times in the window is
+        left alone (counted in `givenUp`, not in `failed`). At most 200 redeliveries per call; the rest wait
+        for the next call (counted in `skipped`). The whole call has a 50 second budget; when it runs out
+        the counts so far are answered (no error status). A truncated listing is logged and the call goes on with what
         was returned. A 429 from the engineering entity stops the call and the counts so far are answered
         (no error status); a listing that fails counts 1 in `failed` and the next hook is processed. With no
         hook configured the answer is `{"skipped":"not_configured"}`. One call runs at a time (a session
@@ -46749,10 +46758,10 @@ components:
           description: Portal commands still PENDING that crossed two hours of age since the last report (a durable marker), each reported once. Only in the call that ends a run; 0 otherwise.
         creationsRecovered:
           type: integer
-          description: Unfinished create requests whose GitHub issue was found and registered (the creations phase).
+          description: Unfinished create requests whose GitHub issue was found and registered, or that an identical request under another key had already finished (the creations phase).
         creationsAbandoned:
           type: integer
-          description: Unfinished create requests for which no GitHub issue exists; marked FAILED (the creations phase).
+          description: Unfinished create requests for which no GitHub issue exists (a complete search) or that can never be finished (case or mapping gone); marked FAILED (the creations phase).
         failed:
           type: integer
           description: Boards or issues that could not be processed (the cause is logged; the next run tries again).
@@ -46767,7 +46776,7 @@ components:
           description: Present when the engineering entity answered 429; the call stopped and the caller should wait this long or give up for the day.
     ProductWebhookRedeliveryResponse:
       type: object
-      required: [checked, redelivered, skipped, failed]
+      required: [checked, redelivered, skipped, failed, givenUp]
       properties:
         checked:
           type: integer
@@ -46780,7 +46789,10 @@ components:
           description: Failed events filtered out (other event type, or a repository that is not a product repository) or left for the next call by the cap of 200.
         failed:
           type: integer
-          description: Redelivery calls that errored, listings that failed, and events given up after 3 redeliveries.
+          description: Redelivery calls that errored and hook listings that failed (a scheduler treats a value above 0 as a failed run).
+        givenUp:
+          type: integer
+          description: Events that already had 3 redeliveries and were left alone. Informational; not a failure.
     ProductWebhookRedeliveryNotConfigured:
       type: object
       required: [skipped]

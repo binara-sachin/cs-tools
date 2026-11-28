@@ -25,12 +25,17 @@ import (
 // redelivery call holds, so two calls never run at once.
 const productWebhookRedeliveryLockKey int64 = 0x7064_7264_0000_0001
 
+// MappedProductRepo is the owner and name of a repository product discussions are filed in,
+// as product_repo_mapping spells it (trimmed).
+type MappedProductRepo struct {
+	Owner, Repository string
+}
+
 // ProductWebhookRedeliveryRepository is what the webhook redelivery needs from the
 // database: the product repositories it may touch, and its call lock.
 type ProductWebhookRedeliveryRepository interface {
-	// KnownRepositoryIDs returns the GitHub repository ids learned on product
-	// discussion links.
-	KnownRepositoryIDs(ctx context.Context) (map[int64]bool, error)
+	// ListProductRepositories returns the distinct repositories of product_repo_mapping.
+	ListProductRepositories(ctx context.Context) ([]MappedProductRepo, error)
 	// TryRedeliveryLock takes the session advisory lock; ok is false when another
 	// call holds it. release must be called once when ok is true.
 	TryRedeliveryLock(ctx context.Context) (release func(), ok bool, err error)
@@ -45,21 +50,28 @@ func NewProductWebhookRedeliveryRepository(db *Scoped) ProductWebhookRedeliveryR
 	return &productWebhookRedeliveryRepo{db: db}
 }
 
-// KnownRepositoryIDs implements ProductWebhookRedeliveryRepository.
-func (r *productWebhookRedeliveryRepo) KnownRepositoryIDs(ctx context.Context) (map[int64]bool, error) {
+// ListProductRepositories implements ProductWebhookRedeliveryRepository. Like the reconcile's
+// mapping joins it trims both names and compares them case-insensitively, and does not look at
+// is_active; the spelling returned is one of the rows' own (the engineering entity picks its token
+// by the organisation's name).
+func (r *productWebhookRedeliveryRepo) ListProductRepositories(ctx context.Context) ([]MappedProductRepo, error) {
 	ctx = WithSystemIdentity(ctx)
-	rows, err := r.db.Query(ctx, `SELECT DISTINCT repository_id FROM github_issue_link WHERE repository_id IS NOT NULL`)
+	rows, err := r.db.Query(ctx, `
+		SELECT MIN(btrim(owner)), MIN(btrim(repository)) FROM product_repo_mapping
+		 WHERE btrim(owner) <> '' AND btrim(repository) <> ''
+		 GROUP BY lower(btrim(owner)), lower(btrim(repository))
+		 ORDER BY lower(btrim(owner)), lower(btrim(repository))`)
 	if err != nil {
-		return nil, fmt.Errorf("list known repository ids: %w", err)
+		return nil, fmt.Errorf("list product repositories: %w", err)
 	}
 	defer rows.Close()
-	out := map[int64]bool{}
+	var out []MappedProductRepo
 	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, fmt.Errorf("scan repository id: %w", err)
+		var p MappedProductRepo
+		if err := rows.Scan(&p.Owner, &p.Repository); err != nil {
+			return nil, fmt.Errorf("scan product repository: %w", err)
 		}
-		out[id] = true
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }

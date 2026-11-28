@@ -19,6 +19,8 @@ package service
 import (
 	"context"
 	"log/slog"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
@@ -37,6 +39,11 @@ const (
 	// webhookRedeliveryCap is the most redeliveries one call requests; the rest wait
 	// for the next call.
 	webhookRedeliveryCap = 200
+	// webhookRedeliveryBudget bounds one whole call; the request middleware allows 60 s. When
+	// it is used up the counts so far are answered.
+	webhookRedeliveryBudget = 50 * time.Second
+	// webhookRepositoryIDTTL is how long a resolved repository id is remembered.
+	webhookRepositoryIDTTL = 24 * time.Hour
 )
 
 // ProductWebhookRedeliveryService asks GitHub to deliver again the webhook
@@ -50,20 +57,31 @@ type ProductWebhookRedeliveryService interface {
 type webhookRedeliveryEngineering interface {
 	ListHookDeliveries(ctx context.Context, org string, hookID int64, since time.Time) (engineeringentity.HookDeliveries, error)
 	RedeliverHookDelivery(ctx context.Context, org string, hookID int64, deliveryID string) error
+	GetRepository(ctx context.Context, org, owner, repo string) (engineeringentity.Repository, error)
+}
+
+type cachedRepositoryID struct {
+	id      int64
+	expires time.Time
 }
 
 type productWebhookRedelivery struct {
-	eng   webhookRedeliveryEngineering
-	repo  repository.ProductWebhookRedeliveryRepository
-	hooks []config.WebhookHook
-	now   func() time.Time // overridable in tests
+	eng    webhookRedeliveryEngineering
+	repo   repository.ProductWebhookRedeliveryRepository
+	hooks  []config.WebhookHook
+	now    func() time.Time // overridable in tests
+	budget time.Duration    // overridable in tests
+
+	mu     sync.Mutex
+	repoID map[string]cachedRepositoryID // "owner/repo" (lower case) to its id; resolved ids only
 }
 
 // NewProductWebhookRedeliveryService constructs the service. hooks are the
 // configured organisation webhooks (GIT_INTERNALS_WEBHOOK_HOOKS); none means the
 // call answers "not_configured".
 func NewProductWebhookRedeliveryService(eng webhookRedeliveryEngineering, repo repository.ProductWebhookRedeliveryRepository, hooks []config.WebhookHook) ProductWebhookRedeliveryService {
-	return &productWebhookRedelivery{eng: eng, repo: repo, hooks: hooks, now: time.Now}
+	return &productWebhookRedelivery{eng: eng, repo: repo, hooks: hooks, now: time.Now, budget: webhookRedeliveryBudget,
+		repoID: map[string]cachedRepositoryID{}}
 }
 
 // webhookRedeliveryEvent reports the events the product discussion branch handles.
@@ -75,19 +93,67 @@ func webhookRedeliveryEvent(event string) bool {
 	return false
 }
 
+// productRepositoryIDs resolves the GitHub ids of the product repositories under org: every
+// distinct (owner, repository) of product_repo_mapping whose owner is org, asked of the
+// engineering entity once per 24 hours (a failure is not remembered). A repository that cannot be
+// resolved is logged and left out. limited is true when the engineering entity rate limited the
+// resolution, which then stopped.
+func (s *productWebhookRedelivery) productRepositoryIDs(ctx context.Context, org string, repos []repository.MappedProductRepo) (ids map[int64]bool, limited bool) {
+	ids = map[int64]bool{}
+	for _, r := range repos {
+		if !strings.EqualFold(r.Owner, strings.TrimSpace(org)) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return ids, false
+		}
+		key := strings.ToLower(r.Owner + "/" + r.Repository)
+		s.mu.Lock()
+		c, ok := s.repoID[key]
+		s.mu.Unlock()
+		if ok && s.now().Before(c.expires) {
+			ids[c.id] = true
+			continue
+		}
+		got, err := s.eng.GetRepository(ctx, r.Owner, r.Owner, r.Repository)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ids, false
+			}
+			if _, rl := rateLimited(err); rl {
+				slog.WarnContext(ctx, "webhook redelivery: the engineering entity is rate limiting; stopping", "org", org)
+				return ids, true
+			}
+			slog.WarnContext(ctx, "webhook redelivery: a product repository's id could not be resolved; its deliveries are left alone this call",
+				"repo", key, "err", err)
+			continue
+		}
+		s.mu.Lock()
+		s.repoID[key] = cachedRepositoryID{id: got.ID, expires: s.now().Add(webhookRepositoryIDTTL)}
+		s.mu.Unlock()
+		ids[got.ID] = true
+	}
+	return ids, false
+}
+
 // Redeliver implements ProductWebhookRedeliveryService. For each configured hook it
 // reads the deliveries of the last 24 hours, groups the attempts of one event by
 // guid, and for each guid whose newest attempt failed (status outside 200-299) and
 // that concerns a product repository (or is a project item, which carries no
 // repository) asks GitHub to redeliver that attempt, at most 3 times per event and
-// 200 per call. Deliveries of other repositories (the customer repository sync)
-// are left alone. Only ids, events and status codes are logged.
+// 200 per call. A product repository is one of product_repo_mapping, its id resolved through
+// the engineering entity. Deliveries of other repositories (the customer repository sync)
+// are left alone. The whole call has webhookRedeliveryBudget; what is not reached waits for
+// the next call. Only ids, events and status codes are logged.
 func (s *productWebhookRedelivery) Redeliver(ctx context.Context) (domain.ProductWebhookRedeliveryResponse, error) {
 	var resp domain.ProductWebhookRedeliveryResponse
 	if len(s.hooks) == 0 {
 		resp.NotConfigured = true
 		return resp, nil
 	}
+	parent := ctx
+	ctx, cancel := context.WithTimeout(ctx, s.budget)
+	defer cancel()
 	release, ok, err := s.repo.TryRedeliveryLock(ctx)
 	if err != nil {
 		return resp, err
@@ -96,26 +162,40 @@ func (s *productWebhookRedelivery) Redeliver(ctx context.Context) (domain.Produc
 		return resp, &apierror.ConflictError{Msg: "another webhook redelivery call is running; call again shortly.", Code: apierror.CodeRedeliveryInProgress}
 	}
 	defer release()
-	known, err := s.repo.KnownRepositoryIDs(ctx)
+	repos, err := s.repo.ListProductRepositories(ctx)
 	if err != nil {
+		if ctx.Err() != nil && parent.Err() == nil {
+			return resp, nil // the call's own budget ran out
+		}
 		return resp, err
 	}
 	since := s.now().Add(-webhookRedeliveryWindow)
 	for _, h := range s.hooks {
 		if ctx.Err() != nil {
-			return resp, nil
-		}
-		if s.redeliverHook(ctx, h, since, known, &resp) {
 			break
 		}
+		if s.redeliverHook(ctx, h, since, repos, &resp) {
+			break
+		}
+	}
+	if resp.GivenUp > 0 {
+		slog.WarnContext(parent, "webhook redelivery: events already redelivered the most times were left alone",
+			"givenUp", resp.GivenUp, "maxRedeliveries", webhookRedeliveryMaxAttempts)
+	}
+	if ctx.Err() != nil && parent.Err() == nil {
+		slog.WarnContext(parent, "webhook redelivery: the call's time budget ran out; answering the counts so far",
+			"checked", resp.Checked, "redelivered", resp.Redelivered)
 	}
 	return resp, nil
 }
 
 // redeliverHook works one hook; stop is true after an engineering 429.
-func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.WebhookHook, since time.Time, known map[int64]bool, resp *domain.ProductWebhookRedeliveryResponse) (stop bool) {
+func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.WebhookHook, since time.Time, repos []repository.MappedProductRepo, resp *domain.ProductWebhookRedeliveryResponse) (stop bool) {
 	list, err := s.eng.ListHookDeliveries(ctx, h.Org, h.HookID, since)
 	if err != nil {
+		if ctx.Err() != nil {
+			return true
+		}
 		if _, limited := rateLimited(err); limited {
 			slog.WarnContext(ctx, "webhook redelivery: the engineering entity is rate limiting; stopping", "org", h.Org, "hookId", h.HookID)
 			return true
@@ -128,6 +208,10 @@ func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.W
 		slog.WarnContext(ctx, "webhook redelivery: the delivery listing was truncated; working with what was returned",
 			"org", h.Org, "hookId", h.HookID, "since", since.UTC().Format(time.RFC3339))
 	}
+	allowed, limited := s.productRepositoryIDs(ctx, h.Org, repos)
+	if limited {
+		return true
+	}
 	// Group the attempts by guid, keeping the order the guids first appear in.
 	var order []string
 	byGUID := map[string][]engineeringentity.HookDelivery{}
@@ -139,7 +223,7 @@ func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.W
 	}
 	for _, guid := range order {
 		if ctx.Err() != nil {
-			return false
+			return true
 		}
 		attempts := byGUID[guid]
 		resp.Checked++
@@ -160,14 +244,12 @@ func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.W
 			resp.Skipped++
 			continue
 		}
-		if newest.Event != "projects_v2_item" && (newest.RepositoryID == nil || !known[*newest.RepositoryID]) {
+		if newest.Event != "projects_v2_item" && (newest.RepositoryID == nil || !allowed[*newest.RepositoryID]) {
 			resp.Skipped++
 			continue
 		}
 		if redeliveries >= webhookRedeliveryMaxAttempts {
-			slog.WarnContext(ctx, "webhook redelivery: giving up on an event redelivered too often",
-				"org", h.Org, "hookId", h.HookID, "guid", guid, "event", newest.Event, "statusCode", newest.StatusCode, "redeliveries", redeliveries)
-			resp.Failed++
+			resp.GivenUp++
 			continue
 		}
 		if resp.Redelivered >= webhookRedeliveryCap {
@@ -175,6 +257,9 @@ func (s *productWebhookRedelivery) redeliverHook(ctx context.Context, h config.W
 			continue
 		}
 		if err := s.eng.RedeliverHookDelivery(ctx, h.Org, h.HookID, newest.ID); err != nil {
+			if ctx.Err() != nil {
+				return true
+			}
 			if _, limited := rateLimited(err); limited {
 				slog.WarnContext(ctx, "webhook redelivery: the engineering entity is rate limiting; stopping", "org", h.Org, "hookId", h.HookID)
 				return true

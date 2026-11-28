@@ -456,13 +456,15 @@ type ProductDiscussionContentComment struct {
 // answered as {"skipped":"not_configured"}. Otherwise Checked counts the events
 // (guids) examined, Redelivered the redeliveries requested, Skipped the events
 // filtered out or left for the next call (the cap), Failed the redelivery or
-// listing calls that failed plus the events given up on.
+// listing calls that failed, GivenUp the events that already had the most redeliveries
+// (informational: a scheduler must not treat it as a failed run).
 type ProductWebhookRedeliveryResponse struct {
 	NotConfigured bool `json:"-"`
 	Checked       int  `json:"checked"`
 	Redelivered   int  `json:"redelivered"`
 	Skipped       int  `json:"skipped"`
 	Failed        int  `json:"failed"`
+	GivenUp       int  `json:"givenUp"`
 }
 
 // MarshalJSON writes the not-configured shape or the counts.

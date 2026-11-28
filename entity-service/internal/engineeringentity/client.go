@@ -314,6 +314,25 @@ func issuesBase(org, owner, repo string) string {
 	return "/orgs/" + url.PathEscape(org) + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 }
 
+// Repository is the part of a GitHub repository the entity service reads: its numeric id.
+type Repository struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// GetRepository reads one repository (GET /orgs/{org}/repos/{owner}/{repo}); the asset and content
+// calls pass the owner as the organisation, so does the caller.
+func (c *Client) GetRepository(ctx context.Context, org, owner, repo string) (Repository, error) {
+	var out Repository
+	if err := c.do(ctx, http.MethodGet, issuesBase(org, owner, repo), nil, nil, &out); err != nil {
+		return Repository{}, err
+	}
+	if out.ID <= 0 {
+		return Repository{}, &Error{StatusCode: http.StatusBadGateway, Message: "repository answer has no id"}
+	}
+	return out, nil
+}
+
 // CreateIssue creates a GitHub issue via POST .../issues. The engineering
 // entity answers non-404 failures with a bare 500, so a 5xx here is ambiguous
 // (GitHub may or may not have created the issue); see Error.Definite for the

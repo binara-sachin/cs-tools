@@ -89,7 +89,6 @@ type webhookPayload struct {
 		Login string `json:"login"`
 	} `json:"organization"`
 	Repository struct {
-		ID    int64  `json:"id"`
 		Name  string `json:"name"`
 		Owner struct {
 			Login string `json:"login"`
@@ -235,10 +234,6 @@ func (p *ProductDiscussionDeliveries) Handle(ctx context.Context, d Delivery) (o
 	// failed write leaves none and GitHub's retry runs; a replay of a committed
 	// delivery comes back as repository.ErrDeliverySeen.
 	claim := repository.DeliveryClaim{ID: d.ID, Event: d.Event, Action: wp.Action}
-	if wp.Repository.ID > 0 && (link.RepositoryID == nil || *link.RepositoryID != wp.Repository.ID) {
-		// Learn the repository's id on the link, in the write's own transaction.
-		claim.WorkItemID, claim.RepositoryID = link.WorkItemID, wp.Repository.ID
-	}
 	out, err = run(repository.WithDeliveryClaim(ctx, claim))
 	if err != nil {
 		return Outcome{}, true, err

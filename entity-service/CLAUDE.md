@@ -13320,21 +13320,29 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   that is in flight (no note) is leased 2 minutes, an ambiguous one 60 seconds since its last write
   (`productRequestLease`, `productAmbiguousLease`; 409 `request_in_progress` meanwhile). Only a
   row this attempt inserted or retried after FAILED is ever marked FAILED; a refusal on an
-  inherited PENDING row keeps it PENDING. **A lost answer and a new key:** an unfinished row keeps only the kind and
-  the title (`creationSnapshot`: `{"kind","title"}`) in its `response` column, never the description or any other issue text
-  (the answer replaces it at COMPLETED, an abandoned orphan has it removed, a claim of a FAILED row puts it back; the
-  adoption search's case id and requester are the case's and the row's own). A continued request creates with the CURRENT
-  call's text; the reconcile's recovery only adopts. Before a PENDING row goes to GitHub, `serveFromDuplicate` looks for
-  another unfinished (PENDING or GITHUB_CREATED) row of the same requester (`created_by`), case, kind and stored title
-  created less than 15 minutes ago, claims it under its own key (same lease logic: in flight is 409
-  `request_in_progress`), continues it (search, else create) and answers the new key with its result; the new key's row
-  is stored COMPLETED with the same answer and `work_item_id` (`error` says `served by creation request <id>`, `github_*`
-  stay NULL so the other request's adoption is not blocked). A finished earlier request is never a duplicate. **Orphans:**
-  the reconcile's last phase `creations` (`ProductCreationRecovery`, implemented by this service) takes unfinished rows
-  written over 10 minutes ago and created under 7 days ago, 20 per call: an issue found is registered through
-  `finishCreation` (the create path's own tail), none found marks the row FAILED and drops its snapshot (`AbandonCreation`); it never creates. A recovered
+  inherited PENDING row keeps it PENDING. **Twins (a lost answer and a new key):** an unfinished row keeps only the kind and
+  the title (`creationSnapshot`: `{"kind","title"}`) in its `response` column, never the description or any other issue text; only the
+  reconcile's recovery reads it (to search by title). The answer replaces it at COMPLETED, an abandoned row has it removed, a claim of
+  a FAILED row puts it back. A **twin** is another row of the same case, requester (`created_by`) and `request_hash` (so the same text,
+  type, priority) created within 15 minutes of this one (`productTwinWindow`, either side; a changed request, or one 16 minutes later,
+  is a new issue). Before a PENDING row goes to GitHub (`twinsOf`): a COMPLETED twin answers it (the row is stored COMPLETED with the
+  twin's answer and `work_item_id`, `error` says `served by creation request <id>`, `created` is false); a twin another attempt runs
+  is 409 `request_in_progress` (this row is marked FAILED, or PENDING with a note when it is not its own, so its replay is not held and
+  asks again); otherwise the row runs its own flow, and the earlier-issue search is run even for a fresh key, from the EARLIEST of the
+  row and its twins minus a minute (never a later row's time). An issue recorded by a twin is not adopted: a COMPLETED twin serves the
+  row, a GITHUB_CREATED twin nobody runs is finished here under its own key (`serveHeldByTwin`; nothing is filed) and serves it.
+  One GitHub issue belongs to one row (`RecordGitHubCreated` locks the issue and refuses a second row, `ErrIssueClaimed`). A GITHUB_CREATED
+  row is claimed like a PENDING one (`CreationInFlight`: fresh and no note = a runner holds it for 2 minutes; the user's retry and the
+  reconcile cannot both run its tail), and a failed tail writes a note that frees it at once. A search that stops at `adoptionMaxPages`
+  with a full page is `Truncated`: the user's flow still creates (it can duplicate an issue beyond the limit), the reconcile keeps the row.
+  **Orphans:** the reconcile's last phase `creations` (`ProductCreationRecovery`, implemented by this service) takes unfinished rows
+  written over 10 minutes ago and created under 24 hours ago, 20 per call: an issue found is registered through `finishCreation`
+  (the create path's own tail) or the row is served by its twin; a complete search that finds none marks the row FAILED and drops its
+  snapshot (`AbandonCreation`); a truncated or failed search (5xx, 429, timeout) leaves it for the next run (counted in `failed`); a
+  definite error (case or mapping gone, issue linked elsewhere, no stored title) abandons it at once with the reason in `error` (there
+  is no attempt counter column); it never creates. A recovered
   row has only a title, so its priority, labels and public issue URL come from the issue itself. Counters
-  `creationsRecovered`, `creationsAbandoned`. Footer and labels are in
+  `creationsRecovered` (a row served by its twin counts), `creationsAbandoned`. Footer and labels are in
   `service/product_discussion_github_body.go` (the footer is parsed by workflows in the product
   repositories: keep its seven lines; O19 labels `Type/Patch` only, `Affected/Onboarding`).
   Labels and body match the CSM backend's engineering path byte for byte (priority labels
@@ -13495,11 +13503,14 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     asks GitHub to deliver again the webhook deliveries that failed, since GitHub never retries one by itself. For each
     `GIT_INTERNALS_WEBHOOK_HOOKS` hook it lists the last 24 hours of deliveries through the engineering entity, groups the
     attempts by `guid` and redelivers the newest attempt of each event whose newest attempt is outside 200-299, for the events
-    `issues`, `issue_comment` and `projects_v2_item` and only for a product repository (`github_issue_link.repository_id`, learned
-    from the `repository.id` of any webhook delivery for a linked issue, stored in that delivery's own transaction; the create,
-    manual link and backfill have no repository id at hand and leave it NULL) or a `projects_v2_item`; the customer-repository sync's
-    deliveries are untouched. An event redelivered 3 times is given up (`failed`); at most 200 redeliveries per call. Answers
-    `{checked, redelivered, skipped, failed}` or `{"skipped":"not_configured"}`; a 429 stops with the counts so far; a second
+    `issues`, `issue_comment` and `projects_v2_item` and only for a product repository (a distinct `product_repo_mapping` repository
+    under the hook's organisation, its id resolved up front through the engineering entity's `GET /orgs/{org}/repos/{owner}/{repo}`
+    and kept in memory for 24 hours; a repository that cannot be resolved is logged and left out of that call, failures are not
+    remembered) or a `projects_v2_item`; the customer-repository sync's deliveries are untouched. An event already redelivered 3 times is
+    left alone (`givenUp`, informational, one summary log line); at most 200 redeliveries per call; the whole call has 50 seconds
+    (under the 60 s request timeout) and answers the counts so far when they run out. Answers
+    `{checked, redelivered, skipped, failed, givenUp}` or `{"skipped":"not_configured"}` (`failed` = redelivery calls that errored and
+    listings that failed: a scheduler treats `failed > 0` as a failed run); a 429 stops with the counts so far; a second
     concurrent call gets 409 `redelivery_in_progress` (session advisory lock). Nothing is persisted. The engineering entity's
     GitHub token needs the `admin:org_hook` scope. Driven hourly by csm-scheduled-tasks' `product_discussion_webhook_redelivery`.
   - `POST /product-work-items/backfill` `{owner, repository, dryRun, cursor?, maxIssues?, sinceDays?}` is an operator's
