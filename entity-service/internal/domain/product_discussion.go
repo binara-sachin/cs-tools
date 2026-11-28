@@ -339,7 +339,8 @@ type ProductDiscussionReconcileRequest struct {
 // matched an active link; LinksUpdated the links whose issue fields or board
 // status changed; StatusEventsWritten the board events recorded; NotOnBoard the
 // linked issues of a board's repositories missing from its listing (refreshed from
-// the issue itself); Failed the issues or boards that could not be processed (the
+// the issue itself); CommentsChecked the comments the first-response phase read and
+// FirstResponsesSet the links it gave a first response; Failed the issues or boards that could not be processed (the
 // cause is logged). More is true while work is left: call again with NextCursor.
 // RetryAfterSeconds is set when the engineering entity answered 429: the call
 // stopped, and the caller should wait that long (or give up for the day).
@@ -350,9 +351,7 @@ type ProductDiscussionReconcileResponse struct {
 	StatusEventsWritten int    `json:"statusEventsWritten"`
 	NotOnBoard          int    `json:"notOnBoard"`
 	CommentsChecked     int    `json:"commentsChecked"`
-	CommentsInserted    int    `json:"commentsInserted"`
-	CommentsUpdated     int    `json:"commentsUpdated"`
-	CommentsDeleted     int    `json:"commentsDeleted"`
+	FirstResponsesSet   int    `json:"firstResponsesSet"`
 	Failed              int    `json:"failed"`
 	NextCursor          string `json:"nextCursor"`
 	More                bool   `json:"more"`
@@ -390,7 +389,6 @@ type ProductDiscussionBackfillResponse struct {
 	AlreadyKnown         int    `json:"alreadyKnown"`
 	SkippedPatch         int    `json:"skippedPatch"`
 	SkippedPullRequest   int    `json:"skippedPullRequest"`
-	CommentsWritten      int    `json:"commentsWritten"`
 	StatusEventsWritten  int    `json:"statusEventsWritten"`
 	Failed               int    `json:"failed"`
 	FailedIssueNumbers   []int  `json:"failedIssueNumbers"`

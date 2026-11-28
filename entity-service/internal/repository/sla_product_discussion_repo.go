@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,11 +59,11 @@ type ProductDiscussionSLAFacts struct {
 	// CreatedOn is github_issue_link.github_created_on, falling back to
 	// work_item.created_on: the instant a retroactive clock starts at.
 	CreatedOn time.Time
-	// AcknowledgedOn is the created time of the issue's first comment written on
-	// GitHub (comment_github_ref.origin = 'GITHUB'; a portal comment and its adopted
-	// echo keep origin 'PORTAL') by a login that is not one of the portal's own
-	// accounts; nil when there is none. A comment deleted on GitHub still counts:
-	// a deletion does not un-acknowledge the issue (decision).
+	// AcknowledgedOn is github_issue_link.first_response_on: the created time of the
+	// issue's first qualifying reply (a comment by a login that is not one of the
+	// portal's own accounts and not an echo of a portal comment); nil when there is
+	// none. A comment deleted on GitHub still counts: a deletion does not
+	// un-acknowledge the issue (decision).
 	AcknowledgedOn *time.Time
 }
 
@@ -168,20 +167,6 @@ type pdDB interface {
 type pdQueries struct {
 	db         pdDB
 	workItemID string
-	// botLogins are the portal's own GitHub logins (lower-cased): their comments never
-	// acknowledge an issue.
-	botLogins []string
-}
-
-// lowerLogins lower-cases logins; never nil (the query binds it as text[]).
-func lowerLogins(logins []string) []string {
-	out := make([]string, 0, len(logins))
-	for _, l := range logins {
-		if l = strings.ToLower(strings.TrimSpace(l)); l != "" {
-			out = append(out, l)
-		}
-	}
-	return out
 }
 
 func (q pdQueries) Facts(ctx context.Context) (ProductDiscussionSLAFacts, error) {
@@ -198,13 +183,11 @@ func (q pdQueries) Facts(ctx context.Context) (ProductDiscussionSLAFacts, error)
 		         WHERE e.work_item_id = pd.id AND e.raw_status IS NULL AND e.to_status = 'REOPENED'),
 		       l.github_closed_on, l.github_updated_on,
 		       COALESCE(l.github_created_on, wi.created_on),
-		       (SELECT MIN(c.created_on) FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
-		         WHERE c.work_item_id = pd.id AND r.origin = 'GITHUB'
-		           AND NOT (LOWER(COALESCE(r.author_login, '')) = ANY($2::text[])))
+		       l.first_response_on
 		  FROM product_discussion pd
 		  JOIN work_item wi ON wi.id = pd.id
 		  LEFT JOIN github_issue_link l ON l.work_item_id = pd.id
-		 WHERE pd.id = $1::uuid`, q.workItemID, lowerLogins(q.botLogins)).
+		 WHERE pd.id = $1::uuid`, q.workItemID).
 		Scan(&f.Priority, &f.Category, &state, &f.BoardStatus, &f.BoardWaitsOn, &f.LatestBoardEventOn, &f.LatestReopenEventOn, &f.GitHubClosedOn, &f.GitHubUpdatedOn, &f.CreatedOn, &f.AcknowledgedOn)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductDiscussionSLAFacts{}, ErrProductDiscussionNotFound
@@ -343,7 +326,7 @@ func (q pdQueries) RetireFinishedClocksExcept(ctx context.Context, keepPolicyIDs
 
 // GetProductDiscussionSLAFacts implements ProductDiscussionSLARepository.
 func (r *slaEngineRepo) GetProductDiscussionSLAFacts(ctx context.Context, workItemID string) (ProductDiscussionSLAFacts, error) {
-	return pdQueries{db: r.db, workItemID: workItemID, botLogins: r.pdBotLogins}.Facts(WithSystemIdentity(ctx))
+	return pdQueries{db: r.db, workItemID: workItemID}.Facts(WithSystemIdentity(ctx))
 }
 
 // WithProductDiscussionLock implements ProductDiscussionSLARepository.
@@ -353,16 +336,6 @@ func (r *slaEngineRepo) WithProductDiscussionLock(ctx context.Context, workItemI
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('sla-product-discussion:' || $1::text, 0))`, workItemID); err != nil {
 			return fmt.Errorf("lock product discussion sla: %w", err)
 		}
-		return fn(ctx, pdQueries{db: tx, workItemID: workItemID, botLogins: r.pdBotLogins})
+		return fn(ctx, pdQueries{db: tx, workItemID: workItemID})
 	})
-}
-
-// WithProductDiscussionBotLogins returns r with the portal's own GitHub logins
-// (GIT_INTERNALS_BOT_LOGINS) set: a comment by one of them never acknowledges a product
-// discussion. r is returned unchanged when it is not the Postgres engine repository.
-func WithProductDiscussionBotLogins(r SLAEngineRepository, logins []string) SLAEngineRepository {
-	if e, ok := r.(*slaEngineRepo); ok {
-		e.pdBotLogins = lowerLogins(logins)
-	}
-	return r
 }

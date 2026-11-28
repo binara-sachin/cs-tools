@@ -10146,18 +10146,17 @@ paths:
         to change writes only `last_synced_on` of the links it saw. For an internal service credential
         (a client in M2M_CLIENT_IDS); its caller is csm-scheduled-tasks, hourly.
 
-        A third per-board phase, comments, follows items and missing and mirrors the GitHub comments a
-        missed webhook left out: new comments, edits and, on a daily full pass, deletions. It reads
-        every ACTIVE link of the board's repositories that is open or was closed within 7 days of the
-        run start and has not been comment-synced by this run yet. A pass is incremental, reading
-        comments updated since the link's last comment pass minus 5 minutes, until the last full pass
-        is older than 23 hours; the full pass reads every comment and soft-deletes the GITHUB-origin
-        comments GitHub no longer lists (never a portal comment), and only after every page was read.
-        Comments of the portal's own bot logins are skipped, as the webhook skips them. The link's
-        watermarks (`comments_synced_on`, `comments_full_synced_on`) move to the run start only after
-        all pages were read and written; a failed read changes nothing and counts in `failed`. Each
-        issue is one transaction under its link lock, and the SLA clocks are rebuilt when a comment
-        was written (`commentsChecked`, `commentsInserted`, `commentsUpdated`, `commentsDeleted`).
+        A third per-board phase, first response, follows items and missing. No comment is stored; the
+        phase sets `first_response_on` (the SLA acknowledgement) for the links a missed webhook left
+        without one. It reads every ACTIVE link of the board's repositories that has no first response
+        and is open or was closed within 7 days of the run start, lists the issue's comments oldest
+        first through the engineering entity and applies the earliest reply that is not by one of the
+        portal's own bot logins and not an echo of a portal comment (a comment whose id or body
+        matches a command the portal queued; a pending command it matches is marked delivered). A link
+        with no such reply stays without a first response and is read again by the next run. A read
+        that cannot reach the end (page cap, or the call's whole budget) counts in `failed` and writes
+        nothing. Each applied reply is one transaction under the link lock, and the SLA clocks are
+        rebuilt when a first response was set (`commentsChecked`, `firstResponsesSet`).
 
         One call runs at a time (a session advisory lock): a second one gets 409 `reconcile_in_progress`.
       operationId: reconcileProductWorkItems
@@ -10223,11 +10222,11 @@ paths:
         be a product_repo_mapping row (400 otherwise). Issues considered carry `Origin/CS`: every open
         one, and closed ones closed within `sinceDays` (default 180). Pull requests and issues labelled
         `Type/Patch` or `patch` are skipped. An issue that already has a link only has its missing
-        comments and board events filled in (`alreadyKnown`). A new one is matched to a case by the
+        board events filled in (`alreadyKnown`). A new one is matched to a case by the
         issue body's footer lines `WSO2 case id` (a case's wso2_id) and `Case number`: one line that names
         a case is enough, two must name the same case, none (or two different cases) leaves it unmatched.
-        It is registered as a PRODUCT_DISCUSSION with its comments (origin GITHUB, deduplicated by GitHub
-        comment id) and its history on the product's tracking board; a matched one gets an AFFECTS link
+        It is registered as a PRODUCT_DISCUSSION with its history on the product's tracking board (neither
+        the issue body nor any comment is stored; the first reply, if any, sets `first_response_on`); a matched one gets an AFFECTS link
         with source BACKFILL, an unmatched one none (it shows in the unmatched search). The footer's email
         is stored but never resolved to a user. A dry run writes nothing and reports `wouldCreate*`.
         Each call considers at most `maxIssues` issues and stops early when short of time or on an
@@ -34627,7 +34626,7 @@ components:
         A product discussion. `case`, `linkSource` and `linkedOn` describe the originating link (source CREATION,
         else the earliest active link); they are null for an unmatched issue. `linkedCases` lists every case
         with an active link.
-        `lastActivityOn` is the latest of the GitHub update time, the last comment and the last status event.
+        `lastActivityOn` is the latest of the GitHub update time and the last status event (no comment is stored).
       properties:
         id: {type: string, format: uuid}
         number: {type: string, description: "PD number, e.g. PD0000001."}
@@ -46525,7 +46524,7 @@ components:
           description: The most board items and linked issues one call works on.
     ProductDiscussionReconcileResponse:
       type: object
-      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, commentsInserted, commentsUpdated, commentsDeleted, failed, nextCursor, more]
+      required: [boards, itemsChecked, linksUpdated, statusEventsWritten, notOnBoard, commentsChecked, firstResponsesSet, failed, nextCursor, more]
       properties:
         boards:
           type: integer
@@ -46544,16 +46543,10 @@ components:
           description: Linked issues of a board's repositories the board listing did not show, refreshed from the issue itself.
         commentsChecked:
           type: integer
-          description: GitHub comments the comments phase read (every page of every issue it finished).
-        commentsInserted:
+          description: GitHub comments the first-response phase read (none is stored).
+        firstResponsesSet:
           type: integer
-          description: Comments a missed webhook left out, stored now (an adopted portal comment is not counted).
-        commentsUpdated:
-          type: integer
-          description: Stored comments whose body GitHub changed (an edit history row is written).
-        commentsDeleted:
-          type: integer
-          description: GITHUB-origin comments soft-deleted because a full pass no longer found them on GitHub.
+          description: Links the first-response phase gave a first response (`first_response_on`).
         failed:
           type: integer
           description: Boards or issues that could not be processed (the cause is logged; the next run tries again).
@@ -46595,7 +46588,7 @@ components:
           description: Closed issues count only when closed within this many days; fixed by the first call of a run.
     ProductDiscussionBackfillResponse:
       type: object
-      required: [dryRun, considered, wouldCreateMatched, wouldCreateUnmatched, createdMatched, createdUnmatched, alreadyKnown, skippedPatch, skippedPullRequest, commentsWritten, statusEventsWritten, failed, failedIssueNumbers, nextCursor, more]
+      required: [dryRun, considered, wouldCreateMatched, wouldCreateUnmatched, createdMatched, createdUnmatched, alreadyKnown, skippedPatch, skippedPullRequest, statusEventsWritten, failed, failedIssueNumbers, nextCursor, more]
       properties:
         dryRun:
           type: boolean
@@ -46617,8 +46610,6 @@ components:
         skippedPatch:
           type: integer
         skippedPullRequest:
-          type: integer
-        commentsWritten:
           type: integer
         statusEventsWritten:
           type: integer

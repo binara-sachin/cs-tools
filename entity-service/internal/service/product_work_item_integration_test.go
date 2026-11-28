@@ -173,9 +173,12 @@ func TestProductWorkItemIntegration(t *testing.T) {
 			t.Errorf("body lacks %q: %q", want, body)
 		}
 	}
-	if d := pdDetail(t, pool, resp.WorkItem.ID); d.Description == nil || *d.Description != body || d.IssueInfo == nil ||
-		strOrNil(d.IssueInfo.Product) != "pwi-1.2.3" || strOrNil(d.IssueInfo.ABTTeam) != "PWI CRE Team" || strOrNil(d.IssueInfo.UpdateLevel) != "U7" {
-		t.Errorf("creation must store the body sent to GitHub: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	// The body goes to GitHub only; the footer fields are stored from the request.
+	var descNull bool
+	var abt0, opener *string
+	if err := pool.QueryRow(context.Background(), `SELECT wi.description IS NULL, pd.abt_team, pd.opened_by_email FROM work_item wi JOIN product_discussion pd ON pd.id = wi.id WHERE wi.id = $1::uuid`,
+		resp.WorkItem.ID).Scan(&descNull, &abt0, &opener); err != nil || !descNull || strOrNil(abt0) != "PWI CRE Team" || strOrNil(opener) != pwEmail {
+		t.Errorf("creation must store no body and the footer fields from the request: description IS NULL=%v abt=%s opener=%s err=%v", descNull, strOrNil(abt0), strOrNil(opener), err)
 	}
 	if eng.createCalls[0].owner != "pwi-org" || eng.createCalls[0].repo != "pwi-repo" {
 		t.Errorf("repository = %s/%s", eng.createCalls[0].owner, eng.createCalls[0].repo)

@@ -269,9 +269,6 @@ func TestProductDiscussionLink_RegistersFromGitHub(t *testing.T) {
 		p.OpenedByEmail != "opener@wso2.com" || p.ABTTeam != "Sirius" || p.PublicIssueURL != "https://github.com/o/r/issues/1" {
 		t.Errorf("params = %+v", p)
 	}
-	if p.Description == nil || *p.Description != *e.eng.detail.Body {
-		t.Errorf("description = %v, want the issue body as read", p.Description)
-	}
 	if p.State != "OPEN" || p.GitHubCreatedOn == nil || p.GitHubUpdatedOn == nil || p.GitHubClosedOn != nil {
 		t.Errorf("state/timestamps = %s %v %v %v", p.State, p.GitHubCreatedOn, p.GitHubUpdatedOn, p.GitHubClosedOn)
 	}

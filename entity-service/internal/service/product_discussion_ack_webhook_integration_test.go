@@ -61,7 +61,7 @@ func TestProductDiscussionEffectsIntegration_CommentDeliveryAcknowledgesTheIssue
 	if stage != "ACHIEVED" || end == nil || !end.Equal(time.Date(2026, 11, 17, 5, 22, 37, 0, time.UTC)) || breached {
 		t.Errorf("response clock after the comment: %s end=%v breached=%v", stage, end, breached)
 	}
-	// The same comment again under another delivery id stores nothing and changes nothing.
+	// The same comment again under another delivery id changes nothing.
 	e.ok(svc, created.mutate(t, "pwh-ack-again", func(m map[string]any) {}))
 	if stage2, end2, _ := response(); stage2 != "ACHIEVED" || end2 == nil || !end2.Equal(*end) {
 		t.Errorf("response clock after a duplicate: %s %v", stage2, end2)
@@ -71,9 +71,53 @@ func TestProductDiscussionEffectsIntegration_CommentDeliveryAcknowledgesTheIssue
 	}
 }
 
-// An edit or a delete of a comment this side never saw stores it as a new GitHub comment, which
-// acknowledges the issue like a created delivery does.
-func TestProductDiscussionEffectsIntegration_EditedOrDeletedUnseenCommentAcknowledges(t *testing.T) {
+// A later delivery of an older comment lowers the first response, and the recalculation moves the
+// completed RESPONSE clock back to it.
+func TestProductDiscussionEffectsIntegration_OlderCommentMovesTheAcknowledgementBack(t *testing.T) {
+	e := pwhSeed(t)
+	sla, rule, _ := pieNewEffects(t, e.pool)
+	if _, err := e.pool.Exec(e.ctx, `UPDATE product_discussion SET priority = 'P1' WHERE id = $1::uuid`, e.wi2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.pool.Exec(e.ctx, `UPDATE github_issue_link SET github_created_on = $2 WHERE work_item_id = $1::uuid`, e.wi2, pieCreated); err != nil {
+		t.Fatal(err)
+	}
+	if err := sla.RegisterWorkItemClocks(e.ctx, e.wi2); err != nil {
+		t.Fatal(err)
+	}
+	svc := WithProductDiscussionDeliveries(e.old, NewProductDiscussionDeliveries(repository.NewProductDiscussionSyncRepository(repository.NewScoped(e.pool)), nil).
+		WithInlineFollowUps().WithWorkItemSLA(sla, rule))
+	responseEnd := func() *time.Time {
+		var stage string
+		var end *time.Time
+		if err := e.pool.QueryRow(e.ctx, `
+			SELECT s.stage::TEXT, s.end_on FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
+			 WHERE s.work_item_id = $1::uuid AND sp.target = 'RESPONSE'`, e.wi2).Scan(&stage, &end); err != nil {
+			t.Fatal(err)
+		}
+		if stage != "ACHIEVED" {
+			t.Fatalf("response clock stage = %s, want ACHIEVED", stage)
+		}
+		return end
+	}
+	e.ok(svc, pwhFixture(t, "28")) // 05:22:37Z
+	if end := responseEnd(); end == nil || !end.Equal(time.Date(2026, 11, 17, 5, 22, 37, 0, time.UTC)) {
+		t.Fatalf("response clock end = %v", end)
+	}
+	// A newer comment changes nothing.
+	e.ok(svc, pwhCommentCreated(t, "pwh-ack-newer", 7100000001, "late", "2026-11-17T06:30:00Z"))
+	if end := responseEnd(); !end.Equal(time.Date(2026, 11, 17, 5, 22, 37, 0, time.UTC)) {
+		t.Errorf("a newer comment moved the response clock to %v", end)
+	}
+	// An older one lowers the first response and the clock follows.
+	e.ok(svc, pwhCommentCreated(t, "pwh-ack-older", 7100000002, "early", "2026-11-17T05:10:00Z"))
+	if end := responseEnd(); !end.Equal(time.Date(2026, 11, 17, 5, 10, 0, 0, time.UTC)) {
+		t.Errorf("response clock end = %v, want the older comment's time", end)
+	}
+}
+
+// An edit or a delete of a comment never acknowledges the issue: only a created comment does.
+func TestProductDiscussionEffectsIntegration_EditedOrDeletedCommentDoesNotAcknowledge(t *testing.T) {
 	for _, prefix := range []string{"29", "30"} {
 		t.Run(prefix, func(t *testing.T) {
 			e := pwhSeed(t)
@@ -91,14 +135,13 @@ func TestProductDiscussionEffectsIntegration_EditedOrDeletedUnseenCommentAcknowl
 				WithInlineFollowUps().WithWorkItemSLA(sla, rule))
 			e.ok(svc, pwhFixture(t, prefix))
 			var stage string
-			var end *time.Time
 			if err := e.pool.QueryRow(e.ctx, `
-				SELECT s.stage::TEXT, s.end_on FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
-				 WHERE s.work_item_id = $1::uuid AND sp.target = 'RESPONSE'`, e.wi2).Scan(&stage, &end); err != nil {
+				SELECT s.stage::TEXT FROM sla s JOIN sla_policy sp ON sp.id = s.sla_policy_id
+				 WHERE s.work_item_id = $1::uuid AND sp.target = 'RESPONSE'`, e.wi2).Scan(&stage); err != nil {
 				t.Fatal(err)
 			}
-			if stage != "ACHIEVED" || end == nil || !end.Equal(time.Date(2026, 11, 17, 5, 22, 37, 0, time.UTC)) {
-				t.Errorf("response clock = %s end=%v", stage, end)
+			if stage != "IN_PROGRESS" {
+				t.Errorf("response clock = %s, want IN_PROGRESS: an edit or a delete does not acknowledge", stage)
 			}
 		})
 	}

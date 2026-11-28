@@ -29,7 +29,7 @@ import (
 )
 
 // The product-discussion SLA engine end to end against PostgreSQL with the three
-// policies migration 0307 seeds. Work items, events and clocks are inserted
+// policies migration 0311 seeds (the Acknowledgement/Response and Resolution clocks). Work items, events and clocks are inserted
 // with fixed instants, "now" is injected, and the stored sla rows are asserted
 // exactly. Skipped without ENTITY_TEST_DATABASE_URL.
 
@@ -37,8 +37,8 @@ const pdSLAWorkItemID = "5a1a0000-0000-4000-8000-0000000000a1"
 
 const pdH = 3600.0
 
-// pdBotLogin is the configured portal login of the engine under test (lower case; comments
-// are stored with other cases to prove the match ignores case).
+// pdBotLogin is the portal's own login: a comment by it never becomes the first response
+// (the inbound paths drop it; the comment helper of these tests does the same, ignoring case).
 const pdBotLogin = "portal-bot"
 
 type pdSLAEnv struct {
@@ -62,14 +62,13 @@ func newPDSLAEnv(t *testing.T) *pdSLAEnv {
 	}
 	t.Cleanup(pool.Close)
 	e := &pdSLAEnv{t: t, pool: pool, ctx: repository.WithSystemIdentity(context.Background())}
-	var active, retired int
+	var active int
 	if err := pool.QueryRow(e.ctx, `
-		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0312'),
-		       count(*) FILTER (WHERE NOT is_active AND name IN ('Product Discussion P1', 'Product Discussion P2', 'Product Discussion P3'))
-		  FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name LIKE 'Product Discussion P%'`).Scan(&active, &retired); err != nil || active != 7 || retired != 3 {
-		t.Fatalf("migration 0312 policies not applied (active new %d, retired old %d, err %v)", active, retired, err)
+		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0310')
+		  FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name LIKE 'Product Discussion P%'`).Scan(&active); err != nil || active != 7 {
+		t.Fatalf("the migration's product discussion policies are not applied (active %d, err %v)", active, err)
 	}
-	e.svc = newSLAEngineService(repository.WithProductDiscussionBotLogins(repository.NewSLAEngineRepository(repository.NewScoped(pool), ""), []string{pdBotLogin}), func() time.Time { return e.now })
+	e.svc = newSLAEngineService(repository.NewSLAEngineRepository(repository.NewScoped(pool), ""), func() time.Time { return e.now })
 	e.cleanup()
 	t.Cleanup(e.cleanup)
 	return e
@@ -188,8 +187,8 @@ type pdRow struct {
 }
 
 // rows returns the RESOLUTION-clock rows of the work item, oldest first (the clocks the
-// single-clock tests of migration 0307 were written for; the RESPONSE clocks of migration
-// 0312 are read with allRows).
+// single-clock tests were written for; the RESPONSE clocks of migration
+// 0311 are read with allRows).
 func (e *pdSLAEnv) rows() []pdRow {
 	return e.queryRows(`AND sp.target = 'RESOLUTION'`, `s.created_on, s.id`)
 }
@@ -333,7 +332,7 @@ func TestProductDiscussionSLAIntegration_LifecycleP3_Breach(t *testing.T) {
 	e.mustDeliver(pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdIST(3, 10, 0)))
 	e.mustDeliver(pdBoardEv("RESOLVED", pdIST(9, 22, 0))) // the following Monday 22:00 IST
 	// Business: Mon 11h + Tue-Fri 48h + Mon 12h = 71h; pause Mon 14-21 (7h) + Tue 9-10 (1h) = 8h; consumed 63h of 60h
-	// (P3 Resolution is 60h since migration 0312; it was 48h, resolved Friday, 51h).
+	// (P3 Resolution is 60h).
 	e.onlyRow().check(t, "breached", pdWant{policy: "Product Discussion P3 Resolution", stage: "ACHIEVED", start: created, end: pdTP(pdIST(9, 22, 0)),
 		pause: 20 * pdH, bpause: 8 * pdH, elapsed: 63 * pdH, remaining: 0, pct: 63.0 / 60 * 100, breached: true})
 }

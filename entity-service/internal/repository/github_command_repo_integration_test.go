@@ -359,12 +359,12 @@ func TestGitHubCommandRepo_PortalCommentAdoptAndSetID(t *testing.T) {
 	// Two identical comments, oldest adopted first; a different body and another
 	// item match nothing; the same GitHub comment is not adopted twice.
 	b := post(wi, "first", "key-b")
-	adopt := func(workItem, body string, id int64) string {
+	adopt := func(workItem, body string, id int64) bool {
 		t.Helper()
-		var got string
+		var got bool
 		err := e.db.InTx(e.ctx, func(tx pgx.Tx) error {
 			var err error
-			got, err = repository.AdoptPendingPortalComment(e.ctx, tx, workItem, body, id, "ann-gh", nil)
+			got, err = repository.AdoptPendingPortalCommand(e.ctx, tx, workItem, body, id)
 			return err
 		})
 		if err != nil {
@@ -372,27 +372,27 @@ func TestGitHubCommandRepo_PortalCommentAdoptAndSetID(t *testing.T) {
 		}
 		return got
 	}
-	if got := adopt(wi, "**Ann** (CS) wrote:\n\nother text", 9001); got != "" {
-		t.Errorf("a different body adopted %s", got)
+	if adopt(wi, "**Ann** (CS) wrote:\n\nother text", 9001) {
+		t.Errorf("a different body adopted a command")
 	}
-	if got := adopt(other, "**Ann** (CS) wrote:\n\nfirst", 9002); got != "" {
-		t.Errorf("another work item adopted %s", got)
+	if adopt(other, "**Ann** (CS) wrote:\n\nfirst", 9002) {
+		t.Errorf("another work item adopted a command")
 	}
 	body := "**Ann** (CS) wrote:\n\nfirst"
-	if got := adopt(wi, body, 9003); got != a.Comment.ID {
-		t.Fatalf("first adopt = %q, want the oldest %s", got, a.Comment.ID)
+	if !adopt(wi, body, 9003) {
+		t.Fatalf("first adopt matched nothing")
 	}
-	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || author_login FROM comment_github_ref WHERE comment_id = $1::uuid`, a.Comment.ID); o != "9003/ann-gh" {
-		t.Errorf("adopted ref = %s", o)
+	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || status FROM github_command WHERE comment_id = $1::uuid`, a.Comment.ID); o != "9003/DELIVERED" {
+		t.Errorf("the oldest command after the first adopt = %s, want 9003/DELIVERED", o)
 	}
-	if st := e.scalar(t, `SELECT status FROM github_command WHERE comment_id = $1::uuid`, a.Comment.ID); st != "DELIVERED" {
-		t.Errorf("an adopted comment's command is %s, want DELIVERED", st)
+	if !adopt(wi, body, 9004) {
+		t.Fatalf("second adopt matched nothing")
 	}
-	if got := adopt(wi, body, 9004); got != b.Comment.ID {
-		t.Fatalf("second adopt = %q, want %s", got, b.Comment.ID)
+	if o := e.scalar(t, `SELECT github_comment_id::text || '/' || status FROM github_command WHERE comment_id = $1::uuid`, b.Comment.ID); o != "9004/DELIVERED" {
+		t.Errorf("the second command after the second adopt = %s", o)
 	}
-	if got := adopt(wi, body, 9005); got != "" {
-		t.Errorf("third adopt = %q, want none left", got)
+	if adopt(wi, body, 9005) {
+		t.Errorf("third adopt matched a command, want none left")
 	}
 
 	// SetPortalCommentGitHubID: only while NULL.
@@ -513,9 +513,9 @@ func TestGitHubCommandRepo_WriteBackReadsAndAdoptionDeliversFailed(t *testing.T)
 	// A FAILED command is delivered by adoption (GitHub has the comment).
 	e.exec(t, `UPDATE github_command SET status = 'FAILED', last_error = 'x' WHERE id = $1::uuid`, res.Command.ID)
 	err = e.db.InTx(e.ctx, func(tx pgx.Tx) error {
-		got, err := repository.AdoptPendingPortalComment(e.ctx, tx, wi, "B", 31337, "bot", nil)
-		if got != res.Comment.ID {
-			t.Errorf("adopted %q", got)
+		got, err := repository.AdoptPendingPortalCommand(e.ctx, tx, wi, "B", 31337)
+		if !got {
+			t.Errorf("a FAILED command was not adopted")
 		}
 		return err
 	})

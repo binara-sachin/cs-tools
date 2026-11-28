@@ -750,44 +750,46 @@ func (r *githubCommandRepo) SetPortalCommentGitHubID(ctx context.Context, commen
 	return set, err
 }
 
-// AdoptPendingPortalComment gives a GitHub comment that echoes a portal comment
-// the portal comment's ref (contract section 5): the oldest PORTAL ref with no
-// GitHub id, on workItemID, whose ADD_COMMENT command carries body (line endings
-// compared as LF). It also marks that command DELIVERED when it is PENDING or
-// FAILED. It returns the adopted comment id, or "" when nothing matches. It waits
-// for a row a worker is setting, then (the id now set) matches nothing.
-func AdoptPendingPortalComment(ctx context.Context, tx pgx.Tx, workItemID, body string, githubCommentID int64, authorLogin string, updatedOn *time.Time) (string, error) {
-	var id string
-	err := tx.QueryRow(ctx, `
-		UPDATE comment_github_ref ref
-		   SET github_comment_id = $3, author_login = NULLIF($4, ''), github_updated_on = $5
-		 WHERE ref.comment_id = (
-		        SELECT r.comment_id
-		          FROM comment_github_ref r
-		          JOIN comment c ON c.id = r.comment_id
-		          JOIN github_command g ON g.comment_id = c.id AND g.kind = 'ADD_COMMENT'
-		         WHERE r.origin = 'PORTAL' AND r.github_comment_id IS NULL AND r.deleted_on IS NULL
-		           AND c.work_item_id = $1::uuid AND c.deleted_at IS NULL
-		           AND replace(g.payload->>'body', E'\r\n', E'\n') = replace($2::text, E'\r\n', E'\n')
-		         ORDER BY c.created_on, c.id
-		         LIMIT 1
-		           FOR UPDATE OF r)
-		   AND ref.github_comment_id IS NULL
-		RETURNING ref.comment_id::TEXT`, workItemID, body, githubCommentID, authorLogin, updatedOn).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+// PortalCommandEchoByID reports whether some github_command of workItemID already
+// carries githubCommentID: the comment is the portal's own, posted by the worker.
+func PortalCommandEchoByID(ctx context.Context, tx pgx.Tx, workItemID string, githubCommentID int64) (bool, error) {
+	var ok bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM github_command WHERE work_item_id = $1::uuid AND github_comment_id = $2)`,
+		workItemID, githubCommentID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("github command: look up comment echo: %w", err)
 	}
-	if err != nil {
-		return "", fmt.Errorf("github command: adopt portal comment: %w", err)
+	return ok, nil
+}
+
+// AdoptPendingPortalCommand records a GitHub comment that echoes a portal comment
+// (contract section 5): the oldest ADD_COMMENT command of workItemID that is
+// PENDING (or FAILED: GitHub has the comment, so a retry would post it twice) and
+// whose payload body equals body (line endings compared as LF) is marked
+// DELIVERED and gets githubCommentID. It reports whether a command was adopted.
+// It waits for a row a worker is updating, then (the row no longer pending)
+// matches nothing.
+func AdoptPendingPortalCommand(ctx context.Context, tx pgx.Tx, workItemID, body string, githubCommentID int64) (bool, error) {
+	// A stored payload never holds a NUL, and the database refuses one as text: such a
+	// body cannot be a portal comment's echo.
+	if strings.ContainsRune(body, 0) {
+		return false, nil
 	}
-	// GitHub has the comment: a retry of its command would post it twice.
-	if _, err := tx.Exec(ctx, `
+	tag, err := tx.Exec(ctx, `
 		UPDATE github_command
-		   SET status = 'DELIVERED', delivered_on = NOW(), updated_on = NOW(), last_error = NULL
-		 WHERE comment_id = $1::uuid AND kind = 'ADD_COMMENT' AND status IN ('PENDING', 'FAILED')`, id); err != nil {
-		return "", fmt.Errorf("github command: mark adopted command delivered: %w", err)
+		   SET status = 'DELIVERED', github_comment_id = $3, delivered_on = NOW(), updated_on = NOW(), last_error = NULL
+		 WHERE id = (SELECT g.id
+		               FROM github_command g
+		              WHERE g.work_item_id = $1::uuid AND g.kind = 'ADD_COMMENT' AND g.status IN ('PENDING', 'FAILED')
+		                AND replace(g.payload->>'body', E'\r\n', E'\n') = replace($2::text, E'\r\n', E'\n')
+		              ORDER BY g.created_on, g.id
+		              LIMIT 1
+		                FOR UPDATE)
+		   AND status IN ('PENDING', 'FAILED')`, workItemID, body, githubCommentID)
+	if err != nil {
+		return false, fmt.Errorf("github command: adopt portal command: %w", err)
 	}
-	return id, nil
+	return tag.RowsAffected() == 1, nil
 }
 
 // LinkForCommand implements GitHubCommandRepository.

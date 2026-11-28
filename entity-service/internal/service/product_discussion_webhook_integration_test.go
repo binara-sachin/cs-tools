@@ -466,92 +466,133 @@ func TestProductDiscussionWebhookIntegration_IssueAndBoardLifecycle(t *testing.T
 	}
 }
 
+// pwhFirstResponse reads a link's first-response and content-changed columns.
+func (e *pwhEnv) firstResponse(wi string) (on *time.Time, by *string, changed *time.Time) {
+	e.t.Helper()
+	if err := e.pool.QueryRow(e.ctx, `SELECT first_response_on, first_response_by, content_changed_on FROM github_issue_link WHERE work_item_id = $1::uuid`, wi).
+		Scan(&on, &by, &changed); err != nil {
+		e.t.Fatal(err)
+	}
+	return on, by, changed
+}
+
+// clearContentChanged resets content_changed_on so the next stamp is seen.
+func (e *pwhEnv) clearContentChanged(wi string) {
+	e.t.Helper()
+	if _, err := e.pool.Exec(e.ctx, `UPDATE github_issue_link SET content_changed_on = NULL WHERE work_item_id = $1::uuid`, wi); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+// noContent fails when a comment row or a stored description exists for the work item.
+func (e *pwhEnv) noContent(wi string) {
+	e.t.Helper()
+	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, wi); n != 0 {
+		e.t.Errorf("comments = %d, want none: no GitHub content is stored", n)
+	}
+	if n := e.count(`SELECT count(*) FROM work_item WHERE id = $1::uuid AND description IS NOT NULL`, wi); n != 0 {
+		e.t.Error("work_item.description is set, want NULL")
+	}
+}
+
+// pwhCommentCreated is fixture 28's comment (id 6939407244 by test-user, created
+// 2026-11-17T05:22:37Z) with its own id, author and time.
+func pwhCommentCreated(t *testing.T, id string, commentID int64, login, createdAt string) pwhDelivery {
+	return pwhFixture(t, "28").mutate(t, id, func(m map[string]any) {
+		c := m["comment"].(map[string]any)
+		c["id"], c["created_at"], c["updated_at"] = commentID, createdAt, createdAt
+		c["user"].(map[string]any)["login"] = login
+	})
+}
+
 func TestProductDiscussionWebhookIntegration_Comments(t *testing.T) {
 	e := pwhSeed(t)
 	svc := e.front(e.old)
 	queueBefore := e.count(`SELECT count(*) FROM github_outbound_queue`)
 
+	// A created comment stores nothing; it sets the first response and stamps content_changed_on.
 	created := pwhFixture(t, "28")
-	e.ok(svc, created)
-	var cid, typ, by string
-	var content *string
-	err := e.pool.QueryRow(e.ctx, `SELECT c.id::TEXT, c.type::TEXT, c.created_by, c.content FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
-		WHERE r.github_comment_id = 6939407244 AND r.origin = 'GITHUB' AND r.author_login = 'test-user' AND c.work_item_id = $1::uuid`, e.wi2).Scan(&cid, &typ, &by, &content)
-	if err != nil {
-		t.Fatalf("mirrored comment: %v", err)
+	if out := e.ok(svc, created); out.Action != "product_discussion_comment_created" || out.Skipped != "" || !e.claimed(created.ID) {
+		t.Fatalf("created = %+v claimed=%v", out, e.claimed(created.ID))
 	}
-	if typ != "WORK_NOTE" || by != "test-user" || content == nil || *content == "" {
-		t.Errorf("comment = %s %s %v", typ, by, content)
+	t1 := time.Date(2026, 11, 17, 5, 22, 37, 0, time.UTC)
+	on, by, changed := e.firstResponse(e.wi2)
+	if on == nil || !on.Equal(t1) || by == nil || *by != "test-user" || changed == nil {
+		t.Fatalf("after the created comment: first_response_on=%v by=%v content_changed_on=%v", on, by, changed)
 	}
+	e.noContent(e.wi2)
 	if n := e.count(`SELECT count(*) FROM github_outbound_queue`); n != queueBefore {
-		t.Errorf("mirroring a comment queued %d outbound rows", n-queueBefore)
+		t.Errorf("a comment delivery queued %d outbound rows", n-queueBefore)
 	}
-	// The same GitHub comment again under another delivery id is not a second comment.
-	e.ok(svc, created.mutate(t, "pwh-created-again", func(m map[string]any) {}))
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi2); n != 1 {
-		t.Errorf("comments = %d, want 1", n)
-	}
-	// It is in the product discussion conversation read model.
-	d, err := repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi2)
-	if err != nil || len(d.Conversation) != 1 || d.Conversation[0].AuthorLogin == nil || *d.Conversation[0].AuthorLogin != "test-user" ||
-		d.Conversation[0].Author != "test-user" || d.Conversation[0].Origin == nil || *d.Conversation[0].Origin != "GITHUB" {
-		t.Fatalf("conversation = %+v %v", d.Conversation, err)
-	}
-	if d.Conversation[0].LastEditedOn != nil {
-		t.Errorf("a new comment must not be marked edited: %v", d.Conversation[0].LastEditedOn)
+	// The other issue is untouched.
+	if on, _, changed := e.firstResponse(e.wi1); on != nil || changed != nil {
+		t.Errorf("another issue's link moved: %v %v", on, changed)
 	}
 
-	// Edited with the same text changes nothing; with new text it updates and keeps the old.
-	e.ok(svc, pwhFixture(t, "29"))
-	if n := e.count(`SELECT count(*) FROM comment_edit_history WHERE comment_id = $1::uuid`, cid); n != 0 {
-		t.Errorf("unchanged edit wrote history: %d", n)
+	// The same delivery again is refused as seen; the same comment under another delivery id
+	// changes nothing.
+	if _, err := e.send(svc, created); !errors.Is(err, repository.ErrDeliverySeen) {
+		t.Errorf("replay = %v, want ErrDeliverySeen", err)
 	}
-	e.ok(svc, pwhFixture(t, "29").mutate(t, "pwh-edited", func(m map[string]any) {
-		m["comment"].(map[string]any)["body"] = "rewritten"
-		m["comment"].(map[string]any)["updated_at"] = "2026-11-17T09:00:00Z"
-		m["sender"].(map[string]any)["login"] = "editor-login"
-	}))
-	if n := e.count(`SELECT count(*) FROM comment WHERE id = $1::uuid AND content = 'rewritten' AND last_edited_at IS NOT NULL`, cid); n != 1 {
-		t.Error("the edit did not update the comment")
+	e.ok(svc, created.mutate(t, "pwh-created-again", func(m map[string]any) {}))
+	if on2, by2, _ := e.firstResponse(e.wi2); !on2.Equal(t1) || *by2 != "test-user" {
+		t.Errorf("a repeated comment moved the first response: %v %v", on2, *by2)
 	}
-	if d, err = repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi2); err != nil || len(d.Conversation) != 1 || d.Conversation[0].LastEditedOn == nil {
-		t.Errorf("an edited comment must carry lastEditedOn: %+v %v", d.Conversation, err)
+
+	// A newer comment does not change it; an older one lowers it (and its author follows).
+	e.ok(svc, pwhCommentCreated(t, "pwh-newer", 7000000001, "newer-login", "2026-11-17T06:00:00Z"))
+	if on2, by2, _ := e.firstResponse(e.wi2); !on2.Equal(t1) || *by2 != "test-user" {
+		t.Errorf("a newer comment moved the first response: %v %v", on2, *by2)
 	}
-	if n := e.count(`SELECT count(*) FROM comment_edit_history WHERE comment_id = $1::uuid AND body = $2`, cid, *content); n != 1 {
-		t.Error("the previous text was not kept")
+	tOlder := time.Date(2026, 11, 17, 5, 0, 0, 0, time.UTC)
+	e.ok(svc, pwhCommentCreated(t, "pwh-older", 7000000002, "older-login", "2026-11-17T05:00:00Z"))
+	if on2, by2, _ := e.firstResponse(e.wi2); !on2.Equal(tOlder) || *by2 != "older-login" {
+		t.Errorf("an older comment did not lower the first response: %v %v", on2, *by2)
 	}
-	if n := e.count(`SELECT count(*) FROM comment_edit_history WHERE comment_id = $1::uuid AND edited_by = 'editor-login'`, cid); n != 1 {
-		t.Error("edited_by should be the delivery's sender, not the comment's author")
+
+	// Edited and deleted stamp content_changed_on and never move the first response, even
+	// for a comment this side never saw.
+	for _, d := range []pwhDelivery{
+		pwhFixture(t, "29"), pwhFixture(t, "30"),
+		pwhFixture(t, "29").mutate(t, "pwh-unseen", func(m map[string]any) {
+			c := m["comment"].(map[string]any)
+			c["id"], c["body"], c["created_at"] = 7000000009, "never seen", "2026-11-16T00:00:00Z"
+		}),
+	} {
+		e.clearContentChanged(e.wi2)
+		if out := e.ok(svc, d); out.Skipped != "" {
+			t.Errorf("%s: %+v", d.ID, out)
+		}
+		on2, by2, changed := e.firstResponse(e.wi2)
+		if changed == nil || !on2.Equal(tOlder) || *by2 != "older-login" {
+			t.Errorf("%s: first_response_on=%v by=%v content_changed_on=%v", d.ID, on2, *by2, changed)
+		}
 	}
-	// Deleted: soft-deleted on both tables and gone from the conversation.
-	e.ok(svc, pwhFixture(t, "30"))
-	if n := e.count(`SELECT count(*) FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id WHERE c.id = $1::uuid AND c.deleted_at IS NOT NULL AND r.deleted_on IS NOT NULL`, cid); n != 1 {
-		t.Error("the comment was not soft-deleted")
-	}
-	if d, _ = repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi2); len(d.Conversation) != 0 {
-		t.Errorf("deleted comment still in the conversation: %+v", d.Conversation)
-	}
-	if n := e.count(`SELECT count(*) FROM github_outbound_queue`); n != queueBefore {
-		t.Errorf("comment events queued %d outbound rows", n-queueBefore)
-	}
-	// An edit of a comment never seen is recorded as it reads now.
-	e.ok(svc, pwhFixture(t, "29").mutate(t, "pwh-unseen", func(m map[string]any) {
-		m["comment"].(map[string]any)["id"] = 7000000001
-		m["comment"].(map[string]any)["body"] = "never seen"
-	}))
-	if n := e.count(`SELECT count(*) FROM comment_github_ref WHERE github_comment_id = 7000000001`); n != 1 {
-		t.Error("an unseen edited comment was not recorded")
-	}
+	e.noContent(e.wi2)
 }
 
 func TestProductDiscussionWebhookIntegration_BotLoginsAndAutomation(t *testing.T) {
 	e := pwhSeed(t)
 	svc := e.front(e.old, "test-user", "github-project-automation[bot]")
 
-	// The listed bot's comment is dropped, unclaimed.
+	// A comment sent by a listed bot is skipped and unclaimed, and counts for nothing, but it
+	// still changed the issue's content.
 	c := pwhFixture(t, "08")
-	if out := e.ok(svc, c); out.Skipped == "" || e.claimed(c.ID) || e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi1) != 0 {
-		t.Errorf("bot comment: %+v", out)
+	for _, a := range []string{"created", "edited", "deleted"} {
+		e.clearContentChanged(e.wi1)
+		d := c.mutate(t, "pwh-bot-"+a, func(m map[string]any) { m["action"] = a })
+		if out := e.ok(svc, d); out.Skipped == "" || e.claimed(d.ID) {
+			t.Errorf("bot comment %s: %+v", a, out)
+		}
+		if on, _, changed := e.firstResponse(e.wi1); on != nil || changed == nil {
+			t.Errorf("bot comment %s: first_response_on=%v content_changed_on=%v", a, on, changed)
+		}
+	}
+	e.noContent(e.wi1)
+	// A human sender whose comment is authored by a listed bot is no reply either.
+	e.ok(svc, c.mutate(t, "pwh-bot-author", func(m map[string]any) { m["sender"].(map[string]any)["login"] = "a-human" }))
+	if on, _, _ := e.firstResponse(e.wi1); on != nil {
+		t.Errorf("a bot-authored comment set first_response_on=%v", on)
 	}
 	// The project automation account is never ignored, even listed: its board event
 	// and its comment are both applied.
@@ -561,14 +602,64 @@ func TestProductDiscussionWebhookIntegration_BotLoginsAndAutomation(t *testing.T
 	}
 	e.ok(svc, c.mutate(t, "pwh-automation-comment", func(m map[string]any) {
 		m["sender"].(map[string]any)["login"] = "github-project-automation[bot]"
+		m["comment"].(map[string]any)["user"].(map[string]any)["login"] = "github-project-automation[bot]"
 	}))
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi1); n != 1 {
-		t.Errorf("the automation's comment was ignored: %d", n)
+	if on, by, _ := e.firstResponse(e.wi1); on == nil || by == nil || *by != "github-project-automation[bot]" {
+		t.Errorf("the automation's comment was ignored: %v %v", on, by)
 	}
 	// The bot's issue events (labels, close) are not comment loops and are applied.
 	e.ok(svc, pwhFixture(t, "19"))
 	if l := e.link(e.wi1); l.State != "CLOSED" {
 		t.Errorf("an issues event from a listed login was ignored: %+v", l)
+	}
+}
+
+// failingSyncRepo is the real repository with seams to inject a failure.
+type failingSyncRepo struct {
+	repository.ProductDiscussionSyncRepository
+	lookupErr error
+	// ghost makes a link lookup answer with a work item that does not exist, so the write fails
+	// after the delivery's claim was inserted.
+	ghost bool
+}
+
+func (r failingSyncRepo) LinkByIssue(ctx context.Context, owner, repo string, n int) (*repository.LinkedIssue, error) {
+	if r.lookupErr != nil {
+		return nil, r.lookupErr
+	}
+	l, err := r.ProductDiscussionSyncRepository.LinkByIssue(ctx, owner, repo, n)
+	if r.ghost && l != nil {
+		l.WorkItemID = "00000000-0000-4000-8000-00000000dead"
+	}
+	return l, err
+}
+
+func (e *pwhEnv) frontWith(repo repository.ProductDiscussionSyncRepository, old GithubSyncService, bots ...string) GithubSyncService {
+	return WithProductDiscussionDeliveries(old, NewProductDiscussionDeliveries(repo, bots))
+}
+
+// A database error while looking up the link is an error (500), not "not linked": the
+// delivery is not handed to the customer path and not claimed.
+func TestProductDiscussionWebhookIntegration_LinkLookupFailureIsAnError(t *testing.T) {
+	e := pwhSeed(t)
+	real := repository.NewProductDiscussionSyncRepository(repository.NewScoped(e.pool))
+	old := &pwhOld{}
+	svc := e.frontWith(failingSyncRepo{ProductDiscussionSyncRepository: real, lookupErr: errors.New("connection refused")}, old)
+	for _, d := range []pwhDelivery{pwhFixture(t, "08"), pwhFixture(t, "02")} {
+		if out, err := e.send(svc, d); err == nil {
+			t.Errorf("%s: a failed lookup answered %+v, want an error", d.ID, out)
+		}
+		if e.claimed(d.ID) {
+			t.Errorf("%s: a failed lookup claimed the delivery", d.ID)
+		}
+	}
+	if len(old.got) != 0 {
+		t.Errorf("a failed lookup sent %d deliveries to the customer path", len(old.got))
+	}
+	// A genuine "no such link" still goes to the old path.
+	moved := pwhFixture(t, "08").mutate(t, "pwh-nolink", func(m map[string]any) { m["issue"].(map[string]any)["number"] = 99 })
+	if out, err := e.send(e.frontWith(failingSyncRepo{ProductDiscussionSyncRepository: real}, old), moved); err != nil || out.Action != "old_path" {
+		t.Errorf("no link: %+v %v", out, err)
 	}
 }
 
@@ -622,20 +713,22 @@ func TestProductDiscussionWebhookIntegration_UnlinkedTakesTheOldPath(t *testing.
 	}
 	// The claim is part of the write: a failed write leaves none, so GitHub's retry
 	// (same delivery id) runs, and a replay after that is the seen outcome.
-	bad := pwhFixture(t, "08").mutate(t, "pwh-retry", func(m map[string]any) { m["comment"].(map[string]any)["body"] = "a\u0000b" })
-	if _, err := e.send(e.front(&pwhOld{}), bad); err == nil || e.claimed("pwh-retry") {
+	bad := pwhFixture(t, "08").mutate(t, "pwh-retry", func(m map[string]any) { m["comment"].(map[string]any)["body"] = "x" })
+	ghost := failingSyncRepo{ProductDiscussionSyncRepository: repository.NewProductDiscussionSyncRepository(repository.NewScoped(e.pool)), ghost: true}
+	if _, err := e.send(e.frontWith(ghost, &pwhOld{}), bad); err == nil || e.claimed("pwh-retry") {
 		t.Fatalf("failed write: err=%v claimed=%v", err, e.claimed("pwh-retry"))
 	}
-	good := bad.mutate(t, "pwh-retry", func(m map[string]any) { m["comment"].(map[string]any)["body"] = "fine" })
+	good := bad
 	if out := e.ok(e.front(&pwhOld{}), good); out.Action != "product_discussion_comment_created" || !e.claimed("pwh-retry") {
 		t.Errorf("retry: %+v", out)
 	}
 	if _, err := e.send(e.front(&pwhOld{}), good); !errors.Is(err, repository.ErrDeliverySeen) {
 		t.Errorf("replay after the retry = %v, want ErrDeliverySeen", err)
 	}
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi1); n != 1 {
-		t.Errorf("comments = %d, want 1", n)
+	if on, _, _ := e.firstResponse(e.wi1); on == nil {
+		t.Error("the retried comment did not set the first response")
 	}
+	e.noContent(e.wi1)
 }
 
 func (d pwhDelivery) withEvent(ev string) pwhDelivery { d.Event = ev; return d }
@@ -677,29 +770,25 @@ func TestProductDiscussionWebhookIntegration_SameSecondDeliveryCannotReopenAClos
 	}
 }
 
-func TestProductDiscussionWebhookIntegration_DeleteBeforeCreateLeavesATombstone(t *testing.T) {
+// A delete that arrives before its create stores nothing; the create that follows still
+// counts as the reply it was (a reply deleted later still counts).
+func TestProductDiscussionWebhookIntegration_DeleteBeforeCreateStillCounts(t *testing.T) {
 	e := pwhSeed(t)
 	svc := e.front(e.old)
 	deleted := pwhFixture(t, "30")
 	if out := e.ok(svc, deleted); out.Action != "product_discussion_comment_deleted" || out.Skipped != "" {
 		t.Fatalf("delete of an unknown comment = %+v", out)
 	}
-	if n := e.count(`SELECT count(*) FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
-		WHERE r.github_comment_id = 6939407244 AND c.work_item_id = $1::uuid AND c.deleted_at IS NOT NULL AND r.deleted_on IS NOT NULL
-		AND c.content IS NOT NULL AND c.content <> ''`, e.wi2); n != 1 {
-		t.Fatal("no tombstone for the deleted comment")
+	if on, _, changed := e.firstResponse(e.wi2); on != nil || changed == nil {
+		t.Fatalf("after the delete: first_response_on=%v content_changed_on=%v", on, changed)
 	}
-	// The created delivery that arrives after it is skipped.
-	if out := e.ok(svc, pwhFixture(t, "28")); out.Skipped == "" {
-		t.Errorf("late created = %+v, want skipped", out)
+	if out := e.ok(svc, pwhFixture(t, "28")); out.Action != "product_discussion_comment_created" {
+		t.Errorf("late created = %+v", out)
 	}
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi2); n != 1 {
-		t.Errorf("comments = %d, want the tombstone only", n)
+	if on, _, _ := e.firstResponse(e.wi2); on == nil {
+		t.Error("a reply created after its deletion was seen does not count")
 	}
-	d, err := repository.NewProductDiscussionRepository(repository.NewScoped(e.pool)).GetDetail(e.ctx, e.wi2)
-	if err != nil || len(d.Conversation) != 0 {
-		t.Errorf("a tombstone shows in the conversation: %+v %v", d.Conversation, err)
-	}
+	e.noContent(e.wi2)
 }
 
 func TestProductDiscussionWebhookIntegration_OutOfOrderMoveKeepsItsOwnFromStatus(t *testing.T) {
@@ -786,55 +875,45 @@ func strOrNil(p *string) string {
 	return *p
 }
 
-// The issue body follows the issue's deliveries: a string replaces it, null (GitHub's
-// empty body) clears it, and a delivery without the key leaves it alone.
-func TestProductDiscussionWebhookIntegration_Description(t *testing.T) {
+// No issue body is stored: whatever an issues delivery carries, the description stays NULL, and
+// only an "edited" delivery stamps content_changed_on.
+func TestProductDiscussionWebhookIntegration_NoBodyIsStoredAndEditedStampsContentChanged(t *testing.T) {
 	e := pwhSeed(t)
 	svc := e.front(e.old)
 	base := pwhFixture(t, "02")
-	send := func(id, updatedAt string, edit func(issue map[string]any)) {
-		t.Helper()
-		e.ok(svc, base.mutate(t, id, func(m map[string]any) {
-			m["action"] = "edited"
-			issue := m["issue"].(map[string]any)
-			issue["updated_at"] = updatedAt
-			edit(issue)
-		}))
-	}
-
-	if d := pdDetail(t, e.pool, e.wi1); d.Description != nil || d.IssueInfo != nil {
-		t.Fatalf("seed: description=%s issueInfo=%v", strOrNil(d.Description), d.IssueInfo)
-	}
 	body := "Why it fails.\n\nProduct : wh-1.0\nABT Team : Sirius"
-	send("pwh-desc-1", "2030-01-01T00:00:01Z", func(i map[string]any) { i["body"] = body })
-	d := pdDetail(t, e.pool, e.wi1)
-	if d.Description == nil || *d.Description != body {
-		t.Fatalf("after an edit with a body: description = %s", strOrNil(d.Description))
+	for i, tc := range []struct {
+		action string
+		edit   func(issue map[string]any)
+		stamp  bool
+	}{
+		{"edited", func(i map[string]any) { i["body"] = body }, true},
+		{"edited", func(i map[string]any) { delete(i, "body") }, true},
+		{"edited", func(i map[string]any) { i["body"] = nil }, true},
+		{"opened", func(i map[string]any) { i["body"] = body }, false},
+		{"labeled", func(i map[string]any) { i["body"] = body }, false},
+	} {
+		e.clearContentChanged(e.wi1)
+		id := fmt.Sprintf("pwh-body-%d", i)
+		e.ok(svc, base.mutate(t, id, func(m map[string]any) {
+			m["action"] = tc.action
+			issue := m["issue"].(map[string]any)
+			issue["updated_at"] = fmt.Sprintf("2030-01-01T00:00:%02dZ", i+1)
+			tc.edit(issue)
+		}))
+		if _, _, changed := e.firstResponse(e.wi1); (changed != nil) != tc.stamp {
+			t.Errorf("%s delivery %d: content_changed_on set = %v, want %v", tc.action, i, changed != nil, tc.stamp)
+		}
+		e.noContent(e.wi1)
 	}
-	if d.IssueInfo == nil || strOrNil(d.IssueInfo.Product) != "wh-1.0" || strOrNil(d.IssueInfo.ABTTeam) != "Sirius" || d.IssueInfo.OpenedBy != nil {
-		t.Errorf("issueInfo = %+v", d.IssueInfo)
-	}
-
-	send("pwh-desc-2", "2030-01-01T00:00:02Z", func(i map[string]any) { delete(i, "body") })
-	if d := pdDetail(t, e.pool, e.wi1); d.Description == nil || *d.Description != body {
-		t.Errorf("a delivery without the key changed the description: %s", strOrNil(d.Description))
-	}
-
-	// An older delivery is stale and must not overwrite the newer body.
-	send("pwh-desc-stale", "2029-01-01T00:00:00Z", func(i map[string]any) { i["body"] = "stale" })
-	if d := pdDetail(t, e.pool, e.wi1); d.Description == nil || *d.Description != body {
-		t.Errorf("a stale delivery changed the description: %s", strOrNil(d.Description))
-	}
-
-	body2 := "Edited again.\n\nProduct : wh-2.0"
-	send("pwh-desc-3", "2030-01-01T00:00:03Z", func(i map[string]any) { i["body"] = body2 })
-	if d := pdDetail(t, e.pool, e.wi1); d.Description == nil || *d.Description != body2 || strOrNil(d.IssueInfo.Product) != "wh-2.0" {
-		t.Errorf("second edit: description = %s", strOrNil(d.Description))
-	}
-
-	send("pwh-desc-4", "2030-01-01T00:00:04Z", func(i map[string]any) { i["body"] = nil })
-	if d := pdDetail(t, e.pool, e.wi1); d.Description != nil || d.IssueInfo != nil {
-		t.Errorf("a null body: description=%s issueInfo=%v", strOrNil(d.Description), d.IssueInfo)
+	// A stale edited delivery changes no field but still says the content changed.
+	e.clearContentChanged(e.wi1)
+	e.ok(svc, base.mutate(t, "pwh-body-stale", func(m map[string]any) {
+		m["action"] = "edited"
+		m["issue"].(map[string]any)["updated_at"] = "2029-01-01T00:00:00Z"
+	}))
+	if _, _, changed := e.firstResponse(e.wi1); changed == nil {
+		t.Error("a stale edited delivery did not stamp content_changed_on")
 	}
 }
 

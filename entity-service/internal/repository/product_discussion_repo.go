@@ -61,7 +61,6 @@ var ProductDiscussionSelectSQL = `
 	       g.board_status, g.board_status_raw, pd.priority, pd.category,
 	       l.to_id::TEXT, cs.number, l.source, l.created_on,
 	       GREATEST(g.github_updated_on,
-	                (SELECT MAX(c.created_on) FROM comment c WHERE c.work_item_id = wi.id AND c.deleted_at IS NULL),
 	                (SELECT MAX(e.occurred_at) FROM work_item_status_event e WHERE e.work_item_id = wi.id)),
 	       g.link_state,
 	       NOT ` + productDiscussionEffectiveOpenSQL("wi", "g") + `
@@ -144,8 +143,6 @@ type ManualRegisterParams struct {
 	Labels                                   []string
 	GitHubCreatedOn, GitHubUpdatedOn         *time.Time
 	GitHubClosedOn                           *time.Time
-	// Description is the issue's body as read from GitHub; nil stores NULL.
-	Description *string
 }
 
 // ProductDiscussionRepository is the read side and the manual link of product discussions.
@@ -640,6 +637,13 @@ func (r *productDiscussionRepo) ContainsText(ctx context.Context, id, text strin
 	return found, nil
 }
 
+// RecordFirstResponseCandidate considers one GitHub comment as the issue's first reply
+// (see productDiscussionSyncRepo.RecordFirstResponseCandidate); the manual link uses it
+// right after registering.
+func (r *productDiscussionRepo) RecordFirstResponseCandidate(ctx context.Context, c FirstResponseComment) (FirstResponseOutcome, error) {
+	return (&productDiscussionSyncRepo{db: r.db}).RecordFirstResponseCandidate(ctx, c)
+}
+
 func (r *productDiscussionRepo) RegisterManualProductDiscussion(ctx context.Context, p ManualRegisterParams) (string, error) {
 	if strings.TrimSpace(p.CaseID) == "" {
 		return "", &apierror.ValidationError{Msg: "A case is required to register a product discussion."}
@@ -649,7 +653,7 @@ func (r *productDiscussionRepo) RegisterManualProductDiscussion(ctx context.Cont
 		id, _, err := insertProductDiscussionRows(ctx, tx, productDiscussionRows{
 			CaseID: p.CaseID, Actor: p.Actor, Title: p.Title, Priority: p.Priority, Category: p.Category,
 			OpenedByEmail: p.OpenedByEmail, ABTTeam: p.ABTTeam, PublicIssueURL: p.PublicIssueURL,
-			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels, Description: p.Description,
+			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels,
 			GitHubCreatedOn: p.GitHubCreatedOn, GitHubUpdatedOn: p.GitHubUpdatedOn, GitHubClosedOn: p.GitHubClosedOn,
 			// opened_by_email is read from the issue body, which anyone who can edit the
 			// issue can change: stored for display, never resolved to a user id.

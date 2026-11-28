@@ -30,7 +30,8 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 )
 
-// The reconcile comment pass end to end against PostgreSQL, over the rcEnv harness. Skipped
+// The reconcile first-response pass end to end against PostgreSQL, over the rcEnv harness: no
+// comment is stored, first_response_on is set from the earliest qualifying reply. Skipped
 // without ENTITY_TEST_DATABASE_URL.
 //
 //	ENTITY_TEST_DATABASE_URL=postgres://... go test ./internal/service/ -run ProductDiscussionReconcileComments
@@ -65,182 +66,148 @@ func (e *rcEnv) run(svc *productDiscussionSync) domain.ProductDiscussionReconcil
 	return resp
 }
 
-func (e *rcEnv) live(wi string) int {
-	return e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND deleted_at IS NULL`, wi)
-}
-
-func TestProductDiscussionReconcileComments_MissedCommentIsInsertedOnce(t *testing.T) {
+func TestProductDiscussionReconcileComments_MissedFirstReplyIsSetOnceAndNothingIsStored(t *testing.T) {
 	e := rcSeed(t)
 	wi := e.openLink(1)
+	var reads int
 	eng := commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) {
+		reads++
 		return []engineeringentity.IssueComment{rcComment(9001001, "octo", "hello", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z")}, nil
 	})
 	svc := e.service(eng)
-	if resp := e.run(svc); resp.CommentsInserted != 1 || resp.CommentsChecked != 1 {
+	if resp := e.run(svc); resp.FirstResponsesSet != 1 || resp.CommentsChecked != 1 {
 		t.Fatalf("first run = %+v", resp)
 	}
-	var typ, origin, author string
-	var created time.Time
-	if err := e.pool.QueryRow(e.ctx, `
-		SELECT c.type::TEXT, r.origin, c.created_by, c.created_on FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
-		 WHERE c.work_item_id = $1::uuid AND r.github_comment_id = 9001001`, wi).Scan(&typ, &origin, &author, &created); err != nil {
-		t.Fatal(err)
+	on, by, _ := e.firstResponse(wi)
+	if on == nil || !on.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) || by == nil || *by != "octo" {
+		t.Errorf("first_response_on=%v by=%v", on, by)
 	}
-	if typ != "WORK_NOTE" || origin != "GITHUB" || author != "octo" || !created.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) {
-		t.Errorf("comment = %s %s %s %v", typ, origin, author, created)
-	}
-	// A later run (a new run start, so the link is eligible again) inserts nothing.
-	if resp := e.run(svc); resp.CommentsInserted != 0 || resp.CommentsUpdated != 0 || resp.CommentsDeleted != 0 {
-		t.Errorf("second run = %+v", resp)
-	}
-	if n := e.live(wi); n != 1 {
-		t.Errorf("comments = %d, want 1", n)
+	e.noContent(wi)
+	// A later run: the link has a first response and is no longer read.
+	if resp := e.run(svc); resp.FirstResponsesSet != 0 || resp.CommentsChecked != 0 || reads != 1 {
+		t.Errorf("second run = %+v (reads %d)", resp, reads)
 	}
 }
 
-func TestProductDiscussionReconcileComments_EditIsAppliedOnceAndAnOlderReadChangesNothing(t *testing.T) {
+// The earliest reply that is not the portal's own is found across pages: the first page holds
+// only the portal's comments, so the second is read and its first comment applied.
+func TestProductDiscussionReconcileComments_FirstResponseIsFoundOnTheSecondPage(t *testing.T) {
 	e := rcSeed(t)
 	wi := e.openLink(1)
-	body, updated := "first", "2026-11-18T10:00:00Z"
-	eng := commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) {
-		return []engineeringentity.IssueComment{rcComment(9002001, "octo", body, "2026-11-18T10:00:00Z", updated)}, nil
-	})
-	svc := e.service(eng)
-	e.run(svc)
-	body, updated = "second", "2026-11-18T11:00:00Z"
-	if resp := e.run(svc); resp.CommentsUpdated != 1 {
-		t.Fatalf("edit run = %+v", resp)
-	}
-	content := func() string {
-		var c string
-		if err := e.pool.QueryRow(e.ctx, `SELECT content FROM comment WHERE work_item_id = $1::uuid`, wi).Scan(&c); err != nil {
-			t.Fatal(err)
-		}
-		return c
-	}
-	history := func() int {
-		return e.count(`SELECT count(*) FROM comment_edit_history h JOIN comment c ON c.id = h.comment_id WHERE c.work_item_id = $1::uuid`, wi)
-	}
-	if content() != "second" || history() != 1 {
-		t.Fatalf("content=%q history=%d, want the edit and one history row", content(), history())
-	}
-	body, updated = "stale", "2026-11-18T10:30:00Z"
-	if resp := e.run(svc); resp.CommentsUpdated != 0 {
-		t.Errorf("an older read updated: %+v", resp)
-	}
-	if content() != "second" || history() != 1 {
-		t.Errorf("content=%q history=%d after an older read, want no change", content(), history())
-	}
-}
-
-func TestProductDiscussionReconcileComments_DeletionOnlyOnAFullPassThatReadEveryPage(t *testing.T) {
-	e := rcSeed(t)
-	wi := e.openLink(1)
-	both := []engineeringentity.IssueComment{
-		rcComment(9003001, "octo", "one", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z"),
-		rcComment(9003002, "octo", "two", "2026-11-18T10:01:00Z", "2026-11-18T10:01:00Z"),
-	}
-	list := both
-	failSecondPage := false
+	pages := 0
 	eng := commentsEng(func(_, page int) ([]engineeringentity.IssueComment, error) {
-		if failSecondPage {
-			if page == 2 {
-				return nil, &engineeringentity.Error{StatusCode: 500, GitHubStatus: 422}
-			}
+		pages = page
+		if page == 1 {
 			out := make([]engineeringentity.IssueComment, reconcileCommentPageSize)
 			for i := range out {
-				out[i] = rcComment(int64(9003100+i), "octo", "x", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z")
+				out[i] = rcComment(int64(9002100+i), "portal-bot", "bot", "2026-11-18T09:00:00Z", "2026-11-18T09:00:00Z")
 			}
 			return out, nil
 		}
-		return list, nil
-	})
-	svc := e.service(eng)
-	e.run(svc)
-	if e.live(wi) != 2 {
-		t.Fatalf("comments = %d, want 2", e.live(wi))
-	}
-	// Comment two is gone from GitHub; the incremental pass leaves it.
-	list = both[:1]
-	if resp := e.run(svc); resp.CommentsDeleted != 0 || e.live(wi) != 2 {
-		t.Fatalf("incremental pass: %+v live=%d, want no deletion", resp, e.live(wi))
-	}
-	// A full pass whose second page fails writes nothing and leaves both watermarks.
-	e.exec(`UPDATE github_issue_link SET comments_full_synced_on = NOW() - interval '25 hours' WHERE work_item_id = $1::uuid`, wi)
-	marks := func() string {
-		var s string
-		if err := e.pool.QueryRow(e.ctx, `SELECT concat_ws('|', comments_synced_on::text, comments_full_synced_on::text) FROM github_issue_link WHERE work_item_id = $1::uuid`, wi).Scan(&s); err != nil {
-			t.Fatal(err)
-		}
-		return s
-	}
-	before := marks()
-	failSecondPage = true
-	if resp := e.run(svc); resp.Failed == 0 || resp.CommentsDeleted != 0 {
-		t.Fatalf("failed full pass: %+v", resp)
-	}
-	if e.live(wi) != 2 || marks() != before {
-		t.Errorf("live=%d marks=%q (was %q): a partial read must write nothing", e.live(wi), marks(), before)
-	}
-	// A complete full pass soft-deletes comment two.
-	failSecondPage = false
-	if resp := e.run(svc); resp.CommentsDeleted != 1 {
-		t.Fatalf("full pass: %+v", resp)
-	}
-	if n := e.count(`SELECT count(*) FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
-		WHERE c.work_item_id = $1::uuid AND r.github_comment_id = 9003002 AND c.deleted_at IS NOT NULL AND r.deleted_on IS NOT NULL`, wi); n != 1 {
-		t.Errorf("comment two was not soft-deleted on both rows")
-	}
-	if e.live(wi) != 1 {
-		t.Errorf("live comments = %d, want 1", e.live(wi))
-	}
-}
-
-func TestProductDiscussionReconcileComments_PortalEchoIsAdopted(t *testing.T) {
-	e := rcSeed(t)
-	wi := e.openLink(1)
-	cmds := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
-	res, err := cmds.InsertPortalComment(e.ctx, repository.PortalCommentInput{
-		WorkItemID: wi, Content: "from the portal", GitHubBody: "**A** (CS) wrote:\n\nfrom the portal", RequestedBy: "a@wso2.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	eng := commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) {
-		return []engineeringentity.IssueComment{rcComment(9004001, "portal-bot", "**A** (CS) wrote:\n\nfrom the portal", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z")}, nil
-	})
-	// No bot logins configured: only the adoption keeps the echo from being a second comment.
-	if resp := e.run(e.service(eng)); resp.CommentsInserted != 0 {
-		t.Errorf("an adopted echo was counted as inserted: %+v", resp)
-	}
-	if n := e.live(wi); n != 1 {
-		t.Fatalf("comments = %d, want the portal comment only", n)
-	}
-	var gid *int64
-	var status string
-	if err := e.pool.QueryRow(e.ctx, `SELECT r.github_comment_id, g.status FROM comment_github_ref r JOIN github_command g ON g.comment_id = r.comment_id
-		WHERE r.comment_id = $1::uuid`, res.Comment.ID).Scan(&gid, &status); err != nil {
-		t.Fatal(err)
-	}
-	if gid == nil || *gid != 9004001 || status != "DELIVERED" {
-		t.Errorf("ref github id = %v, command = %s", gid, status)
-	}
-}
-
-func TestProductDiscussionReconcileComments_BotCommentIsNotInserted(t *testing.T) {
-	e := rcSeed(t)
-	wi := e.openLink(1)
-	eng := commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) {
 		return []engineeringentity.IssueComment{
-			rcComment(9005001, "portal-bot", "bot", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z"),
-			rcComment(9005002, "octo", "human", "2026-11-18T10:01:00Z", "2026-11-18T10:01:00Z")}, nil
+			rcComment(9002001, "dana", "first human", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z"),
+			rcComment(9002002, "eve", "second human", "2026-11-18T11:00:00Z", "2026-11-18T11:00:00Z")}, nil
 	})
 	svc := e.service(eng)
 	svc.bots = botLoginSet([]string{"portal-bot"})
-	if resp := e.run(svc); resp.CommentsInserted != 1 || resp.CommentsChecked != 2 {
+	if resp := e.run(svc); resp.FirstResponsesSet != 1 || resp.CommentsChecked != reconcileCommentPageSize+1 || resp.Failed != 1 { // Failed is the harness's unscripted missing-phase issue read
 		t.Fatalf("resp = %+v", resp)
 	}
-	if n := e.count(`SELECT count(*) FROM comment_github_ref r JOIN comment c ON c.id = r.comment_id WHERE c.work_item_id = $1::uuid AND r.github_comment_id = 9005001`, wi); n != 0 {
-		t.Error("the bot's comment was mirrored")
+	on, by, _ := e.firstResponse(wi)
+	if on == nil || !on.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) || by == nil || *by != "dana" || pages != 2 {
+		t.Errorf("first_response_on=%v by=%v pages=%d, want the first human on page 2", on, by, pages)
+	}
+	e.noContent(wi)
+}
+
+func TestProductDiscussionReconcileComments_LinksWithAFirstResponseAreSkipped(t *testing.T) {
+	e := rcSeed(t)
+	done, open := e.openLink(1), e.openLink(2)
+	e.exec(`UPDATE github_issue_link SET first_response_on = '2026-11-01T00:00:00Z', first_response_by = 'someone' WHERE work_item_id = $1::uuid`, done)
+	var mu sync.Mutex
+	read := map[int]bool{}
+	eng := commentsEng(func(n, _ int) ([]engineeringentity.IssueComment, error) {
+		mu.Lock()
+		read[n] = true
+		mu.Unlock()
+		return []engineeringentity.IssueComment{rcComment(int64(9003000+n), "octo", "x", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z")}, nil
+	})
+	e.run(e.service(eng))
+	if read[1] || !read[2] {
+		t.Errorf("issues read = %v, want only issue 2", read)
+	}
+	if on, by, _ := e.firstResponse(done); on == nil || !on.Equal(time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)) || *by != "someone" {
+		t.Errorf("an existing first response was changed: %v %v", on, by)
+	}
+	if on, _, _ := e.firstResponse(open); on == nil {
+		t.Error("the link without one was not set")
+	}
+}
+
+// With no reply that counts the value stays NULL and the link is read again by the next run.
+func TestProductDiscussionReconcileComments_NoQualifyingReplyLeavesNullAndIsRetried(t *testing.T) {
+	e := rcSeed(t)
+	wi := e.openLink(1)
+	reads := 0
+	reply := false
+	eng := commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) {
+		reads++
+		out := []engineeringentity.IssueComment{rcComment(9004001, "portal-bot", "bot", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z")}
+		if reply {
+			out = append(out, rcComment(9004002, "octo", "human", "2026-11-18T10:05:00Z", "2026-11-18T10:05:00Z"))
+		}
+		return out, nil
+	})
+	svc := e.service(eng)
+	svc.bots = botLoginSet([]string{"portal-bot"})
+	if resp := e.run(svc); resp.FirstResponsesSet != 0 || resp.CommentsChecked != 1 {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if on, _, _ := e.firstResponse(wi); on != nil {
+		t.Fatalf("a bot comment set first_response_on=%v", on)
+	}
+	reply = true
+	if resp := e.run(svc); resp.FirstResponsesSet != 1 || reads != 2 {
+		t.Errorf("second run = %+v reads=%d, want the link read again and set", resp, reads)
+	}
+	if on, by, _ := e.firstResponse(wi); on == nil || *by != "octo" {
+		t.Errorf("first_response_on=%v by=%v", on, by)
+	}
+}
+
+// With no bot logins configured the echo of a pending portal comment is recognised by its body: it
+// does not count, its command is delivered, and the next comment is the first response.
+func TestProductDiscussionReconcileComments_PortalEchoIsPassedOverAndTheCommandAdopted(t *testing.T) {
+	e := rcSeed(t)
+	wi := e.openLink(1)
+	cmd := pweCommand(t, e.pwhEnv, wi, "**A** (CS) wrote:\n\nfrom the portal", "PENDING", time.Minute)
+	eng := commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) {
+		return []engineeringentity.IssueComment{
+			rcComment(9005001, "portal-bot", "**A** (CS) wrote:\r\n\r\nfrom the portal", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z"),
+			rcComment(9005002, "octo", "human", "2026-11-18T10:30:00Z", "2026-11-18T10:30:00Z")}, nil
+	})
+	if resp := e.run(e.service(eng)); resp.FirstResponsesSet != 1 {
+		t.Fatalf("resp = %+v", resp)
+	}
+	if st, gid := e.command(cmd); st != "DELIVERED" || gid == nil || *gid != 9005001 {
+		t.Errorf("command = %s %v", st, gid)
+	}
+	if on, by, _ := e.firstResponse(wi); on == nil || !on.Equal(time.Date(2026, 11, 18, 10, 30, 0, 0, time.UTC)) || *by != "octo" {
+		t.Errorf("first_response_on=%v by=%v, want the human's comment", on, by)
+	}
+	// The echo alone never counts, also by its id once the command carries it.
+	wi2 := e.openLink(2)
+	cmd2 := pweCommand(t, e.pwhEnv, wi2, "other text", "DELIVERED", time.Minute)
+	e.exec(`UPDATE github_command SET github_comment_id = 9005009 WHERE id = $1::uuid`, cmd2)
+	eng2 := commentsEng(func(n, _ int) ([]engineeringentity.IssueComment, error) {
+		if n != 2 {
+			return nil, nil
+		}
+		return []engineeringentity.IssueComment{rcComment(9005009, "portal-bot", "different now", "2026-11-18T10:00:00Z", "2026-11-18T10:00:00Z")}, nil
+	})
+	e.run(e.service(eng2))
+	if on, _, _ := e.firstResponse(wi2); on != nil {
+		t.Errorf("a comment carrying a command's id set first_response_on=%v", on)
 	}
 }
 
@@ -260,6 +227,17 @@ func TestProductDiscussionReconcileComments_ClosedIssuesAreFollowedForAWeek(t *t
 	e.run(e.service(eng))
 	if read[1] || !read[2] {
 		t.Errorf("issues read = %v, want issue 2 (closed 2 days ago) and not issue 1 (closed 8 days ago)", read)
+	}
+}
+
+func TestProductDiscussionReconcileComments_InactiveLinksAreNotRead(t *testing.T) {
+	e := rcSeed(t)
+	wi := e.openLink(1)
+	e.exec(`UPDATE github_issue_link SET link_state = 'DELETED' WHERE work_item_id = $1::uuid`, wi)
+	reads := 0
+	e.run(e.service(commentsEng(func(int, int) ([]engineeringentity.IssueComment, error) { reads++; return nil, nil })))
+	if reads != 0 {
+		t.Errorf("a DELETED link was read %d times", reads)
 	}
 }
 
@@ -286,19 +264,19 @@ func TestProductDiscussionReconcileComments_OverlappingCallsAreRefused(t *testin
 	}
 }
 
-func TestProductDiscussionReconcileComments_ConcurrentSyncsOfOneCommentMakeOneRow(t *testing.T) {
+// Two writers racing on one issue (a webhook and a reconcile read) end with the earlier comment.
+func TestProductDiscussionReconcileComments_ConcurrentCandidatesEndWithTheEarliest(t *testing.T) {
 	e := rcSeed(t)
 	wi := e.openLink(1)
-	p := repository.CommentSyncParams{WorkItemID: wi, SyncedAt: time.Now().UTC(), SeenIDs: []int64{9007001},
-		Comments: []repository.GitHubCommentInput{{GitHubCommentID: 9007001, Author: "octo", Body: "racing", CreatedOn: time.Now().UTC()}}}
+	base := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
 	var wg sync.WaitGroup
-	results := make([]repository.CommentSyncResult, 2)
-	errs := make([]error, 2)
-	for i := range results {
+	errs := make([]error, 6)
+	for i := range errs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			results[i], errs[i] = e.repo.SyncGitHubComments(e.ctx, p)
+			_, errs[i] = e.repo.RecordFirstResponseCandidate(e.ctx, repository.FirstResponseComment{
+				WorkItemID: wi, CommentID: int64(9007000 + i), Body: "r", Author: fmt.Sprintf("u%d", i), CreatedOn: base.Add(time.Duration(6-i) * time.Minute)})
 		}()
 	}
 	wg.Wait()
@@ -307,8 +285,8 @@ func TestProductDiscussionReconcileComments_ConcurrentSyncsOfOneCommentMakeOneRo
 			t.Fatal(err)
 		}
 	}
-	if results[0].Inserted+results[1].Inserted != 1 || e.live(wi) != 1 {
-		t.Errorf("inserted = %d + %d, comments = %d, want exactly one", results[0].Inserted, results[1].Inserted, e.live(wi))
+	if on, by, _ := e.firstResponse(wi); on == nil || !on.Equal(base.Add(time.Minute)) || *by != "u5" {
+		t.Errorf("first_response_on=%v by=%v, want the earliest (u5)", on, by)
 	}
 }
 
@@ -410,7 +388,8 @@ func TestProductDiscussionReconcileComments_LateFirstResponseMatchesTheWebhookPa
 	created := time.Date(2026, 11, 17, 5, 22, 37, 0, time.UTC)
 	// A: the webhook path, then the recalculate its follow-up runs.
 	sync := repository.NewProductDiscussionSyncRepository(repository.NewScoped(e.pool))
-	if _, err := sync.MirrorGitHubComment(e.ctx, repository.GitHubCommentInput{WorkItemID: a, GitHubCommentID: 9009001, Author: "octo", Body: "ack", CreatedOn: created, UpdatedOn: &created}); err != nil {
+	if _, err := sync.RecordComment(e.ctx, repository.CommentDelivery{WorkItemID: a, Reply: &repository.FirstResponseComment{
+		CommentID: 9009001, Author: "octo", Body: "ack", CreatedOn: created}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := sla.RecalculateWorkItemClocks(e.ctx, a); err != nil {

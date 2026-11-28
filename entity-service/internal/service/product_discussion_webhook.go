@@ -50,17 +50,14 @@ const maxIssueSubject = 255
 type webhookPayload struct {
 	Action string `json:"action"`
 	Issue  struct {
-		Number      int     `json:"number"`
-		NodeID      string  `json:"node_id"`
-		Title       string  `json:"title"`
-		State       string  `json:"state"`
-		StateReason *string `json:"state_reason"`
-		// Body is raw so that an absent key (leave the description alone) is told
-		// from null (GitHub's empty body) and a string.
-		Body      json.RawMessage `json:"body"`
-		UpdatedAt *time.Time      `json:"updated_at"`
-		ClosedAt  *time.Time      `json:"closed_at"`
-		Labels    []struct {
+		Number      int        `json:"number"`
+		NodeID      string     `json:"node_id"`
+		Title       string     `json:"title"`
+		State       string     `json:"state"`
+		StateReason *string    `json:"state_reason"`
+		UpdatedAt   *time.Time `json:"updated_at"`
+		ClosedAt    *time.Time `json:"closed_at"`
+		Labels      []struct {
 			Name string `json:"name"`
 		} `json:"labels"`
 	} `json:"issue"`
@@ -100,16 +97,6 @@ type webhookPayload struct {
 	Sender struct {
 		Login string `json:"login"`
 	} `json:"sender"`
-}
-
-// issueBody is the issue's body and whether the delivery carries one: carried is
-// true for a string and for null (GitHub's empty body, giving a nil body), false
-// when the key is absent or holds anything else.
-func (p webhookPayload) issueBody() (body *string, carried bool) {
-	if len(p.Issue.Body) == 0 || json.Unmarshal(p.Issue.Body, &body) != nil {
-		return nil, false
-	}
-	return body, true
 }
 
 func (p webhookPayload) labelNames() []string {
@@ -224,11 +211,11 @@ func (p *ProductDiscussionDeliveries) Handle(ctx context.Context, d Delivery) (o
 		link, err = p.repo.LinkByIssue(ctx, wp.Repository.Owner.Login, wp.Repository.Name, wp.Issue.Number)
 	}
 	if err != nil {
-		// Not knowing whether the delivery is ours must not break the customer
-		// repository sync: treat it as unlinked.
-		slog.WarnContext(ctx, "github: product discussion link lookup failed; the delivery goes to the customer repository path",
+		// Not knowing whether the delivery is ours: answer with the failure, so the
+		// webhook front door reports a failed delivery and GitHub can redeliver it.
+		slog.ErrorContext(ctx, "github: product discussion link lookup failed",
 			"delivery", d.ID, "event", d.Event, "err", err)
-		return Outcome{}, false, nil
+		return Outcome{}, true, err
 	}
 	if link == nil {
 		return Outcome{}, false, nil
@@ -315,11 +302,10 @@ func (p *ProductDiscussionDeliveries) planIssue(d Delivery, wp webhookPayload, l
 	case wp.Issue.UpdatedAt != nil:
 		occurred = *wp.Issue.UpdatedAt
 	}
-	body, bodySet := wp.issueBody()
 	snap := repository.IssueSnapshot{
 		WorkItemID: id, Title: truncateRunes(wp.Issue.Title, maxIssueSubject), State: state, StateReason: reason,
-		SetDescription: bodySet, Description: body,
-		Labels: labels, Priority: issuePriorityFromLabels(labels), Category: issueCategoryFromLabels(labels),
+		ContentChanged: wp.Action == "edited",
+		Labels:         labels, Priority: issuePriorityFromLabels(labels), Category: issueCategoryFromLabels(labels),
 		UpdatedOn: wp.Issue.UpdatedAt, ClosedOn: wp.Issue.ClosedAt,
 		RecordStateEvent: wp.Action == "closed" || wp.Action == "reopened",
 		DedupeKey:        d.ID, Actor: wp.Sender.Login, OccurredAt: occurred,
@@ -351,62 +337,57 @@ func (p *ProductDiscussionDeliveries) planIssue(d Delivery, wp webhookPayload, l
 }
 
 func (p *ProductDiscussionDeliveries) planComment(d Delivery, wp webhookPayload, link *repository.LinkedIssue) (func(ctx context.Context) (Outcome, error), string, error) {
+	var action string
+	switch wp.Action {
+	case "created", "edited", "deleted":
+		action = "product_discussion_comment_" + wp.Action
+	default:
+		return nil, "comment action " + wp.Action + " is not handled", nil
+	}
 	// Only a comment can come back as new content, so only a comment is guarded on
-	// the sender, as on the customer path.
+	// the sender, as on the customer path. The portal's own comment still changed the
+	// issue's content, so that is recorded; the delivery itself is not claimed.
 	if p.isBot(wp.Sender.Login) {
-		return nil, "comment was sent by the portal's own account", nil
+		return func(ctx context.Context) (Outcome, error) {
+			err := p.repo.MarkContentChanged(ctx, link.WorkItemID)
+			return Outcome{Action: action, Skipped: "comment was sent by the portal's own account"}, err
+		}, "", nil
 	}
 	if wp.Comment == nil || wp.Comment.ID == 0 {
 		return nil, "delivery carries no comment", nil
 	}
-	in := githubCommentInput(link.WorkItemID, wp.Comment.ID, wp.Comment.User.Login, wp.Sender.Login, wp.Comment.Body,
-		wp.Comment.CreatedAt, wp.Comment.UpdatedAt)
-	switch wp.Action {
-	case "created":
-		return func(ctx context.Context) (Outcome, error) {
-			res, err := p.repo.MirrorGitHubComment(ctx, in)
-			// A newly stored GitHub comment may be the issue's first by someone else: it
-			// acknowledges the issue, which completes the RESPONSE clock at the comment's
-			// time. Inserted is false for a duplicate and for an adopted portal echo (that
-			// comment keeps origin PORTAL), so neither triggers it. The follow-up is the
-			// same asynchronous recalculate a status change runs (it also runs the case
-			// tag rule, as every recalculate here does; harmless for a comment).
-			p.acknowledgeFollowUp(ctx, link.WorkItemID, res, err)
-			return commentOutcome("product_discussion_comment_created", res), err
-		}, "", nil
-	case "edited":
-		return func(ctx context.Context) (Outcome, error) {
-			res, err := p.repo.UpdateGitHubComment(ctx, in)
-			p.acknowledgeFollowUp(ctx, link.WorkItemID, res, err) // an edit of a comment never seen is stored as new
-			return commentOutcome("product_discussion_comment_edited", res), err
-		}, "", nil
-	case "deleted":
-		return func(ctx context.Context) (Outcome, error) {
-			res, err := p.repo.DeleteGitHubComment(ctx, in, wp.Sender.Login)
-			p.acknowledgeFollowUp(ctx, link.WorkItemID, res, err)
-			return commentOutcome("product_discussion_comment_deleted", res), err
-		}, "", nil
+	author := wp.Comment.User.Login
+	if author == "" {
+		author = wp.Sender.Login
 	}
-	return nil, "comment action " + wp.Action + " is not handled", nil
-}
-
-// acknowledgeFollowUp runs the recalculate follow-up when a comment write stored a new
-// GitHub-origin comment (Inserted), which may acknowledge the issue. It is false for a
-// duplicate, an adopted portal echo and a plain edit or delete, so those trigger nothing.
-func (p *ProductDiscussionDeliveries) acknowledgeFollowUp(ctx context.Context, workItemID string, res repository.CommentOutcome, err error) {
-	if err != nil || !res.Inserted {
-		return
+	delivery := repository.CommentDelivery{WorkItemID: link.WorkItemID}
+	// Only a new comment can be the issue's first reply (edited and deleted never move
+	// first_response_on), and never one by the portal's own accounts.
+	if wp.Action == "created" && !p.isBot(author) {
+		created := time.Now().UTC()
+		if wp.Comment.CreatedAt != nil {
+			created = *wp.Comment.CreatedAt
+		}
+		delivery.Reply = &repository.FirstResponseComment{
+			WorkItemID: link.WorkItemID, CommentID: wp.Comment.ID, Body: wp.Comment.Body, Author: author, CreatedOn: created,
+		}
 	}
-	fu := newWebhookFollowUp(p.fx, workItemID)
-	fu.recalculate()
-	fu.dispatch(ctx, p.fu)
-}
-
-func commentOutcome(action string, r repository.CommentOutcome) Outcome {
-	if r.Skipped {
-		return Outcome{Action: action, Skipped: "comment already recorded or unchanged"}
-	}
-	return Outcome{Action: action}
+	return func(ctx context.Context) (Outcome, error) {
+		res, err := p.repo.RecordComment(ctx, delivery)
+		if err != nil {
+			return Outcome{Action: action}, err
+		}
+		// A new first reply by someone else acknowledges the issue, which completes the
+		// RESPONSE clock at the comment's time. The follow-up is the same asynchronous
+		// recalculate a status change runs (it also runs the case tag rule, as every
+		// recalculate here does; harmless for a comment).
+		if res.Changed {
+			fu := newWebhookFollowUp(p.fx, link.WorkItemID)
+			fu.recalculate()
+			fu.dispatch(ctx, p.fu)
+		}
+		return Outcome{Action: action}, nil
+	}, "", nil
 }
 
 func (p *ProductDiscussionDeliveries) planBoardItem(ctx context.Context, d Delivery, wp webhookPayload, link *repository.LinkedIssue) (func(ctx context.Context) (Outcome, error), string, error) {

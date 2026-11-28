@@ -19,45 +19,37 @@ package service
 import (
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 )
 
-// The two-clock scheme of migration 0312 (an Acknowledgement/Response clock and a Resolution
+// The two-clock scheme of migration 0311 (an Acknowledgement/Response clock and a Resolution
 // clock per priority) end to end against PostgreSQL, on the environment of
 // sla_product_discussion_integration_test.go. Skipped without ENTITY_TEST_DATABASE_URL.
 
 const (
-	pdAckP0   = "Product Discussion P0 Response"
-	pdAckP1   = "Product Discussion P1 Acknowledgement"
-	pdAckP2   = "Product Discussion P2 Acknowledgement"
-	pdAckP3   = "Product Discussion P3 Acknowledgement"
-	pdResP1   = "Product Discussion P1 Resolution"
-	pdResP2   = "Product Discussion P2 Resolution"
-	pdResP3   = "Product Discussion P3 Resolution"
-	pdOldP1   = "Product Discussion P1"
-	pdGHRefID = 770000000000
+	pdAckP0 = "Product Discussion P0 Response"
+	pdAckP1 = "Product Discussion P1 Acknowledgement"
+	pdAckP2 = "Product Discussion P2 Acknowledgement"
+	pdAckP3 = "Product Discussion P3 Acknowledgement"
+	pdResP1 = "Product Discussion P1 Resolution"
+	pdResP2 = "Product Discussion P2 Resolution"
+	pdResP3 = "Product Discussion P3 Resolution"
 )
 
-// comment stores a GitHub-mirrored comment the way the webhook does (a WORK_NOTE with a
-// comment_github_ref): origin is GITHUB or PORTAL, deleted marks it soft-deleted on GitHub.
+// comment records a GitHub comment the way the inbound paths decide it (nothing of the comment
+// is stored): a comment of origin PORTAL (a portal comment and its echo) or by the portal's own
+// login never becomes the first response; any other lowers first_response_on to its creation
+// time, and a later deletion on GitHub (deleted) changes nothing.
 func (e *pdSLAEnv) comment(at time.Time, login, origin string, deleted bool) {
 	e.t.Helper()
-	e.seq++
-	var id string
-	if err := e.pool.QueryRow(e.ctx, `
-		INSERT INTO comment (created_on, created_by, type, work_item_id, content)
-		VALUES ($1, $2, 'WORK_NOTE', $3::uuid, 'sla ack test') RETURNING id::TEXT`, at, login, pdSLAWorkItemID).Scan(&id); err != nil {
-		e.t.Fatal(err)
+	_ = deleted
+	if origin == "PORTAL" || strings.EqualFold(login, pdBotLogin) {
+		return
 	}
-	e.exec(`INSERT INTO comment_github_ref (comment_id, github_comment_id, origin, author_login, github_updated_on)
-	        VALUES ($1::uuid, $2, $3, $4, $5)`, id, int64(pdGHRefID+e.seq), origin, login, at)
-	if deleted {
-		e.exec(`UPDATE comment_github_ref SET deleted_on = $2 WHERE comment_id = $1::uuid`, id, at.Add(time.Minute))
-		e.exec(`UPDATE comment SET deleted_at = $2 WHERE id = $1::uuid`, id, at.Add(time.Minute))
-	}
+	e.exec(`UPDATE github_issue_link SET first_response_on = $2, first_response_by = $3
+	         WHERE work_item_id = $1::uuid AND (first_response_on IS NULL OR first_response_on > $2)`, pdSLAWorkItemID, at, login)
 }
 
 func (e *pdSLAEnv) recalc(now time.Time) {
@@ -88,27 +80,6 @@ func (e *pdSLAEnv) names() []string {
 		out = append(out, r.policy)
 	}
 	return out
-}
-
-// retiredPolicy is the policy row retired by migration 0312, as the old engine would have bound it.
-func (e *pdSLAEnv) retiredPolicy(name string) repository.SLAPolicyRef {
-	e.t.Helper()
-	var p repository.SLAPolicyRef
-	var secs float64
-	if err := e.pool.QueryRow(e.ctx, `SELECT id::TEXT, name, EXTRACT(EPOCH FROM duration)::float8, COALESCE(schedule, '')
-		FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name = $1 AND NOT is_active`, name).Scan(&p.ID, &p.Name, &secs, &p.Schedule); err != nil {
-		e.t.Fatal(err)
-	}
-	p.Duration = time.Duration(secs) * time.Second
-	return p
-}
-
-// openOldClock inserts the open clock the 0307 engine would hold for the retired policy.
-func (e *pdSLAEnv) openOldClock(name string, start time.Time) {
-	e.t.Helper()
-	if ok, err := e.svc.repo.RegisterWorkItemClock(e.ctx, pdSLAWorkItemID, e.retiredPolicy(name), start); err != nil || !ok {
-		e.t.Fatalf("register the retired policy's clock: %v %v", ok, err)
-	}
 }
 
 func (e *pdSLAEnv) setBoard(status string) {
@@ -330,67 +301,21 @@ func TestProductDiscussionTwoClockIntegration_ReviseKeepsTheClockOfAJustAcknowle
 	e.rowNamed(pdResP1).check(t, "resolution kept", pdWant{policy: pdResP1, stage: "IN_PROGRESS", start: created, elapsed: 3 * pdH, remaining: 21 * pdH, pct: 12.5})
 }
 
-// Cut-over: an OPEN discussion holding an open clock of a retired 0307 policy has it
-// cancelled and gets the new clocks back-dated to creation, pauses rebuilt from history.
-func TestProductDiscussionTwoClockIntegration_ConvergeMovesAnOpenDiscussionToTheNewScheme(t *testing.T) {
-	setup := func(t *testing.T) *pdSLAEnv {
-		e := newPDSLAEnv(t)
-		created := pdAt(6, 10, 0)
-		e.seed(pdP("P1"), created)
-		e.openOldClock(pdOldP1, created)
-		e.store(pdBoardEv("WAITING_ON_CS", pdAt(6, 11, 0)))
-		e.store(pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdAt(6, 13, 0)))
-		e.setBoard("WAITING_ON_PRODUCT_TEAM")
-		return e
-	}
-	created := pdAt(6, 10, 0)
-	now := pdAt(6, 19, 0)
-
-	t.Run("not yet acknowledged", func(t *testing.T) {
-		e := setup(t)
-		e.now = now
-		productDiscussionEffects{sla: e.svc}.converge(e.ctx, pdSLAWorkItemID, now)
-		if got := e.names(); !reflect.DeepEqual(got, []string{pdOldP1, pdAckP1, pdResP1}) {
-			t.Fatalf("clocks = %v", got)
-		}
-		if old := e.rowNamed(pdOldP1); old.stage != "CANCELLED" || !timePtrEq(old.endOn, now) {
-			t.Errorf("retired policy's clock = %+v", old)
-		}
-		// 9h wall, 2h of WOC: 7h consumed.
-		e.rowNamed(pdAckP1).check(t, "acknowledgement", pdWant{policy: pdAckP1, stage: "IN_PROGRESS", start: created, pause: 2 * pdH, bpause: 2 * pdH, elapsed: 7 * pdH, remaining: 1 * pdH, pct: 87.5})
-		e.rowNamed(pdResP1).check(t, "resolution", pdWant{policy: pdResP1, stage: "IN_PROGRESS", start: created, pause: 2 * pdH, bpause: 2 * pdH, elapsed: 7 * pdH, remaining: 17 * pdH, pct: 700.0 / 24})
-		productDiscussionEffects{sla: e.svc}.converge(e.ctx, pdSLAWorkItemID, now) // idempotent
-		if got := len(e.allRows()); got != 3 {
-			t.Errorf("a second converge left %d rows", got)
-		}
-	})
-	t.Run("already acknowledged at cut-over", func(t *testing.T) {
-		e := setup(t)
-		e.comment(pdAt(6, 12, 0), "alice", "GITHUB", false)
-		e.now = now
-		productDiscussionEffects{sla: e.svc}.converge(e.ctx, pdSLAWorkItemID, now)
-		if got := e.names(); !reflect.DeepEqual(got, []string{pdOldP1, pdAckP1, pdResP1}) {
-			t.Fatalf("clocks = %v", got)
-		}
-		// Acknowledged at 12:00: 2h wall, 1h of it in WOC.
-		e.rowNamed(pdAckP1).check(t, "acknowledgement", pdWant{policy: pdAckP1, stage: "ACHIEVED", start: created, end: pdTP(pdAt(6, 12, 0)), pause: 1 * pdH, bpause: 1 * pdH, elapsed: 1 * pdH, remaining: 7 * pdH, pct: 12.5})
-	})
-}
-
-// Closed discussions keep their old results: no new clock is created for them, with or without
-// a later GitHub comment, and the stored rows do not change at all.
-func TestProductDiscussionTwoClockIntegration_ClosedDiscussionKeepsItsOldResult(t *testing.T) {
+// Closed discussions keep their results: no new clock is created for a resolved discussion that
+// already has clocks, with or without a later GitHub comment, and the stored rows do not change at all.
+func TestProductDiscussionTwoClockIntegration_ClosedDiscussionKeepsItsResult(t *testing.T) {
 	e := newPDSLAEnv(t)
 	created := pdAt(6, 10, 0)
 	e.seed(pdP("P1"), created)
-	e.openOldClock(pdOldP1, created)
-	e.store(pdBoardEv("RESOLVED", pdAt(6, 12, 0)))
-	e.setBoard("RESOLVED")
-	e.exec(`UPDATE sla SET stage = 'ACHIEVED', is_active = FALSE, end_on = $2, business_duration = INTERVAL '2 hours',
-	        remaining_business_duration = INTERVAL '22 hours', business_elapsed_percentage = 8.33, has_breached = FALSE
-	        WHERE work_item_id = $1::uuid`, pdSLAWorkItemID, pdAt(6, 12, 0))
+	e.now = created
+	e.register() // the Acknowledgement and the Resolution clock
+	e.now = pdAt(6, 12, 0)
+	e.mustDeliver(pdBoardEv("RESOLVED", pdAt(6, 12, 0))) // the engine stops both clocks
+	if rows := e.allRows(); len(rows) != 2 || rows[0].stage == "IN_PROGRESS" || rows[1].stage == "IN_PROGRESS" {
+		t.Fatalf("setup: clocks after the resolve = %+v", rows)
+	}
 	before := e.snapshot()
-	if len(before) != 1 {
+	if len(before) != 2 {
 		t.Fatalf("setup: %d rows", len(before))
 	}
 	now := pdAt(20, 0, 0)
@@ -407,7 +332,7 @@ func TestProductDiscussionTwoClockIntegration_ClosedDiscussionKeepsItsOldResult(
 	}
 	// A reopen is the one thing that starts new clocks (unchanged, P-45).
 	e.mustDeliver(pdBoardEv("IN_PROGRESS", pdAt(21, 0, 0)))
-	if got := len(e.allRows()); got < 2 {
+	if got := len(e.allRows()); got < 3 {
 		t.Errorf("a reopen registered no new clock: %v", e.names())
 	}
 }

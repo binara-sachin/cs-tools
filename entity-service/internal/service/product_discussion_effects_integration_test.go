@@ -102,8 +102,8 @@ type pieClock struct {
 	Pause         float64
 }
 
-// clocks lists the RESOLUTION clocks of the issue (the clocks these tests were written for
-// under migration 0307); allClocks adds the RESPONSE clocks of migration 0312.
+// clocks lists the RESOLUTION clocks of the issue (the clocks these tests were written for);
+// allClocks adds the RESPONSE clocks.
 func (e *pieEnv) clocks(wi string) []pieClock {
 	return e.queryClocks(wi, `AND sp.target = 'RESOLUTION'`)
 }

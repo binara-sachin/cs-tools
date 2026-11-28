@@ -22,7 +22,6 @@ import (
 	"testing"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
-	"github.com/wso2-open-operations/cs-tools/entity-service/internal/engineeringentity"
 )
 
 func TestParseProductDiscussionInfo(t *testing.T) {
@@ -71,49 +70,5 @@ func TestParseProductDiscussionInfo_RoundTripsTheBuiltBody(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		g, _ := json.Marshal(got)
 		t.Errorf("got %s", g)
-	}
-}
-
-func TestWebhookPayloadIssueBody(t *testing.T) {
-	tests := []struct {
-		name, json  string
-		wantBody    *string
-		wantCarried bool
-	}{
-		{"string", `{"issue":{"body":"hello"}}`, strp("hello"), true},
-		{"null is an empty body", `{"issue":{"body":null}}`, nil, true},
-		{"absent leaves it alone", `{"issue":{"title":"t"}}`, nil, false},
-		{"not a string leaves it alone", `{"issue":{"body":42}}`, nil, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			var wp webhookPayload
-			if err := json.Unmarshal([]byte(tc.json), &wp); err != nil {
-				t.Fatal(err)
-			}
-			body, carried := wp.issueBody()
-			if carried != tc.wantCarried || !reflect.DeepEqual(body, tc.wantBody) {
-				t.Errorf("got (%v, %v), want (%v, %v)", body, carried, tc.wantBody, tc.wantCarried)
-			}
-		})
-	}
-}
-
-// A bulk read writes a body it has and never clears one: an empty content body is
-// indistinguishable from "not sent".
-func TestIssueSnapshotDescription(t *testing.T) {
-	c := issueSnapshotFromContent("id", engineeringentity.ProjectItemContent{Title: "t", State: "OPEN", Body: "b"})
-	if !c.SetDescription || c.Description == nil || *c.Description != "b" {
-		t.Errorf("content with a body: %+v", c)
-	}
-	if c = issueSnapshotFromContent("id", engineeringentity.ProjectItemContent{Title: "t", State: "OPEN"}); c.SetDescription {
-		t.Errorf("content without a body must not touch the description: %+v", c)
-	}
-	d := issueSnapshotFromDetail("id", engineeringentity.IssueDetail{Title: "t", State: "open", Body: strp("x")})
-	if !d.SetDescription || d.Description == nil || *d.Description != "x" {
-		t.Errorf("detail with a body: %+v", d)
-	}
-	if d = issueSnapshotFromDetail("id", engineeringentity.IssueDetail{Title: "t", State: "open"}); d.SetDescription {
-		t.Errorf("detail without a body must not touch the description: %+v", d)
 	}
 }

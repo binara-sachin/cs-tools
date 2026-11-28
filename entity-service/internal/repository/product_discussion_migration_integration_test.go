@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Migrations 0303-0305 and 100029: product discussions (work item type PRODUCT_DISCUSSION,
+// Migrations 0310, 0311 and 100030: product discussions (work item type PRODUCT_DISCUSSION,
 // its tables, the internal-only row-level security). Run against a real Postgres
 // with those migrations applied; skipped without ENTITY_TEST_DATABASE_URL.
 //
@@ -41,7 +41,7 @@ import (
 
 var productDiscussionNewTables = []string{
 	"product_discussion", "github_issue_link", "work_item_link", "work_item_status_event",
-	"comment_github_ref", "board_status_map", "work_item_creation_request",
+	"board_status_map", "work_item_creation_request",
 }
 
 func pdTx(t *testing.T) (context.Context, pgx.Tx) {
@@ -187,7 +187,7 @@ func TestProductDiscussionUniqueConstraints(t *testing.T) {
 	pdExec(t, ctx, tx, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id)
 		VALUES ($1, 'acme-org', 'product-repo', 8, 'I_node3')`, pd2)
 
-	// 0311 dropped the one-active-link-per-issue index.
+	// The schema has no one-active-link-per-issue index, only the per-case one.
 	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM pg_indexes WHERE indexname = 'work_item_link_one_active_affects_key' AND schemaname = current_schema()`); n != 0 {
 		t.Errorf("the old index work_item_link_one_active_affects_key still exists")
 	}
@@ -336,16 +336,15 @@ func TestProductDiscussionRowLevelSecurity(t *testing.T) {
 	pdExec(t, ctx, tx, `INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key) VALUES ($1, 'OPEN', 'PRODUCT_TEAM', NOW(), 'WEBHOOK', 'rls-1')`, pdID)
 	pdExec(t, ctx, tx, `INSERT INTO work_item_creation_request (idempotency_key, case_id, request_hash, kind, created_by, updated_by) VALUES ('rls', $1, 'h', 'PRODUCT_DISCUSSION', 't', 't')`, caseID)
 	for _, id := range []string{caseID, pdID} {
-		commentID := pdScalar[string](t, ctx, tx, `INSERT INTO comment (created_on, created_by, work_item_id, content) VALUES (NOW(), 'test', $1, 'c') RETURNING id::text`, id)
+		pdExec(t, ctx, tx, `INSERT INTO comment (created_on, created_by, work_item_id, content) VALUES (NOW(), 'test', $1, 'c')`, id)
 		pdExec(t, ctx, tx, `INSERT INTO work_item_activity (created_on, created_by, work_item_id) VALUES (NOW(), 'test', $1)`, id)
 		pdExec(t, ctx, tx, `INSERT INTO work_item_watcher (work_item_id, user_id) VALUES ($1, $2)`, id, user)
-		if id == pdID {
-			pdExec(t, ctx, tx, `INSERT INTO comment_github_ref (comment_id, github_comment_id, origin) VALUES ($1, 99, 'PORTAL')`, commentID)
-		}
 	}
 
 	// The role needs table privileges; the migrations do not grant them.
-	pdExec(t, ctx, tx, `GRANT SELECT, INSERT, UPDATE, DELETE ON `+strings.Join(productDiscussionNewTables, ", ")+` TO csm_app`)
+	// (Every table of the schema: the policies read other tables through their helper functions,
+	// and a freshly built database grants csm_app nothing. Rolled back with the transaction.)
+	pdExec(t, ctx, tx, `DO $$ BEGIN EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO csm_app', current_schema()); END $$`)
 
 	count := func(table string, where string, args ...any) int {
 		return pdScalar[int](t, ctx, tx, `SELECT count(*) FROM `+table+` WHERE `+where, args...)

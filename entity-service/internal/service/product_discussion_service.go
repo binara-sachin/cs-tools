@@ -99,6 +99,7 @@ type productDiscussionService struct {
 	cases    productDiscussionLinkCases    // nil: no work notes (WithProductDiscussionLinkEffects)
 	commands productDiscussionLinkCommands // nil: no GitHub comment (WithProductDiscussionLinkEffects)
 	sla      WorkItemSLAEngine             // nil: no SLA clock at manual registration (WithProductDiscussionSLA)
+	bots     map[string]bool               // the portal's own GitHub logins; nil: none (WithProductDiscussionBotLogins)
 	now      func() time.Time              // the SLA standing's "now"; time.Now when nil
 }
 
@@ -549,13 +550,80 @@ func (s *productDiscussionService) registerFromGitHub(ctx context.Context, req d
 		CaseID: req.CaseID, Actor: email, Title: title,
 		Priority: issuePriorityFromLabels(detail.Labels), Category: issueCategoryFromLabels(detail.Labels),
 		OpenedByEmail: footer.OpenedBy, ABTTeam: footer.ABTTeam, PublicIssueURL: footer.PublicIssueURL,
-		Issue: ref, State: state, StateReason: stateReason, Labels: detail.Labels, Description: detail.Body,
+		Issue: ref, State: state, StateReason: stateReason, Labels: detail.Labels,
 		GitHubCreatedOn: parseRFC3339(detail.CreatedAt), GitHubUpdatedOn: parseRFC3339(detail.UpdatedAt), GitHubClosedOn: parseRFC3339Ptr(detail.ClosedAt),
 	})
 	if errors.Is(err, repository.ErrGitHubIssueAlreadyLinked) {
 		return "", nil // another request registered it first: re-read
 	}
+	if err == nil && id != "" {
+		s.recordFirstResponse(ctx, id, owner, repoName, req.IssueNumber)
+	}
 	return id, err
+}
+
+// productDiscussionCommentLister and productDiscussionFirstResponseRepo are what the
+// first-response read needs beyond the link: the issue's comments through the engineering
+// entity, and the repository's candidate write. Both are optional (type-asserted).
+type productDiscussionCommentLister interface {
+	ListIssueComments(ctx context.Context, org, owner, repo string, number int, q engineeringentity.ListCommentsQuery) ([]engineeringentity.IssueComment, error)
+}
+
+// The engineering entity client lists comments; a client that stopped doing so would silently skip the read.
+var _ productDiscussionCommentLister = (*engineeringentity.Client)(nil)
+
+type productDiscussionFirstResponseRepo interface {
+	RecordFirstResponseCandidate(ctx context.Context, c repository.FirstResponseComment) (repository.FirstResponseOutcome, error)
+}
+
+// recordFirstResponse sets first_response_on of a just-registered issue from its earliest
+// comment that is neither the portal's own nor an echo of a portal comment. No comment is
+// stored. Best effort: a failure is logged and the reconciliation's first-response pass
+// retries it.
+func (s *productDiscussionService) recordFirstResponse(ctx context.Context, workItemID, owner, repoName string, number int) {
+	lister, ok := s.eng.(productDiscussionCommentLister)
+	rec, ok2 := s.repo.(productDiscussionFirstResponseRepo)
+	if !ok || !ok2 {
+		return
+	}
+	readCtx, cancel := context.WithTimeout(ctx, productLinkDetailTimeout)
+	defer cancel()
+	for page := 1; page <= reconcileMaxCommentPages; page++ {
+		batch, err := lister.ListIssueComments(readCtx, owner, owner, repoName, number,
+			engineeringentity.ListCommentsQuery{PerPage: reconcileCommentPageSize, Page: page})
+		if err != nil {
+			slog.WarnContext(ctx, "product discussion link: reading the issue's comments for its first response failed; the reconciliation retries it",
+				"workItemId", workItemID, "err", err)
+			return
+		}
+		for _, c := range batch {
+			author := ""
+			if c.AuthorLogin != nil {
+				author = *c.AuthorLogin
+			}
+			if isBotLogin(s.bots, author) {
+				continue
+			}
+			created := s.clockNow().UTC()
+			if t := parseRFC3339(c.CreatedAt); t != nil {
+				created = *t
+			}
+			out, err := rec.RecordFirstResponseCandidate(readCtx, repository.FirstResponseComment{
+				WorkItemID: workItemID, CommentID: c.ID, Body: c.Body, Author: author, CreatedOn: created})
+			if err != nil {
+				slog.WarnContext(ctx, "product discussion link: recording the first response failed; the reconciliation retries it",
+					"workItemId", workItemID, "err", err)
+				return
+			}
+			if out.Echo {
+				continue
+			}
+			return // the earliest qualifying reply is applied
+		}
+		if len(batch) < reconcileCommentPageSize {
+			return
+		}
+	}
 }
 
 func parseRFC3339(s string) *time.Time {

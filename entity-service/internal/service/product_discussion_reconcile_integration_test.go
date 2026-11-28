@@ -409,7 +409,6 @@ func TestProductDiscussionBackfillIntegration(t *testing.T) {
 		total.Considered += resp.Considered
 		total.CreatedMatched += resp.CreatedMatched
 		total.CreatedUnmatched += resp.CreatedUnmatched
-		total.CommentsWritten += resp.CommentsWritten
 		total.StatusEventsWritten += resp.StatusEventsWritten
 		total.SkippedPatch += resp.SkippedPatch
 		total.SkippedPullRequest += resp.SkippedPullRequest
@@ -422,7 +421,7 @@ func TestProductDiscussionBackfillIntegration(t *testing.T) {
 		}
 		req.Cursor = resp.NextCursor
 	}
-	if total.Considered != 8 || total.CreatedMatched != 3 || total.CreatedUnmatched != 2 || total.CommentsWritten != 2 || total.StatusEventsWritten != 2 ||
+	if total.Considered != 8 || total.CreatedMatched != 3 || total.CreatedUnmatched != 2 || total.StatusEventsWritten != 2 ||
 		total.SkippedPatch != 2 || total.SkippedPullRequest != 1 || total.Failed != 0 || calls < 3 {
 		t.Fatalf("real run = %+v in %d calls", total, calls)
 	}
@@ -491,23 +490,17 @@ func TestProductDiscussionBackfillIntegration(t *testing.T) {
 		ev[1].Key != "bf-e2" || ev[1].From != "OPEN" || ev[1].To != "WAITING_ON_CS" {
 		t.Errorf("events = %+v", ev)
 	}
-	rows, err := e.pool.Query(e.ctx, `SELECT c.content, c.created_by, c.type::TEXT, r.origin, r.github_comment_id FROM comment c JOIN comment_github_ref r ON r.comment_id = c.id
-		WHERE c.work_item_id = $1::uuid ORDER BY c.created_on`, id)
-	if err != nil {
-		t.Fatal(err)
+	// No comment and no body is stored; the first reply sets first_response_on (hubot's comment
+	// is a bot's, octo's is the first one that counts).
+	e.noContent(id)
+	if on, by, _ := e.firstResponse(id); on == nil || !on.Equal(time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)) || by == nil || *by != "octo" {
+		t.Errorf("first_response_on=%v by=%v, want octo's comment", on, by)
 	}
-	var got []string
-	for rows.Next() {
-		var content, by, typ, origin string
-		var gid int64
-		if err := rows.Scan(&content, &by, &typ, &origin, &gid); err != nil {
-			t.Fatal(err)
-		}
-		got = append(got, fmt.Sprintf("%s|%s|%s|%s|%d", content, by, typ, origin, gid))
+	if n := e.count(`SELECT count(*) FROM github_issue_link WHERE lower(owner) = $1 AND first_response_on IS NOT NULL`, rcOwner); n != 1 {
+		t.Errorf("%d links have a first response, want only the issue with comments", n)
 	}
-	rows.Close()
-	if fmt.Sprint(got) != "[first|octo|WORK_NOTE|GITHUB|880001 second|hubot|WORK_NOTE|GITHUB|880002]" {
-		t.Errorf("comments = %v", got)
+	for _, n := range []int{102, 103, 104, 107} {
+		e.noContent(byIssue(n))
 	}
 	// The closed one carries its state.
 	if l := e.link(byIssue(107)); l.State != "CLOSED" || l.Reason != "completed" || l.Closed == nil {
@@ -532,19 +525,18 @@ func TestProductDiscussionBackfillIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resp.AlreadyKnown != 5 || resp.CreatedMatched != 0 || resp.CreatedUnmatched != 0 || resp.CommentsWritten != 0 || resp.StatusEventsWritten != 0 || resp.SkippedPatch != 2 || resp.More {
+	if resp.AlreadyKnown != 5 || resp.CreatedMatched != 0 || resp.CreatedUnmatched != 0 || resp.StatusEventsWritten != 0 || resp.SkippedPatch != 2 || resp.More {
 		t.Fatalf("second run = %+v", resp)
 	}
 	if rowCount() != before || e.linkSnapshot(id) != linkBefore {
 		t.Errorf("the second run changed rows: %s -> %s", before, rowCount())
 	}
 
-	// Gaps are filled, and only gaps.
-	e.exec(`DELETE FROM comment WHERE id = (SELECT comment_id FROM comment_github_ref WHERE github_comment_id = 880002)`)
+	// Gaps (board events) are filled, and only gaps.
 	e.exec(`DELETE FROM work_item_status_event WHERE dedupe_key = 'bf-e1'`)
 	e.exec(`UPDATE github_issue_link SET board_status_raw = 'In Progress', board_status = 'IN_PROGRESS' WHERE work_item_id = $1::uuid`, id)
 	resp, err = svc.Backfill(e.ctx, again)
-	if err != nil || resp.AlreadyKnown != 5 || resp.CommentsWritten != 1 || resp.StatusEventsWritten != 1 {
+	if err != nil || resp.AlreadyKnown != 5 || resp.StatusEventsWritten != 1 {
 		t.Fatalf("gap run = %+v err=%v", resp, err)
 	}
 	if e.link(id).Raw != "In Progress" {
@@ -554,7 +546,7 @@ func TestProductDiscussionBackfillIntegration(t *testing.T) {
 		t.Errorf("after the fill: %s, want %s", rowCount(), before)
 	}
 	resp, err = svc.Backfill(e.ctx, again)
-	if err != nil || resp.CommentsWritten != 0 || resp.StatusEventsWritten != 0 {
+	if err != nil || resp.StatusEventsWritten != 0 {
 		t.Fatalf("fourth run = %+v err=%v", resp, err)
 	}
 
@@ -733,9 +725,8 @@ func TestProductDiscussionReconcileIntegration_WebhookMoveAdoptsTheSyntheticEven
 	}
 }
 
-// Reconciliation writes a body it reads and never empties the description: a board
-// item with no body is indistinguishable from "not sent".
-func TestProductDiscussionReconcileIntegration_Description(t *testing.T) {
+// Reconciliation stores no issue body: a board item that carries one leaves the description NULL.
+func TestProductDiscussionReconcileIntegration_StoresNoBody(t *testing.T) {
 	e := rcSeed(t)
 	a := e.mkLinked(1, "seed A", "Open")
 	body, updated := "Reconciled body.\n\nProduct : rc-1.0\nOpened by : rc@example.test", "2026-11-10T10:00:00Z"
@@ -749,54 +740,20 @@ func TestProductDiscussionReconcileIntegration_Description(t *testing.T) {
 		return engineeringentity.ProjectItemsPage{Items: []engineeringentity.ProjectItem{it}}, nil
 	}
 	svc := e.service(eng)
-	if d := pdDetail(t, e.pool, a); d.Description != nil {
-		t.Fatalf("seed description = %s", strOrNil(d.Description))
+	for i := 0; i < 2; i++ {
+		e.run(svc)
+		e.noContent(a)
+		body, updated = "Second body.", "2026-11-12T10:00:00Z"
 	}
-	if _, err := svc.Reconcile(e.ctx, domain.ProductDiscussionReconcileRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	d := pdDetail(t, e.pool, a)
-	if d.Description == nil || *d.Description != body || d.IssueInfo == nil || strOrNil(d.IssueInfo.Product) != "rc-1.0" || strOrNil(d.IssueInfo.OpenedBy) != "rc@example.test" {
-		t.Fatalf("after a reconcile with a body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
-	}
-	var changedOn1 time.Time
-	if err := e.pool.QueryRow(e.ctx, `SELECT updated_on FROM work_item WHERE id = $1::uuid`, a).Scan(&changedOn1); err != nil {
-		t.Fatal(err)
-	}
-
-	// Same body again: nothing is rewritten. An empty body: nothing is cleared.
-	if _, err := svc.Reconcile(e.ctx, domain.ProductDiscussionReconcileRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	var changedOn2 time.Time
-	if err := e.pool.QueryRow(e.ctx, `SELECT updated_on FROM work_item WHERE id = $1::uuid`, a).Scan(&changedOn2); err != nil || !changedOn2.Equal(changedOn1) {
-		t.Errorf("an unchanged body rewrote work_item: %v -> %v (%v)", changedOn1, changedOn2, err)
-	}
-	body, updated = "", "2026-11-11T10:00:00Z"
-	if _, err := svc.Reconcile(e.ctx, domain.ProductDiscussionReconcileRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	if d := pdDetail(t, e.pool, a); d.Description == nil || *d.Description != "Reconciled body.\n\nProduct : rc-1.0\nOpened by : rc@example.test" {
-		t.Errorf("an empty board body changed the description: %s", strOrNil(d.Description))
-	}
-	// A new body replaces it.
-	body, updated = "Second body.", "2026-11-12T10:00:00Z"
-	if _, err := svc.Reconcile(e.ctx, domain.ProductDiscussionReconcileRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	if d := pdDetail(t, e.pool, a); d.Description == nil || *d.Description != "Second body." || d.IssueInfo != nil {
-		t.Errorf("a changed body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	if _, _, changed := e.firstResponse(a); changed != nil {
+		t.Errorf("a reconcile stamped content_changed_on=%v", changed)
 	}
 }
 
-// Backfill of a known issue fills a NULL description and never overwrites a stored one.
-func TestProductDiscussionBackfillIntegration_FillsOnlyAMissingDescription(t *testing.T) {
+// Backfill stores no issue body either: neither for a new issue nor when it fills a known one.
+func TestProductDiscussionBackfillIntegration_StoresNoBody(t *testing.T) {
 	e := rcSeed(t)
-	empty, stored := e.mkLinked(301, "no body yet", ""), e.mkLinked(302, "has a body", "")
-	e.exec(`UPDATE work_item SET description = 'stored body' WHERE id = $1::uuid`, stored)
-	// A NULL left by a webhook that cleared the body, newer than the backfill's read.
-	cleared := e.mkLinked(303, "cleared since", "")
-	e.exec(`UPDATE github_issue_link SET github_updated_on = '2026-11-20T10:00:00Z' WHERE work_item_id = $1::uuid`, cleared)
+	known := e.mkLinked(301, "known", "")
 	eng := &fakeSyncEng{}
 	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
 		if q.State != "open" || q.Page > 1 {
@@ -804,21 +761,23 @@ func TestProductDiscussionBackfillIntegration_FillsOnlyAMissingDescription(t *te
 		}
 		return []engineeringentity.IssueDetail{
 			withBody(issue(301), "Filled by backfill.\n\nProduct : bf-1.0"),
-			withBody(issue(302), "A different body from GitHub."),
-			withBody(issue(303), "The old body, read before it was deleted."),
+			withBody(issue(302), "A new issue.\n\nProduct : bf-2.0\nABT Team : Team A\nOpened by : eng@example.test"),
 		}, nil
 	}
 	resp, err := e.service(eng).Backfill(e.ctx, domain.ProductDiscussionBackfillRequest{Owner: rcOwner, Repository: rcRepo, MaxIssues: 100})
-	if err != nil || resp.AlreadyKnown != 3 || resp.Failed != 0 {
+	if err != nil || resp.AlreadyKnown != 1 || resp.CreatedUnmatched != 1 {
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
-	if d := pdDetail(t, e.pool, cleared); d.Description != nil {
-		t.Errorf("a read older than the link refilled a cleared description: %s", strOrNil(d.Description))
+	var created string
+	if err := e.pool.QueryRow(e.ctx, `SELECT work_item_id::TEXT FROM github_issue_link WHERE lower(owner) = $1 AND issue_number = 302`, rcOwner).Scan(&created); err != nil {
+		t.Fatal(err)
 	}
-	if d := pdDetail(t, e.pool, empty); d.Description == nil || *d.Description != "Filled by backfill.\n\nProduct : bf-1.0" || strOrNil(d.IssueInfo.Product) != "bf-1.0" {
-		t.Errorf("a NULL description was not filled: %s", strOrNil(d.Description))
-	}
-	if d := pdDetail(t, e.pool, stored); d.Description == nil || *d.Description != "stored body" {
-		t.Errorf("a stored description was overwritten: %s", strOrNil(d.Description))
+	e.noContent(known)
+	e.noContent(created)
+	// The footer is parsed in memory and stored in product_discussion.
+	var email, abt *string
+	if err := e.pool.QueryRow(e.ctx, `SELECT opened_by_email, abt_team FROM product_discussion WHERE id = $1::uuid`, created).Scan(&email, &abt); err != nil ||
+		email == nil || *email != "eng@example.test" || abt == nil || *abt != "Team A" {
+		t.Errorf("footer fields = %v %v %v", email, abt, err)
 	}
 }

@@ -54,18 +54,16 @@ know is flat wall-clock time.
 
 `PRODUCT_DISCUSSION` work items (internal GitHub issues raised from a case) run on the same engine through their own
 subject (`internal/service/sla_product_discussion.go`, repository `sla_product_discussion_repo.go`). Their policies are the
-seven rows of migration `0312` (`applies_to = 'PRODUCT_DISCUSSION'`, source `CSM`), two clocks per priority: an
+seven rows of migration `0311` (`applies_to = 'PRODUCT_DISCUSSION'`, source `CSM`), two clocks per priority: an
 Acknowledgement/Response clock (target RESPONSE) and a Resolution clock (target RESOLUTION). P0: Response 1h on
 `CS 24x7`, no Resolution. P1: Acknowledgement 8h, Resolution 24h, both `CS 24x7`. P2: 12h / 24h and P3: 12h / 60h on
-`CS 12x5 IST` (Mon-Fri 09:00-21:00 Asia/Kolkata). No priority (a Feature Request), no clock. The three 0307 policies
-(`Product Discussion P1/P2/P3`) are retired (`is_active = FALSE`), not deleted: they keep the clocks of closed
-discussions, which keep their old results.
+`CS 12x5 IST` (Mon-Fri 09:00-21:00 Asia/Kolkata). No priority (a Feature Request), no clock.
 Facts:
 `priority`, `state` (CLOSED when the GitHub issue is closed; REOPENED when a GitHub reopen is newer than the board's
 last move to Resolved/Closed; else the board status; OPEN when not on a board), `waits_on` (CS only for
-WAITING_ON_CS), `github_state`, `category`, and `acknowledged` ("TRUE" once the first GitHub comment by a login outside
-`GIT_INTERNALS_BOT_LOGINS` exists; a portal comment and its adopted echo keep origin PORTAL and do not count; a comment
-deleted on GitHub still counts). Only WAITING_ON_CS pauses; RESOLVED or CLOSED stops. The RESPONSE clock also stops when
+WAITING_ON_CS), `github_state`, `category`, and `acknowledged` ("TRUE" once `github_issue_link.first_response_on` is set: the creation time of the
+first GitHub comment by a login outside `GIT_INTERNALS_BOT_LOGINS` that is not an echo of a portal comment, written by the
+webhook or the reconcile first-response phase; no comment is stored; a comment deleted on GitHub still counts). Only WAITING_ON_CS pauses; RESOLVED or CLOSED stops. The RESPONSE clock also stops when
 acknowledged (ACHIEVED at that comment's time) and its start condition carries `acknowledgedISEMPTY`, so a later
 recalculation cannot register a second one.
 
@@ -75,7 +73,7 @@ recalculation cannot register a second one.
   ends with the link's current state when the history lacks it (backfill writes no close events).
 - A reopen gets a new clock back-dated to creation; resolved/closed time does not count. A priority change cancels
   the old clock and back-dates the new one. Rebuilds are serialised per work item (advisory lock).
-- A stored GitHub comment (webhook `created`, inserted as origin GITHUB) triggers the same asynchronous recalculate a status
+- A webhook `created` comment that sets or lowers `first_response_on` triggers the same asynchronous recalculate a status
   change does. Edits and deletes trigger nothing. A resolved/closed discussion that already has any product-discussion
   clock (retired policies included) is never given new ones by a recalculate (closed discussions keep their results);
   a reopen still registers through the applicable path.

@@ -80,7 +80,6 @@ var rlsProtectedTables = []string{
 	"github_issue_link",
 	"work_item_link",
 	"work_item_status_event",
-	"comment_github_ref",
 	"board_status_map",
 	"work_item_creation_request",
 	"github_command",

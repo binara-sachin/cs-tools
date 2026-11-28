@@ -710,9 +710,6 @@ type slaEngineRepo struct {
 	// see GetCaseFacts' own doc comment for why CaseFacts.CSEngineerResponseComment
 	// must use this exact role, not a looser "any internal user" check.
 	csEngineerRole string
-	// pdBotLogins are the portal's own GitHub logins, lower-cased; see
-	// WithProductDiscussionBotLogins.
-	pdBotLogins []string
 }
 
 // NewSLAEngineRepository constructs an SLAEngineRepository backed by the

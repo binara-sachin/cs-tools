@@ -120,18 +120,22 @@ type fakeSyncRepo struct {
 	linked         map[string]bool // work item id -> has an active AFFECTS link
 	attached       map[string]string
 
-	// The reconcile comment pass: links to read, the lock, and what was written.
-	commentLinks []repository.CommentSyncLink
-	busy         bool
-	released     int
-	synced       []repository.CommentSyncParams
-	syncResult   repository.CommentSyncResult
+	// The reconcile first-response pass: links to read, the lock, and what was applied.
+	frLinks  []repository.FirstResponseLink
+	busy     bool
+	released int
+	// recorded are the comments applied as first-response candidates, in order; echoIDs
+	// are the ones the repository reports as the portal's own; frUnchanged makes a
+	// non-echo candidate report no change.
+	recorded    []repository.FirstResponseComment
+	echoIDs     map[int64]bool
+	frUnchanged bool
 }
 
 func newFakeSyncRepo() *fakeSyncRepo {
 	return &fakeSyncRepo{byNode: map[string]*repository.LinkedIssue{}, byIssue: map[string]*repository.LinkedIssue{},
 		tracking: true, mapped: true, caseByWSO2: map[string]string{}, caseByNumber: map[string]string{}, setStates: map[string]string{},
-		linked: map[string]bool{}, attached: map[string]string{}}
+		linked: map[string]bool{}, attached: map[string]string{}, echoIDs: map[int64]bool{}}
 }
 
 func (r *fakeSyncRepo) LinkByIssue(_ context.Context, owner, repo string, n int) (*repository.LinkedIssue, error) {
@@ -172,18 +176,21 @@ func (r *fakeSyncRepo) TryReconcileLock(context.Context) (func(), bool, error) {
 	}
 	return func() { r.released++ }, true, nil
 }
-func (r *fakeSyncRepo) ListLinksForCommentSync(_ context.Context, _ string, _ int, _ time.Time, afterID string, limit int) ([]repository.CommentSyncLink, error) {
-	var out []repository.CommentSyncLink
-	for _, l := range r.commentLinks {
+func (r *fakeSyncRepo) ListLinksForFirstResponse(_ context.Context, _ string, _ int, _ time.Time, afterID string, limit int) ([]repository.FirstResponseLink, error) {
+	var out []repository.FirstResponseLink
+	for _, l := range r.frLinks {
 		if l.WorkItemID > afterID && len(out) < limit {
 			out = append(out, l)
 		}
 	}
 	return out, nil
 }
-func (r *fakeSyncRepo) SyncGitHubComments(_ context.Context, p repository.CommentSyncParams) (repository.CommentSyncResult, error) {
-	r.synced = append(r.synced, p)
-	return r.syncResult, nil
+func (r *fakeSyncRepo) RecordFirstResponseCandidate(_ context.Context, c repository.FirstResponseComment) (repository.FirstResponseOutcome, error) {
+	r.recorded = append(r.recorded, c)
+	if r.echoIDs[c.CommentID] {
+		return repository.FirstResponseOutcome{Echo: true}, nil
+	}
+	return repository.FirstResponseOutcome{Changed: !r.frUnchanged}, nil
 }
 func (r *fakeSyncRepo) MappedRepository(_ context.Context, owner, repo string) (string, string, bool, error) {
 	return owner, repo, r.mapped, nil
@@ -199,13 +206,13 @@ func (r *fakeSyncRepo) CaseIDByNumber(_ context.Context, v string) (string, erro
 }
 func (r *fakeSyncRepo) BackfillCreate(_ context.Context, p repository.BackfillCreateParams) (repository.BackfillCreateResult, error) {
 	r.created = append(r.created, p)
-	return repository.BackfillCreateResult{WorkItemID: "wi", AlreadyLinked: r.createdAlready, CommentsInserted: len(p.Comments)}, nil
+	return repository.BackfillCreateResult{WorkItemID: "wi", AlreadyLinked: r.createdAlready}, nil
 }
 func (r *fakeSyncRepo) BackfillAttachCase(_ context.Context, id, caseID, _ string) (bool, error) {
 	r.attached[id] = caseID
 	return true, nil
 }
-func (r *fakeSyncRepo) BackfillFill(_ context.Context, id string, _ []repository.GitHubCommentInput, _ *repository.BoardSync, _ *string, _ *time.Time) (repository.BackfillFillResult, error) {
+func (r *fakeSyncRepo) BackfillFill(_ context.Context, id string, _ *repository.BoardSync) (repository.BackfillFillResult, error) {
 	r.filled = append(r.filled, id)
 	return repository.BackfillFillResult{}, nil
 }
@@ -723,7 +730,7 @@ func TestBackfill_CreatesMatchedAndUnmatchedFromTheFooter(t *testing.T) {
 			{EventNodeID: "e1", NewStatus: s("Open"), OccurredAt: "2026-11-01T10:00:01Z"}}}}, nil
 	}
 	resp, err := svc.Backfill(context.Background(), domain.ProductDiscussionBackfillRequest{Owner: "example-org", Repository: "example-repo"})
-	if err != nil || resp.CreatedMatched != 1 || resp.CreatedUnmatched != 1 || resp.Considered != 2 || resp.CommentsWritten != 1 {
+	if err != nil || resp.CreatedMatched != 1 || resp.CreatedUnmatched != 1 || resp.Considered != 2 {
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
 	if len(repo.created) != 2 {
@@ -731,16 +738,20 @@ func TestBackfill_CreatesMatchedAndUnmatchedFromTheFooter(t *testing.T) {
 	}
 	m, u := repo.created[0], repo.created[1]
 	if m.CaseID != "case-1" || m.OpenedByEmail != "eng@example.test" || m.ABTTeam != "Team A" || m.PublicIssueURL != "" || m.Priority != "P2" ||
-		m.Category != "Type/Query" || m.State != "OPEN" || len(m.Comments) != 1 || m.Comments[0].Author != "octo" || m.Comments[0].GitHubCommentID != 11 ||
+		m.Category != "Type/Query" || m.State != "OPEN" ||
 		m.Board == nil || m.Board.ProjectNumber != 7 || len(m.Board.Changes) != 1 || m.Actor != backfillActor {
 		t.Errorf("matched = %+v", m)
 	}
-	if m.Unmatched || !u.Unmatched || u.CaseID != "" || len(u.Comments) != 0 {
+	if m.Unmatched || !u.Unmatched || u.CaseID != "" {
 		t.Errorf("unmatched = %+v", u)
+	}
+	// No comment is imported; the first reply of the new issue is applied as a candidate.
+	if len(repo.recorded) != 1 || repo.recorded[0].CommentID != 11 || repo.recorded[0].Author != "octo" || repo.recorded[0].WorkItemID != "wi" {
+		t.Errorf("first-response candidates = %+v, want only the comment of issue 1", repo.recorded)
 	}
 }
 
-func TestBackfill_RateLimitStopsBeforeAnythingIsCreatedForThatIssue(t *testing.T) {
+func TestBackfill_RateLimitedFirstResponseReadStopsTheCallAfterTheIssueIsCreated(t *testing.T) {
 	eng, repo, svc := backfillFixture()
 	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
 		if q.State != "open" || q.Page > 1 {
@@ -755,17 +766,13 @@ func TestBackfill_RateLimitStopsBeforeAnythingIsCreatedForThatIssue(t *testing.T
 		return nil, nil
 	}
 	resp, err := svc.Backfill(context.Background(), domain.ProductDiscussionBackfillRequest{Owner: "example-org", Repository: "example-repo"})
-	if err != nil || !resp.More || resp.RetryAfterSeconds != 120 || resp.CreatedUnmatched != 1 || len(repo.created) != 1 {
+	// The issue is registered before its comments are read; the 429 only stops the call.
+	if err != nil || !resp.More || resp.RetryAfterSeconds != 120 || resp.CreatedUnmatched != 2 || len(repo.created) != 2 {
 		t.Fatalf("resp = %+v err=%v created=%d", resp, err, len(repo.created))
 	}
 	var cur backfillCursor
 	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseOpen || cur.Page != 1 || cur.Offset != 1 {
 		t.Fatalf("cursor = %+v: it must resume at the second issue", cur)
-	}
-	eng.comments = nil
-	resp, err = svc.Backfill(context.Background(), domain.ProductDiscussionBackfillRequest{Owner: "example-org", Repository: "example-repo", Cursor: resp.NextCursor})
-	if err != nil || resp.More || resp.CreatedUnmatched != 2 || len(repo.created) != 3 {
-		t.Fatalf("resumed = %+v err=%v", resp, err)
 	}
 }
 
@@ -889,7 +896,7 @@ func TestBackfill_TimeBudgetStopsAfterOneIssue(t *testing.T) {
 	}
 }
 
-func TestBackfill_SkipsCommentsOfTheConfiguredBotsButNotProjectAutomation(t *testing.T) {
+func TestBackfill_FirstReplyIgnoresTheConfiguredBotsAndPortalEchoesButNotProjectAutomation(t *testing.T) {
 	eng, repo, svc := backfillFixture()
 	svc.bots = botLoginSet([]string{"Portal-Bot", "github-project-automation[bot]"})
 	eng.list = func(q engineeringentity.ListIssueDetailsQuery) ([]engineeringentity.IssueDetail, error) {
@@ -907,16 +914,19 @@ func TestBackfill_SkipsCommentsOfTheConfiguredBotsButNotProjectAutomation(t *tes
 			{ID: 4, Body: "no author"},
 		}, nil
 	}
+	// Project automation's comment (2) is the earliest reply that counts; it is an echo of a
+	// portal comment here, so the next one (3) is the first response and the read stops.
+	repo.echoIDs[2] = true
 	resp, err := svc.Backfill(context.Background(), domain.ProductDiscussionBackfillRequest{Owner: "example-org", Repository: "example-repo"})
 	if err != nil || len(repo.created) != 1 {
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
 	var ids []int64
-	for _, c := range repo.created[0].Comments {
-		ids = append(ids, c.GitHubCommentID)
+	for _, c := range repo.recorded {
+		ids = append(ids, c.CommentID)
 	}
-	if fmt.Sprint(ids) != "[2 3 4]" {
-		t.Errorf("comments kept = %v, want [2 3 4]: the bot's is skipped, project automation's is not", ids)
+	if fmt.Sprint(ids) != "[2 3]" {
+		t.Errorf("candidates = %v, want [2 3]: the bot's is skipped, the echo is passed over, the read stops at the first reply that counts", ids)
 	}
 }
 
@@ -1026,10 +1036,10 @@ func TestReconcile_NotOnBoardGitHubNotFoundOrGoneMarksInaccessible(t *testing.T)
 	}
 }
 
-// --- the comment phase ---
+// --- the first-response phase ---
 
-func commentLink(id string, n int) repository.CommentSyncLink {
-	return repository.CommentSyncLink{WorkItemID: id, Owner: "example-org", Repository: "example-repo", IssueNumber: n}
+func frLink(id string, n int) repository.FirstResponseLink {
+	return repository.FirstResponseLink{WorkItemID: id, Owner: "example-org", Repository: "example-repo", IssueNumber: n}
 }
 
 func ghComment(id int64, author string) engineeringentity.IssueComment {
@@ -1037,19 +1047,24 @@ func ghComment(id int64, author string) engineeringentity.IssueComment {
 		CreatedAt: "2026-11-18T10:00:00Z", UpdatedAt: "2026-11-18T10:00:00Z"}
 }
 
-func commentPhaseRepo(ids ...string) *fakeSyncRepo {
+func firstResponseRepo(ids ...string) *fakeSyncRepo {
 	repo := newFakeSyncRepo()
 	repo.boards = []repository.ReconcileBoard{{Owner: "example-org", ProjectNumber: 1}}
 	for i, id := range ids {
-		repo.commentLinks = append(repo.commentLinks, commentLink(id, i+1))
+		repo.frLinks = append(repo.frLinks, frLink(id, i+1))
 	}
 	return repo
 }
 
-func TestReconcile_CommentPhaseResumesFromTheCursor(t *testing.T) {
+func TestReconcile_FirstResponsePhaseResumesFromTheCursor(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1", "wi2", "wi3")
+	repo := firstResponseRepo("wi1", "wi2", "wi3")
 	eng := &fakeSyncEng{clock: clock}
+	var read []int
+	eng.comments = func(n, _ int) ([]engineeringentity.IssueComment, error) {
+		read = append(read, n)
+		return nil, nil
+	}
 	svc := newTestSync(eng, repo, clock)
 
 	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{Limit: 2})
@@ -1057,28 +1072,27 @@ func TestReconcile_CommentPhaseResumesFromTheCursor(t *testing.T) {
 		t.Fatalf("first call = %+v err=%v", resp, err)
 	}
 	var cur reconcileCursor
-	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseComments || cur.LastID != "wi2" {
-		t.Fatalf("cursor = %+v err=%v: want the comments phase after the last finished link", cur, err)
+	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseFirstResponse || cur.LastID != "wi2" {
+		t.Fatalf("cursor = %+v err=%v: want the first-response phase after the last finished link", cur, err)
 	}
 	resp, err = svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{Limit: 2, Cursor: resp.NextCursor})
 	if err != nil || resp.More {
 		t.Fatalf("second call = %+v err=%v", resp, err)
 	}
-	var got []string
-	for _, p := range repo.synced {
-		got = append(got, p.WorkItemID)
-	}
-	if strings.Join(got, ",") != "wi1,wi2,wi3" {
-		t.Errorf("links read = %v, want each once, in order", got)
+	if fmt.Sprint(read) != "[1 2 3]" {
+		t.Errorf("links read = %v, want each once, in order", read)
 	}
 	if repo.released != 2 {
 		t.Errorf("the run lock was released %d times, want 2 (one per call)", repo.released)
 	}
+	if len(repo.recorded) != 0 || resp.FirstResponsesSet != 0 {
+		t.Errorf("a link with no comments must stay as it is: recorded=%+v", repo.recorded)
+	}
 }
 
-func TestReconcile_CommentPhaseRateLimitReturnsRetryAfterAndCursor(t *testing.T) {
+func TestReconcile_FirstResponsePhaseRateLimitReturnsRetryAfterAndCursor(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1", "wi2")
+	repo := firstResponseRepo("wi1", "wi2")
 	eng := &fakeSyncEng{clock: clock}
 	eng.comments = func(n, _ int) ([]engineeringentity.IssueComment, error) {
 		if n == 2 {
@@ -1091,72 +1105,35 @@ func TestReconcile_CommentPhaseRateLimitReturnsRetryAfterAndCursor(t *testing.T)
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
 	var cur reconcileCursor
-	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseComments || cur.LastID != "wi1" {
+	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseFirstResponse || cur.LastID != "wi1" {
 		t.Fatalf("cursor = %+v err=%v: it must resume at the rate limited link", cur, err)
-	}
-	if len(repo.synced) != 1 || repo.synced[0].WorkItemID != "wi1" {
-		t.Errorf("SyncGitHubComments calls = %+v, want only the link read before the limit", repo.synced)
 	}
 }
 
-func TestReconcile_CommentPhasePartialReadWritesNothing(t *testing.T) {
+func TestReconcile_FirstResponsePhasePartialReadWritesNothing(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1")
+	repo := firstResponseRepo("wi1")
 	eng := &fakeSyncEng{clock: clock}
 	eng.comments = func(_, page int) ([]engineeringentity.IssueComment, error) {
 		if page == 2 {
 			return nil, &engineeringentity.Error{StatusCode: 500, GitHubStatus: 422}
 		}
-		out := make([]engineeringentity.IssueComment, reconcileCommentPageSize)
-		for i := range out {
-			out[i] = ghComment(int64(i+1), "octo")
-		}
-		return out, nil
+		return fullCommentPage(), nil
 	}
-	resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	svc := newTestSync(eng, repo, clock)
+	svc.bots = botLoginSet([]string{"octo"}) // every comment of the page is the portal's own
+	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
 	if err != nil || resp.Failed != 1 || resp.More {
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
-	if len(repo.synced) != 0 {
-		t.Errorf("SyncGitHubComments was called after a partial read: %+v", repo.synced)
-	}
-}
-
-func TestReconcile_IncrementalPassUsesSinceAndFullPassDoesNot(t *testing.T) {
-	clock := &fakeSyncClock{t: time.Now()}
-	started := time.Date(2026, 11, 19, 3, 0, 0, 0, time.UTC) // the fake's DatabaseNow
-	recent := started.Add(-time.Hour)
-	old := started.Add(-24 * time.Hour)
-	repo := commentPhaseRepo()
-	repo.commentLinks = []repository.CommentSyncLink{
-		{WorkItemID: "wi1", Owner: "example-org", Repository: "example-repo", IssueNumber: 1, CommentsSyncedOn: &recent, CommentsFullSyncedOn: &recent},
-		{WorkItemID: "wi2", Owner: "example-org", Repository: "example-repo", IssueNumber: 2, CommentsSyncedOn: &recent, CommentsFullSyncedOn: &old},
-		{WorkItemID: "wi3", Owner: "example-org", Repository: "example-repo", IssueNumber: 3},
-	}
-	eng := &fakeSyncEng{clock: clock}
-	if _, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{}); err != nil {
-		t.Fatal(err)
-	}
-	if len(eng.commentQueries) != 3 || len(repo.synced) != 3 {
-		t.Fatalf("queries=%d synced=%d, want 3 and 3", len(eng.commentQueries), len(repo.synced))
-	}
-	wantSince := recent.Add(-commentSyncSinceOverlap).Format(time.RFC3339)
-	if q := eng.commentQueries[0]; q.Since != wantSince || repo.synced[0].Full {
-		t.Errorf("incremental: since=%q full=%v, want since=%q and not full", q.Since, repo.synced[0].Full, wantSince)
-	}
-	for i := 1; i < 3; i++ {
-		if q := eng.commentQueries[i]; q.Since != "" || !repo.synced[i].Full {
-			t.Errorf("link %d: since=%q full=%v, want a full pass with no since", i+1, q.Since, repo.synced[i].Full)
-		}
-	}
-	if !repo.synced[0].SyncedAt.Equal(started) {
-		t.Errorf("SyncedAt = %v, want the run start %v", repo.synced[0].SyncedAt, started)
+	if len(repo.recorded) != 0 {
+		t.Errorf("a candidate was applied after a failed read: %+v", repo.recorded)
 	}
 }
 
 func TestReconcile_BusyLockIs409(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1")
+	repo := firstResponseRepo("wi1")
 	repo.busy = true
 	eng := &fakeSyncEng{clock: clock}
 	_, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
@@ -1169,26 +1146,73 @@ func TestReconcile_BusyLockIs409(t *testing.T) {
 	}
 }
 
-func TestReconcile_BotCommentsAreSkippedButCountAsSeen(t *testing.T) {
+// The earliest qualifying reply is applied and the read stops there: bot comments and
+// echoes of portal comments are passed over, later comments and pages are not read.
+func TestReconcile_FirstResponseIsTheEarliestReplyThatIsNeitherABotNorAnEcho(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1")
-	repo.syncResult = repository.CommentSyncResult{Inserted: 1}
+	repo := firstResponseRepo("wi1")
+	repo.echoIDs[2] = true
 	eng := &fakeSyncEng{clock: clock}
 	eng.comments = func(int, int) ([]engineeringentity.IssueComment, error) {
-		return []engineeringentity.IssueComment{ghComment(1, "Portal-Bot"), ghComment(2, "octo")}, nil
+		return []engineeringentity.IssueComment{ghComment(1, "Portal-Bot"), ghComment(2, "octo"), ghComment(3, "dana"), ghComment(4, "eve")}, nil
 	}
 	svc := newTestSync(eng, repo, clock)
 	svc.bots = botLoginSet([]string{"portal-bot"})
 	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
-	if err != nil || resp.CommentsChecked != 2 || resp.CommentsInserted != 1 {
+	if err != nil || resp.CommentsChecked != 3 || resp.FirstResponsesSet != 1 {
 		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
-	p := repo.synced[0]
-	if len(p.Comments) != 1 || p.Comments[0].GitHubCommentID != 2 || p.Comments[0].WorkItemID != "wi1" {
-		t.Errorf("comments to mirror = %+v, want only the human's", p.Comments)
+	var ids []int64
+	for _, c := range repo.recorded {
+		ids = append(ids, c.CommentID)
+		if c.WorkItemID != "wi1" {
+			t.Errorf("candidate for %q, want wi1", c.WorkItemID)
+		}
 	}
-	if len(p.SeenIDs) != 2 {
-		t.Errorf("SeenIDs = %v, want both ids (the bot's comment still exists on GitHub)", p.SeenIDs)
+	if fmt.Sprint(ids) != "[2 3]" {
+		t.Errorf("candidates = %v, want the echo (2) passed over and the read stopped at 3", ids)
+	}
+	if repo.recorded[1].Author != "dana" || !repo.recorded[1].CreatedOn.Equal(time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)) {
+		t.Errorf("candidate = %+v, want dana at the comment's created_at", repo.recorded[1])
+	}
+}
+
+// Comments are listed oldest first, page by page, and the read goes on to the next page
+// when the first holds nothing that counts.
+func TestReconcile_FirstResponseIsFoundOnALaterPage(t *testing.T) {
+	clock := &fakeSyncClock{t: time.Now()}
+	repo := firstResponseRepo("wi1")
+	eng := &fakeSyncEng{clock: clock}
+	eng.comments = func(_, page int) ([]engineeringentity.IssueComment, error) {
+		if page == 1 {
+			return fullCommentPage(), nil // all by octo, a bot here
+		}
+		return []engineeringentity.IssueComment{ghComment(500, "dana"), ghComment(501, "eve")}, nil
+	}
+	svc := newTestSync(eng, repo, clock)
+	svc.bots = botLoginSet([]string{"octo"})
+	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	if err != nil || resp.FirstResponsesSet != 1 || resp.CommentsChecked != reconcileCommentPageSize+1 || len(repo.recorded) != 1 || repo.recorded[0].CommentID != 500 {
+		t.Fatalf("resp = %+v err=%v recorded=%+v", resp, err, repo.recorded)
+	}
+	if len(eng.commentQueries) != 2 || eng.commentQueries[0].Page != 1 || eng.commentQueries[1].Page != 2 ||
+		eng.commentQueries[0].PerPage != reconcileCommentPageSize || eng.commentQueries[0].Since != "" {
+		t.Errorf("queries = %+v, want pages 1 and 2 with the page size and no since", eng.commentQueries)
+	}
+}
+
+// A first response that was already set by someone else's write is not counted as set.
+func TestReconcile_FirstResponseAlreadyLowerIsNotCounted(t *testing.T) {
+	clock := &fakeSyncClock{t: time.Now()}
+	repo := firstResponseRepo("wi1")
+	repo.frUnchanged = true
+	eng := &fakeSyncEng{clock: clock}
+	eng.comments = func(int, int) ([]engineeringentity.IssueComment, error) {
+		return []engineeringentity.IssueComment{ghComment(1, "dana")}, nil
+	}
+	resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	if err != nil || resp.FirstResponsesSet != 0 || len(repo.recorded) != 1 {
+		t.Fatalf("resp = %+v err=%v", resp, err)
 	}
 }
 
@@ -1200,13 +1224,14 @@ func fullCommentPage() []engineeringentity.IssueComment {
 	return out
 }
 
-func TestReconcile_CommentPhaseBigIssueFirstUnitIsSkipped(t *testing.T) {
+func TestReconcile_FirstResponseBigIssueFirstUnitIsSkipped(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1")
+	repo := firstResponseRepo("wi1")
 	// Each page takes 5 s of the 30 s budget (15 s reserve): it runs low after a few pages.
 	eng := &fakeSyncEng{clock: clock, step: 5 * time.Second}
 	eng.comments = func(_, _ int) ([]engineeringentity.IssueComment, error) { return fullCommentPage(), nil }
 	svc := newTestSync(eng, repo, clock)
+	svc.bots = botLoginSet([]string{"octo"})
 
 	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
 	if err != nil || resp.Failed != 1 {
@@ -1215,12 +1240,12 @@ func TestReconcile_CommentPhaseBigIssueFirstUnitIsSkipped(t *testing.T) {
 	var cur reconcileCursor
 	if resp.More {
 		// The budget is spent, so the call hands back a cursor; it must be past the skipped link.
-		if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseComments || cur.LastID != "wi1" {
-			t.Fatalf("cursor = %+v err=%v: want the comments phase after wi1", cur, err)
+		if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseFirstResponse || cur.LastID != "wi1" {
+			t.Fatalf("cursor = %+v err=%v: want the first-response phase after wi1", cur, err)
 		}
 	}
-	if len(repo.synced) != 0 {
-		t.Errorf("SyncGitHubComments calls = %+v, want none", repo.synced)
+	if len(repo.recorded) != 0 {
+		t.Errorf("candidates applied = %+v, want none", repo.recorded)
 	}
 	if n := countCalls(eng.calls, "comments"); n < 2 || n >= reconcileMaxCommentPages {
 		t.Errorf("pages read = %d, want a few before the budget ran low", n)
@@ -1235,9 +1260,9 @@ func TestReconcile_CommentPhaseBigIssueFirstUnitIsSkipped(t *testing.T) {
 	}
 }
 
-func TestReconcile_CommentPhaseBigIssueNotFirstUnitResumes(t *testing.T) {
+func TestReconcile_FirstResponseBigIssueNotFirstUnitResumes(t *testing.T) {
 	clock := &fakeSyncClock{t: time.Now()}
-	repo := commentPhaseRepo("wi1", "wi2")
+	repo := firstResponseRepo("wi1", "wi2")
 	eng := &fakeSyncEng{clock: clock, step: 5 * time.Second}
 	eng.comments = func(n, _ int) ([]engineeringentity.IssueComment, error) {
 		if n == 2 {
@@ -1245,15 +1270,14 @@ func TestReconcile_CommentPhaseBigIssueNotFirstUnitResumes(t *testing.T) {
 		}
 		return nil, nil
 	}
-	resp, err := newTestSync(eng, repo, clock).Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
+	svc := newTestSync(eng, repo, clock)
+	svc.bots = botLoginSet([]string{"octo"})
+	resp, err := svc.Reconcile(context.Background(), domain.ProductDiscussionReconcileRequest{})
 	if err != nil || !resp.More || resp.Failed != 0 {
 		t.Fatalf("resp = %+v err=%v: want a cursor and no failure", resp, err)
 	}
 	var cur reconcileCursor
-	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseComments || cur.LastID != "wi1" {
-		t.Fatalf("cursor = %+v err=%v: want the comments phase after wi1", cur, err)
-	}
-	if len(repo.synced) != 1 || repo.synced[0].WorkItemID != "wi1" {
-		t.Errorf("SyncGitHubComments calls = %+v, want only wi1", repo.synced)
+	if err := decodeSyncCursor(resp.NextCursor, &cur); err != nil || cur.Phase != phaseFirstResponse || cur.LastID != "wi1" {
+		t.Fatalf("cursor = %+v err=%v: want the first-response phase after wi1", cur, err)
 	}
 }

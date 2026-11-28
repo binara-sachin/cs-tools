@@ -551,7 +551,7 @@ func TestMultiCaseIntegration_Dashboard(t *testing.T) {
 	e.exec(`INSERT INTO sla (created_on, updated_on, created_by, updated_by, work_item_id, sla_policy_id, schedule, is_active, stage, has_breached,
 	        start_on, duration, business_pause_duration, business_elapsed_percentage)
 	      SELECT $1, $1, 'test', 'test', $2::uuid, sp.id, sp.schedule, true, 'IN_PROGRESS'::sla_stage_enum, true, $1, sp.duration, '0'::interval, 150
-	        FROM sla_policy sp WHERE sp.name = 'Product Discussion P1' AND sp.applies_to = 'PRODUCT_DISCUSSION'`, opened, issue)
+	        FROM sla_policy sp WHERE sp.name = 'Product Discussion P1 Resolution' AND sp.applies_to = 'PRODUCT_DISCUSSION'`, opened, issue)
 	e.rawLink(issue, mcCaseC, "MANUAL", true, opened.Add(2*time.Hour))
 	e.rawLink(issue, mcCaseB, "MANUAL", true, opened.Add(time.Hour))
 	e.rawLink(issue, pwiCaseID, "CREATION", true, opened.Add(3*time.Hour))

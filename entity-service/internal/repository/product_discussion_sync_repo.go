@@ -34,28 +34,26 @@ import (
 // work_item.github_* (migration 0206's trigger would push the comments of a work
 // item that has them to a customer repository).
 //
-// InsertStatusEvent, InsertGitHubComment and ResolveBoardStatus take the caller's
+// InsertStatusEvent and ResolveBoardStatus take the caller's
 // transaction and carry no webhook assumptions (source and dedupe key are
 // arguments), so reconciliation and backfill reuse them with their own.
 
 // Statuses and sources of work_item_status_event (migration 0304).
 const (
-	StatusOther             = "OTHER"
-	StatusClosed            = "CLOSED"
-	StatusReopened          = "REOPENED"
-	WaitsOnProductTeam      = "PRODUCT_TEAM"
-	WaitsOnNobody           = "NOBODY"
-	StatusSourceWebhook     = "WEBHOOK"
-	StatusSourceReconcile   = "RECONCILE"
-	StatusSourceBackfill    = "BACKFILL"
-	CommentOriginGitHub     = "GITHUB"
-	CommentOriginPortal     = "PORTAL"
-	LinkStateActive         = "ACTIVE"
-	LinkStateDeleted        = "DELETED"
-	LinkStateInaccessible   = "INACCESSIBLE"
-	LinkStateTransferred    = "TRANSFERRED"
-	githubCommentNoteType   = "WORK_NOTE"
-	githubCommentAuthorSize = 255
+	StatusOther           = "OTHER"
+	StatusClosed          = "CLOSED"
+	StatusReopened        = "REOPENED"
+	WaitsOnProductTeam    = "PRODUCT_TEAM"
+	WaitsOnNobody         = "NOBODY"
+	StatusSourceWebhook   = "WEBHOOK"
+	StatusSourceReconcile = "RECONCILE"
+	StatusSourceBackfill  = "BACKFILL"
+	CommentOriginPortal   = "PORTAL"
+	LinkStateActive       = "ACTIVE"
+	LinkStateDeleted      = "DELETED"
+	LinkStateInaccessible = "INACCESSIBLE"
+	LinkStateTransferred  = "TRANSFERRED"
+	githubCommentNoteType = "WORK_NOTE"
 )
 
 // ErrProductDiscussionLinkNotFound means the work item has no github_issue_link row.
@@ -125,11 +123,9 @@ type IssueSnapshot struct {
 	Priority, Category string
 	UpdatedOn          *time.Time
 	ClosedOn           *time.Time
-	// SetDescription writes Description (the issue body) to work_item.description,
-	// NULL when nil; false leaves the stored description alone. It is written only
-	// when different, and not at all when the snapshot is stale.
-	SetDescription bool
-	Description    *string
+	// ContentChanged (an issues "edited" delivery) stamps github_issue_link.content_changed_on
+	// in the snapshot's transaction.
+	ContentChanged bool
 
 	// RecordStateEvent (a closed or reopened delivery) records a status event when
 	// the open/closed state changed, keyed by DedupeKey.
@@ -150,29 +146,6 @@ type SnapshotOutcome struct {
 	EventNewest bool
 	// PriorityChanged is true when the stored product priority differs after the write.
 	PriorityChanged bool
-}
-
-// GitHubCommentInput is one GitHub issue comment to mirror.
-type GitHubCommentInput struct {
-	WorkItemID      string
-	GitHubCommentID int64
-	Author          string // GitHub login
-	// Editor is the GitHub login that made an edit (the delivery's sender); it
-	// falls back to Author.
-	Editor    string
-	Body      string
-	CreatedOn time.Time
-	UpdatedOn *time.Time
-	Origin    string // COMMENT_ORIGIN_*; "" means GITHUB
-}
-
-// CommentOutcome says what a comment write did.
-type CommentOutcome struct {
-	CommentID string
-	// Inserted is true when a new comment row was written, Updated when an
-	// existing one changed, Skipped when nothing was (already recorded, deleted,
-	// unchanged or stale).
-	Inserted, Updated, Skipped bool
 }
 
 // StatusEventInput is one work_item_status_event row.
@@ -235,15 +208,11 @@ type ProductDiscussionSyncRepository interface {
 	// SetLinkState marks the link DELETED or TRANSFERRED (history is kept).
 	SetLinkState(ctx context.Context, workItemID, state string) error
 
-	// MirrorGitHubComment inserts the comment unless its GitHub id is recorded.
-	MirrorGitHubComment(ctx context.Context, in GitHubCommentInput) (CommentOutcome, error)
-	// UpdateGitHubComment changes the content of the recorded comment (inserting it
-	// when it was never seen).
-	UpdateGitHubComment(ctx context.Context, in GitHubCommentInput) (CommentOutcome, error)
-	// DeleteGitHubComment soft-deletes the recorded comment. A comment never seen
-	// is recorded already deleted (in carries its content), so a created delivery
-	// that arrives after its deletion is skipped.
-	DeleteGitHubComment(ctx context.Context, in GitHubCommentInput, by string) (CommentOutcome, error)
+	// RecordComment applies an issue_comment delivery: content_changed_on moves, and a
+	// qualifying created reply may set first_response_on. Nothing of the comment is stored.
+	RecordComment(ctx context.Context, d CommentDelivery) (FirstResponseOutcome, error)
+	// MarkContentChanged stamps content_changed_on alone (a delivery that is otherwise ignored).
+	MarkContentChanged(ctx context.Context, workItemID string) error
 
 	// RecordBoardStatus maps the raw status, writes the status event and moves the
 	// link's board columns.
@@ -351,6 +320,11 @@ func (r *productDiscussionSyncRepo) ApplyIssueSnapshot(ctx context.Context, s Is
 		if err != nil {
 			return out, err
 		}
+		if s.ContentChanged {
+			if err := markContentChangedInTx(ctx, tx, s.WorkItemID); err != nil {
+				return out, err
+			}
+		}
 		// Deliveries can arrive out of order; every one carries the whole issue, so an
 		// older one must not overwrite a newer.
 		if s.UpdatedOn != nil && storedUpdated != nil && s.UpdatedOn.Before(*storedUpdated) {
@@ -368,11 +342,6 @@ func (r *productDiscussionSyncRepo) ApplyIssueSnapshot(ctx context.Context, s Is
 				UPDATE work_item SET subject = $2, updated_on = NOW(), updated_by = $3
 				 WHERE id = $1::uuid AND subject IS DISTINCT FROM $2`, s.WorkItemID, s.Title, githubSyncActor); err != nil {
 				return out, fmt.Errorf("update product discussion subject: %w", err)
-			}
-		}
-		if s.SetDescription {
-			if _, err := setDescriptionChanged(ctx, tx, s.WorkItemID, s.Description); err != nil {
-				return out, err
 			}
 		}
 		labels := s.Labels
@@ -439,23 +408,6 @@ func (r *productDiscussionSyncRepo) ApplyIssueSnapshot(ctx context.Context, s Is
 		}
 		return out, nil
 	})
-}
-
-// setDescriptionChanged stores an issue body in work_item.description, NULL for nil
-// or "", only when it differs (work_item is audited column by column, and a daily
-// pass must not rewrite an unchanged body). It reports whether a row changed.
-func setDescriptionChanged(ctx context.Context, tx pgx.Tx, workItemID string, body *string) (bool, error) {
-	var v *string
-	if body != nil && *body != "" {
-		v = body
-	}
-	tag, err := tx.Exec(ctx, `
-		UPDATE work_item SET description = $2::text, updated_on = NOW(), updated_by = $3
-		 WHERE id = $1::uuid AND description IS DISTINCT FROM $2::text`, workItemID, v, githubSyncActor)
-	if err != nil {
-		return false, fmt.Errorf("update product discussion description: %w", err)
-	}
-	return tag.RowsAffected() > 0, nil
 }
 
 func truncateColumn(v string, n int) string {
@@ -760,227 +712,127 @@ func (r *productDiscussionSyncRepo) RecordBoardItem(ctx context.Context, workIte
 	})
 }
 
-// InsertGitHubComment writes a mirrored comment and its comment_github_ref inside
-// tx. The comment is a WORK_NOTE: the only comment trigger (0112/0206,
-// trg_github_outbound_comment) acts on type COMMENT alone, so a mirrored GitHub
-// comment can never be queued back to GitHub. created_by is the GitHub login (the
-// conversation read model shows it as the author). When the GitHub comment id is
-// already recorded nothing is written and the existing comment id is returned. A
-// comment whose body equals a pending portal comment's (AdoptPendingPortalComment)
-// is recorded on that comment instead: its id is returned with inserted false.
-func InsertGitHubComment(ctx context.Context, tx pgx.Tx, in GitHubCommentInput) (commentID string, inserted bool, err error) {
-	err = tx.QueryRow(ctx, `SELECT comment_id::TEXT FROM comment_github_ref WHERE github_comment_id = $1`, in.GitHubCommentID).Scan(&commentID)
-	if err == nil {
-		return commentID, false, nil
+// CommentDelivery is an issue_comment delivery about a linked product discussion.
+// Nothing of the comment is stored: the delivery moves content_changed_on and,
+// for a qualifying new reply, first_response_on.
+type CommentDelivery struct {
+	WorkItemID string
+	// Reply is set only for a created comment whose sender and author are not the
+	// portal's own accounts; it is then checked against the portal's own commands
+	// (an echo never counts) and may set first_response_on.
+	Reply *FirstResponseComment
+}
+
+// FirstResponseComment is one GitHub comment considered as the issue's first reply.
+type FirstResponseComment struct {
+	WorkItemID string
+	CommentID  int64
+	Body       string
+	Author     string // GitHub login
+	CreatedOn  time.Time
+}
+
+// FirstResponseOutcome says what considering a comment as a first reply did.
+type FirstResponseOutcome struct {
+	// Echo is true when the comment is the portal's own (a command carries its id, or
+	// its body matches a pending ADD_COMMENT command, which is adopted): it does not count.
+	Echo bool
+	// Changed is true when first_response_on (and first_response_by) moved.
+	Changed bool
+	// Inactive is true when the link is no longer ACTIVE: nothing was written.
+	Inactive bool
+}
+
+// recordFirstResponseInTx applies a comment that may be the issue's first reply: an
+// echo of a portal comment is adopted and ignored, any other lowers first_response_on
+// to the comment's creation time when it is earlier than the stored one (or none is
+// stored). The caller holds the link lock and has already left bots out.
+func recordFirstResponseInTx(ctx context.Context, tx pgx.Tx, c FirstResponseComment) (FirstResponseOutcome, error) {
+	var out FirstResponseOutcome
+	echo, err := PortalCommandEchoByID(ctx, tx, c.WorkItemID, c.CommentID)
+	if err != nil {
+		return out, err
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return "", false, fmt.Errorf("look up github comment: %w", err)
-	}
-	// A comment that echoes one written in the portal is that comment, not a new
-	// one (the portal's own ref gets the GitHub id; its command is delivered).
-	if in.Origin == "" || in.Origin == CommentOriginGitHub {
-		adopted, aerr := AdoptPendingPortalComment(ctx, tx, in.WorkItemID, in.Body, in.GitHubCommentID, in.Author, in.UpdatedOn)
-		if aerr != nil {
-			return "", false, aerr
+	if !echo {
+		if echo, err = AdoptPendingPortalCommand(ctx, tx, c.WorkItemID, c.Body, c.CommentID); err != nil {
+			return out, err
 		}
-		if adopted != "" {
-			return adopted, false, nil
-		}
 	}
-	author := truncateColumn(in.Author, githubCommentAuthorSize)
-	if author == "" {
-		author = "github"
+	if echo {
+		out.Echo = true
+		return out, nil
 	}
-	created := in.CreatedOn
+	created := c.CreatedOn
 	if created.IsZero() {
 		created = time.Now().UTC()
 	}
-	origin := in.Origin
-	if origin == "" {
-		origin = CommentOriginGitHub
-	}
-	// In a savepoint: two writers racing on one GitHub comment id (a webhook and a
-	// reconciliation, a redelivery) both pass the lookup above; the loser's ref insert
-	// hits the unique index. That means "already recorded", not a failure, and the
-	// transaction must stay usable.
-	sp, err := tx.Begin(ctx)
+	tag, err := tx.Exec(ctx, `
+		UPDATE github_issue_link
+		   SET first_response_on = $2::timestamptz, first_response_by = NULLIF($3::text, ''), updated_on = NOW()
+		 WHERE work_item_id = $1::uuid AND (first_response_on IS NULL OR first_response_on > $2::timestamptz)`,
+		c.WorkItemID, created, truncateColumn(c.Author, 255))
 	if err != nil {
-		return "", false, fmt.Errorf("github comment savepoint: %w", err)
+		return out, fmt.Errorf("set first response: %w", err)
 	}
-	if err = sp.QueryRow(ctx, `
-		INSERT INTO comment (created_on, created_by, type, work_item_id, content)
-		VALUES ($1, $2, `+"'"+githubCommentNoteType+"'"+`, $3::uuid, $4) RETURNING id::TEXT`,
-		created, author, in.WorkItemID, in.Body).Scan(&commentID); err != nil {
-		_ = sp.Rollback(ctx)
-		return "", false, fmt.Errorf("insert github comment: %w", err)
-	}
-	if _, err = sp.Exec(ctx, `
-		INSERT INTO comment_github_ref (comment_id, github_comment_id, origin, author_login, github_updated_on)
-		VALUES ($1::uuid, $2, $3, NULLIF($4, ''), $5)`,
-		commentID, in.GitHubCommentID, origin, in.Author, in.UpdatedOn); err != nil {
-		_ = sp.Rollback(ctx)
-		if isUniqueOn(err, githubCommentIDKeyName) {
-			var existing string
-			if qerr := tx.QueryRow(ctx, `SELECT comment_id::TEXT FROM comment_github_ref WHERE github_comment_id = $1`, in.GitHubCommentID).Scan(&existing); qerr != nil {
-				return "", false, fmt.Errorf("look up github comment after a conflict: %w", qerr)
-			}
-			return existing, false, nil
-		}
-		return "", false, fmt.Errorf("insert github comment ref: %w", err)
-	}
-	if err = sp.Commit(ctx); err != nil {
-		return "", false, fmt.Errorf("release github comment savepoint: %w", err)
-	}
-	return commentID, true, nil
+	out.Changed = tag.RowsAffected() == 1
+	return out, nil
 }
 
-// MirrorGitHubComment implements ProductDiscussionSyncRepository.
-func (r *productDiscussionSyncRepo) MirrorGitHubComment(ctx context.Context, in GitHubCommentInput) (CommentOutcome, error) {
+// RecordComment implements ProductDiscussionSyncRepository.
+func (r *productDiscussionSyncRepo) RecordComment(ctx context.Context, d CommentDelivery) (FirstResponseOutcome, error) {
 	ctx = WithSystemIdentity(ctx)
-	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (CommentOutcome, error) {
+	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (FirstResponseOutcome, error) {
 		if err := claimDeliveryInTx(ctx, tx); err != nil {
-			return CommentOutcome{}, err
+			return FirstResponseOutcome{}, err
 		}
-		// Writers of one issue take the link lock first, so the webhook and the
-		// reconcile comment pass cannot deadlock.
-		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
-			return CommentOutcome{}, err
+		// The writers of one issue serialise on the link lock.
+		if _, _, _, err := lockLink(ctx, tx, d.WorkItemID); err != nil {
+			return FirstResponseOutcome{}, err
 		}
-		id, inserted, err := InsertGitHubComment(ctx, tx, in)
-		if err != nil {
-			return CommentOutcome{}, err
+		if err := markContentChangedInTx(ctx, tx, d.WorkItemID); err != nil {
+			return FirstResponseOutcome{}, err
 		}
-		if inserted {
-			return CommentOutcome{CommentID: id, Inserted: true}, touchLink(ctx, tx, in.WorkItemID, nil)
+		if d.Reply == nil {
+			return FirstResponseOutcome{}, nil
 		}
-		return CommentOutcome{CommentID: id, Skipped: true}, nil
+		c := *d.Reply
+		c.WorkItemID = d.WorkItemID
+		return recordFirstResponseInTx(ctx, tx, c)
 	})
 }
 
-// UpdateGitHubComment implements ProductDiscussionSyncRepository.
-func (r *productDiscussionSyncRepo) UpdateGitHubComment(ctx context.Context, in GitHubCommentInput) (CommentOutcome, error) {
+// RecordFirstResponseCandidate implements ProductDiscussionReconcileRepository's
+// first-response pass: the comment is considered under the link lock, with no
+// delivery row.
+func (r *productDiscussionSyncRepo) RecordFirstResponseCandidate(ctx context.Context, c FirstResponseComment) (FirstResponseOutcome, error) {
 	ctx = WithSystemIdentity(ctx)
-	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (CommentOutcome, error) {
-		if err := claimDeliveryInTx(ctx, tx); err != nil {
-			return CommentOutcome{}, err
+	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (FirstResponseOutcome, error) {
+		if _, _, _, err := lockLink(ctx, tx, c.WorkItemID); err != nil {
+			return FirstResponseOutcome{}, err
 		}
-		// Link lock first (see MirrorGitHubComment).
-		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
-			return CommentOutcome{}, err
+		var linkState string
+		if err := tx.QueryRow(ctx, `SELECT link_state FROM github_issue_link WHERE work_item_id = $1::uuid`, c.WorkItemID).Scan(&linkState); err != nil {
+			return FirstResponseOutcome{}, fmt.Errorf("read link state: %w", err)
 		}
-		return updateGitHubCommentInTx(ctx, tx, in)
+		if linkState != LinkStateActive {
+			return FirstResponseOutcome{Inactive: true}, nil
+		}
+		return recordFirstResponseInTx(ctx, tx, c)
 	})
 }
 
-// updateGitHubCommentInTx is UpdateGitHubComment's body for a transaction that
-// holds the link lock (the reconcile comment pass shares it).
-func updateGitHubCommentInTx(ctx context.Context, tx pgx.Tx, in GitHubCommentInput) (CommentOutcome, error) {
-	var (
-		out        CommentOutcome
-		content    *string
-		deletedOn  *time.Time
-		refUpdated *time.Time
-	)
-	err := tx.QueryRow(ctx, `
-		SELECT c.id::TEXT, c.content, ref.deleted_on, ref.github_updated_on
-		  FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
-		 WHERE ref.github_comment_id = $1 FOR UPDATE OF c`, in.GitHubCommentID).Scan(&out.CommentID, &content, &deletedOn, &refUpdated)
-	if errors.Is(err, pgx.ErrNoRows) {
-		// An edit of a comment this side never saw (made before the link existed, or a
-		// missed delivery): record it as it now reads.
-		id, inserted, err := InsertGitHubComment(ctx, tx, in)
-		if err != nil {
-			return CommentOutcome{}, err
-		}
-		out = CommentOutcome{CommentID: id, Inserted: inserted, Skipped: !inserted}
-		return out, touchLink(ctx, tx, in.WorkItemID, nil)
-	}
-	if err != nil {
-		return out, fmt.Errorf("read github comment: %w", err)
-	}
-	if deletedOn != nil || (in.UpdatedOn != nil && refUpdated != nil && in.UpdatedOn.Before(*refUpdated)) {
-		out.Skipped = true
-		return out, nil
-	}
-	editedAt := time.Now().UTC()
-	if in.UpdatedOn != nil {
-		editedAt = *in.UpdatedOn
-	}
-	editor := in.Editor
-	if editor == "" {
-		editor = in.Author
-	}
-	if content == nil || *content != in.Body {
-		old := ""
-		if content != nil {
-			old = *content
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO comment_edit_history (comment_id, body, edited_by, edited_at) VALUES ($1::uuid, $2, $3, $4)`,
-			out.CommentID, old, truncateColumn(editor, githubCommentAuthorSize), editedAt); err != nil {
-			return out, fmt.Errorf("record github comment edit: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `UPDATE comment SET content = $2, last_edited_at = $3 WHERE id = $1::uuid`,
-			out.CommentID, in.Body, editedAt); err != nil {
-			return out, fmt.Errorf("update github comment: %w", err)
-		}
-		out.Updated = true
-	} else {
-		out.Skipped = true
-	}
-	if _, err := tx.Exec(ctx, `UPDATE comment_github_ref SET github_updated_on = $2 WHERE github_comment_id = $1`,
-		in.GitHubCommentID, editedAt); err != nil {
-		return out, fmt.Errorf("update github comment ref: %w", err)
-	}
-	return out, touchLink(ctx, tx, in.WorkItemID, nil)
-}
-
-// DeleteGitHubComment implements ProductDiscussionSyncRepository. The comment table's
-// own soft delete (deleted_at/deleted_by) and comment_github_ref.deleted_on are
-// both set; the conversation read model filters on both. A comment never seen is
-// first inserted from in, so the deletion is recorded and a created delivery that
-// arrives late finds the id taken.
-func (r *productDiscussionSyncRepo) DeleteGitHubComment(ctx context.Context, in GitHubCommentInput, by string) (CommentOutcome, error) {
+// MarkContentChanged implements ProductDiscussionSyncRepository.
+func (r *productDiscussionSyncRepo) MarkContentChanged(ctx context.Context, workItemID string) error {
 	ctx = WithSystemIdentity(ctx)
-	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (CommentOutcome, error) {
-		if err := claimDeliveryInTx(ctx, tx); err != nil {
-			return CommentOutcome{}, err
-		}
-		// Link lock first (see MirrorGitHubComment).
-		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
-			return CommentOutcome{}, err
-		}
-		return deleteGitHubCommentInTx(ctx, tx, in, by)
-	})
+	return r.db.InTx(ctx, func(tx pgx.Tx) error { return markContentChangedInTx(ctx, tx, workItemID) })
 }
 
-// deleteGitHubCommentInTx is DeleteGitHubComment's body for a transaction that
-// holds the link lock (the reconcile comment pass shares it).
-func deleteGitHubCommentInTx(ctx context.Context, tx pgx.Tx, in GitHubCommentInput, by string) (CommentOutcome, error) {
-	var out CommentOutcome
-	var deletedOn *time.Time
-	err := tx.QueryRow(ctx, `
-		SELECT c.id::TEXT, ref.deleted_on FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
-		 WHERE ref.github_comment_id = $1 FOR UPDATE OF c`, in.GitHubCommentID).Scan(&out.CommentID, &deletedOn)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		if out.CommentID, out.Inserted, err = InsertGitHubComment(ctx, tx, in); err != nil {
-			return out, err
-		}
-	case err != nil:
-		return out, fmt.Errorf("read github comment: %w", err)
-	case deletedOn != nil:
-		out.Skipped = true
-		return out, nil
-	}
+// markContentChangedInTx stamps content_changed_on: the issue's body or a comment
+// changed on GitHub, so a cached copy of either is stale.
+func markContentChangedInTx(ctx context.Context, tx pgx.Tx, workItemID string) error {
 	if _, err := tx.Exec(ctx, `
-		UPDATE comment SET deleted_at = COALESCE(deleted_at, NOW()), deleted_by = COALESCE(deleted_by, $2) WHERE id = $1::uuid`,
-		out.CommentID, truncateColumn(by, githubCommentAuthorSize)); err != nil {
-		return out, fmt.Errorf("soft-delete github comment: %w", err)
+		UPDATE github_issue_link SET content_changed_on = NOW(), updated_on = NOW() WHERE work_item_id = $1::uuid`, workItemID); err != nil {
+		return fmt.Errorf("mark github content changed: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `UPDATE comment_github_ref SET deleted_on = NOW() WHERE github_comment_id = $1`, in.GitHubCommentID); err != nil {
-		return out, fmt.Errorf("mark github comment ref deleted: %w", err)
-	}
-	out.Updated = !out.Inserted
-	return out, touchLink(ctx, tx, in.WorkItemID, nil)
+	return nil
 }

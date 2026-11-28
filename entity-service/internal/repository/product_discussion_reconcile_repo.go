@@ -30,7 +30,7 @@ import (
 
 // Reconciliation and backfill of product discussions (git internals): the database
 // half of POST /product-work-items/reconcile and /backfill. They reuse the
-// inbound webhook branch's building blocks (InsertStatusEvent, InsertGitHubComment,
+// inbound webhook branch's building blocks (InsertStatusEvent,
 // ResolveBoardStatus, lockLink, insertProductDiscussionRows) with the sources
 // RECONCILE and BACKFILL, so the rows are the ones a webhook would have written.
 // Every write runs under the system identity, one transaction per issue, and a
@@ -119,11 +119,7 @@ type BackfillCreateParams struct {
 	State, StateReason                                                string
 	Labels                                                            []string
 	CreatedOn, UpdatedOn, ClosedOn                                    *time.Time
-	// Description is the issue's body as read from GitHub; nil stores NULL.
-	Description *string
 
-	// Comments are every comment of the issue (WorkItemID is filled in here).
-	Comments []GitHubCommentInput
 	// Board is the issue's board history on its product's tracking board, or nil.
 	Board *BoardSync
 }
@@ -133,15 +129,13 @@ type BackfillCreateResult struct {
 	WorkItemID, Number string
 	// AlreadyLinked is true when another writer linked the issue first; nothing
 	// was written.
-	AlreadyLinked    bool
-	CommentsInserted int
-	EventsWritten    int
+	AlreadyLinked bool
+	EventsWritten int
 }
 
 // BackfillFillResult is what filling a known issue's gaps wrote.
 type BackfillFillResult struct {
-	CommentsInserted int
-	EventsWritten    int
+	EventsWritten int
 }
 
 // ProductDiscussionReconcileRepository is the database side of reconciliation and
@@ -172,13 +166,14 @@ type ProductDiscussionReconcileRepository interface {
 	// TryReconcileLock takes the session advisory lock one reconcile call holds; ok is
 	// false when another call holds it. release must be called once when ok is true.
 	TryReconcileLock(ctx context.Context) (release func(), ok bool, err error)
-	// ListLinksForCommentSync returns the links the comment pass reads on the board, after
-	// afterID, by id: ACTIVE, OPEN or closed within 7 days of started, and not yet
-	// comment-synced by the run that began at started.
-	ListLinksForCommentSync(ctx context.Context, owner string, board int, started time.Time, afterID string, limit int) ([]CommentSyncLink, error)
-	// SyncGitHubComments mirrors one issue's comments (new, edited and, on a full pass,
-	// deleted) in one transaction under the link lock, then moves the watermarks.
-	SyncGitHubComments(ctx context.Context, p CommentSyncParams) (CommentSyncResult, error)
+	// ListLinksForFirstResponse returns the links the first-response pass reads on the
+	// board, after afterID, by id: ACTIVE, with no first_response_on, OPEN or closed
+	// within 7 days of started.
+	ListLinksForFirstResponse(ctx context.Context, owner string, board int, started time.Time, afterID string, limit int) ([]FirstResponseLink, error)
+	// RecordFirstResponseCandidate considers one GitHub comment as the issue's first
+	// reply under the link lock (an echo of a portal comment does not count). No
+	// delivery row is written.
+	RecordFirstResponseCandidate(ctx context.Context, c FirstResponseComment) (FirstResponseOutcome, error)
 
 	// MappedRepository returns the owner and repository as spelled by the first
 	// matching product_repo_mapping row, and whether one exists.
@@ -189,7 +184,7 @@ type ProductDiscussionReconcileRepository interface {
 	// there is none or the value is ambiguous.
 	CaseIDByWSO2ID(ctx context.Context, wso2ID string) (string, error)
 	CaseIDByNumber(ctx context.Context, number string) (string, error)
-	// BackfillCreate registers an issue, its comments and its board history in one transaction.
+	// BackfillCreate registers an issue and its board history in one transaction.
 	BackfillCreate(ctx context.Context, p BackfillCreateParams) (BackfillCreateResult, error)
 	// BackfillAttachCase links a known product discussion to the case its footer names:
 	// an AFFECTS link (source BACKFILL). It does nothing (false) when the issue has
@@ -198,43 +193,18 @@ type ProductDiscussionReconcileRepository interface {
 	// work item only when the issue had no active link (otherwise it keeps its
 	// originating case's).
 	BackfillAttachCase(ctx context.Context, workItemID, caseID, actor string) (bool, error)
-	// BackfillFill adds the comments and board events a known issue lacks, and its
-	// description when none is stored and the read (issueUpdatedOn, nil when unknown)
-	// is not older than the link's github_updated_on: a body deleted on GitHub is
-	// NULL, and an older read must not bring the old one back. description nil or ""
-	// writes nothing.
-	BackfillFill(ctx context.Context, workItemID string, comments []GitHubCommentInput, board *BoardSync, description *string, issueUpdatedOn *time.Time) (BackfillFillResult, error)
+	// BackfillFill adds the board events a known issue lacks.
+	BackfillFill(ctx context.Context, workItemID string, board *BoardSync) (BackfillFillResult, error)
 }
 
 // productDiscussionReconcileLockKey is the session advisory lock one reconcile call holds,
 // so two calls (an overlapping scheduled run, an operator's call) never work at once.
 const productDiscussionReconcileLockKey int64 = 0x7064_7263_0000_0001
 
-// CommentSyncLink is a linked issue the reconcile comment pass reads.
-type CommentSyncLink struct {
-	WorkItemID, Owner, Repository          string
-	IssueNumber                            int
-	CommentsSyncedOn, CommentsFullSyncedOn *time.Time
-}
-
-// CommentSyncParams is one issue's comments as GitHub listed them in a reconcile pass.
-type CommentSyncParams struct {
-	WorkItemID string
-	// Comments are the comments to mirror (the portal's own logins already left out).
-	Comments []GitHubCommentInput
-	// Full is a pass that read every page without since: GITHUB-origin comments whose id
-	// is not in SeenIDs were deleted on GitHub.
-	Full    bool
-	SeenIDs []int64 // every comment id GitHub returned, the portal's own included
-	// SyncedAt is the run start (database clock); written as the watermark(s).
-	SyncedAt time.Time
-}
-
-// CommentSyncResult counts what SyncGitHubComments wrote.
-type CommentSyncResult struct {
-	Inserted, Updated, Deleted int
-	// Inactive is true when the link was no longer ACTIVE: nothing was written.
-	Inactive bool
+// FirstResponseLink is a linked issue the reconcile first-response pass reads.
+type FirstResponseLink struct {
+	WorkItemID, Owner, Repository string
+	IssueNumber                   int
 }
 
 type productDiscussionReconcileRepo struct {
@@ -374,13 +344,6 @@ func reconcileIssueInTx(ctx context.Context, tx pgx.Tx, workItemID string, s Iss
 			return false, false, 0, fmt.Errorf("update product discussion subject: %w", err)
 		}
 		changed = changed || tag.RowsAffected() > 0
-	}
-	if s.SetDescription {
-		descChanged, err := setDescriptionChanged(ctx, tx, workItemID, s.Description)
-		if err != nil {
-			return false, false, 0, err
-		}
-		changed = changed || descChanged
 	}
 	labels := s.Labels
 	if labels == nil {
@@ -631,7 +594,7 @@ func (r *productDiscussionReconcileRepo) BackfillCreate(ctx context.Context, p B
 		id, number, err := insertProductDiscussionRows(ctx, tx, productDiscussionRows{
 			CaseID: p.CaseID, Unmatched: p.Unmatched, Actor: p.Actor, Title: p.Title, Priority: p.Priority, Category: p.Category,
 			OpenedByEmail: p.OpenedByEmail, ABTTeam: p.ABTTeam, PublicIssueURL: p.PublicIssueURL,
-			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels, Description: p.Description,
+			Issue: p.Issue, State: p.State, StateReason: p.StateReason, Labels: p.Labels,
 			GitHubCreatedOn: p.CreatedOn, GitHubUpdatedOn: p.UpdatedOn, GitHubClosedOn: p.ClosedOn,
 			// The footer's email is read from a user-editable body: stored for display,
 			// never resolved to a user id (as the manual link does).
@@ -641,16 +604,6 @@ func (r *productDiscussionReconcileRepo) BackfillCreate(ctx context.Context, p B
 			return out, err
 		}
 		out.WorkItemID, out.Number = id, number
-		for _, c := range p.Comments {
-			c.WorkItemID = id
-			_, inserted, err := InsertGitHubComment(ctx, tx, c)
-			if err != nil {
-				return out, err
-			}
-			if inserted {
-				out.CommentsInserted++
-			}
-		}
 		if p.Board != nil {
 			b := *p.Board
 			b.Mode, b.Synthetic = BoardCurrentIfUnset, false
@@ -711,27 +664,13 @@ func (r *productDiscussionReconcileRepo) BackfillAttachCase(ctx context.Context,
 	})
 }
 
-// backfillFillActor is the updated_by of a description the backfill fills in; the
-// service's backfillActor, the name its other backfill writes carry.
-const backfillFillActor = "github-backfill"
-
 // BackfillFill implements ProductDiscussionReconcileRepository.
-func (r *productDiscussionReconcileRepo) BackfillFill(ctx context.Context, workItemID string, comments []GitHubCommentInput, board *BoardSync, description *string, issueUpdatedOn *time.Time) (BackfillFillResult, error) {
+func (r *productDiscussionReconcileRepo) BackfillFill(ctx context.Context, workItemID string, board *BoardSync) (BackfillFillResult, error) {
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (BackfillFillResult, error) {
 		var out BackfillFillResult
 		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
 			return out, err
-		}
-		for _, c := range comments {
-			c.WorkItemID = workItemID
-			_, inserted, err := InsertGitHubComment(ctx, tx, c)
-			if err != nil {
-				return out, err
-			}
-			if inserted {
-				out.CommentsInserted++
-			}
 		}
 		if board != nil {
 			b := *board
@@ -741,18 +680,6 @@ func (r *productDiscussionReconcileRepo) BackfillFill(ctx context.Context, workI
 				return out, err
 			}
 			out.EventsWritten += events
-		}
-		// Only a missing description is filled, and only by a read not older than the
-		// link: a NULL after a webhook cleared it must stay NULL.
-		if description != nil && *description != "" {
-			if _, err := tx.Exec(ctx, `
-				UPDATE work_item wi SET description = $2::text, updated_on = NOW(), updated_by = $3
-				  FROM github_issue_link l
-				 WHERE wi.id = $1::uuid AND wi.description IS NULL AND l.work_item_id = wi.id
-				   AND ($4::timestamptz IS NULL OR l.github_updated_on IS NULL OR $4::timestamptz >= l.github_updated_on)`,
-				workItemID, *description, backfillFillActor, issueUpdatedOn); err != nil {
-				return out, fmt.Errorf("fill product discussion description: %w", err)
-			}
 		}
 		return out, nil
 	})
@@ -771,142 +698,40 @@ func (r *productDiscussionReconcileRepo) TryReconcileLock(ctx context.Context) (
 	return r.db.TryAdvisoryLock(ctx, productDiscussionReconcileLockKey)
 }
 
-// ListLinksForCommentSync implements ProductDiscussionReconcileRepository. Eligible =
-// ACTIVE, OPEN or closed within 7 days of the run start (a closed issue's comments are
-// followed for a week, then left; a closed link with no github_closed_on counts from
-// github_updated_on, so it is not dropped). comments_synced_on < started means "not done by this
-// run yet": a resumed cursor stays idempotent, and a link of a repository mapped to two
-// boards is read once per run. Deliberately not ListLinksNotSeen's last_synced_on rule:
-// the items and missing phases set last_synced_on.
-func (r *productDiscussionReconcileRepo) ListLinksForCommentSync(ctx context.Context, owner string, board int, started time.Time, afterID string, limit int) ([]CommentSyncLink, error) {
+// ListLinksForFirstResponse implements ProductDiscussionReconcileRepository. Eligible =
+// ACTIVE, no first response yet, OPEN or closed within 7 days of the run start (a closed
+// issue's comments are followed for a week, then left; a closed link with no
+// github_closed_on counts from github_updated_on, so it is not dropped). Once a link has
+// a first response it drops out, so a resumed cursor stays idempotent; a link with none
+// stays eligible for the next run. Deliberately not ListLinksNotSeen's last_synced_on
+// rule: the items and missing phases set last_synced_on.
+func (r *productDiscussionReconcileRepo) ListLinksForFirstResponse(ctx context.Context, owner string, board int, started time.Time, afterID string, limit int) ([]FirstResponseLink, error) {
 	ctx = WithSystemIdentity(ctx)
 	rows, err := r.db.Query(ctx, `
-		SELECT l.work_item_id::TEXT, l.owner, l.repository, l.issue_number, l.comments_synced_on, l.comments_full_synced_on
+		SELECT l.work_item_id::TEXT, l.owner, l.repository, l.issue_number
 		  FROM github_issue_link l
 		 WHERE l.link_state = 'ACTIVE'
+		   AND l.first_response_on IS NULL
 		   AND lower(l.owner) = lower($1)
 		   AND EXISTS (SELECT 1 FROM product_repo_mapping m
 		                WHERE lower(m.owner) = lower(l.owner) AND lower(m.repository) = lower(l.repository)
 		                  AND m.board_project_number = $2)
 		   AND (l.board_project_number IS NULL OR l.board_project_number = $2)
 		   AND (l.github_state = 'OPEN' OR (l.github_state = 'CLOSED' AND COALESCE(l.github_closed_on, l.github_updated_on) >= $3::timestamptz - interval '7 days'))
-		   AND (l.comments_synced_on IS NULL OR l.comments_synced_on < $3)
 		   AND ($4 = '' OR l.work_item_id > $4::uuid)
 		 ORDER BY l.work_item_id
 		 LIMIT $5`, strings.TrimSpace(owner), board, started, afterID, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list links for comment sync: %w", err)
+		return nil, fmt.Errorf("list links for first response: %w", err)
 	}
 	defer rows.Close()
-	var out []CommentSyncLink
+	var out []FirstResponseLink
 	for rows.Next() {
-		var l CommentSyncLink
-		if err := rows.Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber, &l.CommentsSyncedOn, &l.CommentsFullSyncedOn); err != nil {
-			return nil, fmt.Errorf("scan comment sync link: %w", err)
+		var l FirstResponseLink
+		if err := rows.Scan(&l.WorkItemID, &l.Owner, &l.Repository, &l.IssueNumber); err != nil {
+			return nil, fmt.Errorf("scan first response link: %w", err)
 		}
 		out = append(out, l)
 	}
 	return out, rows.Err()
-}
-
-// commentRefState is what the comment pass needs of a stored comment_github_ref.
-type commentRefState struct {
-	updatedOn *time.Time
-	deletedOn *time.Time
-	origin    string
-}
-
-// SyncGitHubComments implements ProductDiscussionReconcileRepository. Only the
-// comment writers' own touchLink calls and the two watermarks touch the link row.
-func (r *productDiscussionReconcileRepo) SyncGitHubComments(ctx context.Context, p CommentSyncParams) (CommentSyncResult, error) {
-	ctx = WithSystemIdentity(ctx)
-	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (CommentSyncResult, error) {
-		var res CommentSyncResult
-		if _, _, _, err := lockLink(ctx, tx, p.WorkItemID); err != nil {
-			return res, err
-		}
-		var linkState string
-		if err := tx.QueryRow(ctx, `SELECT link_state FROM github_issue_link WHERE work_item_id = $1::uuid`, p.WorkItemID).Scan(&linkState); err != nil {
-			return res, fmt.Errorf("read link state: %w", err)
-		}
-		if linkState != LinkStateActive {
-			res.Inactive = true
-			return res, nil
-		}
-		rows, err := tx.Query(ctx, `
-			SELECT ref.github_comment_id, ref.github_updated_on, ref.deleted_on, ref.origin
-			  FROM comment_github_ref ref JOIN comment c ON c.id = ref.comment_id
-			 WHERE c.work_item_id = $1::uuid AND ref.github_comment_id IS NOT NULL`, p.WorkItemID)
-		if err != nil {
-			return res, fmt.Errorf("load github comment refs: %w", err)
-		}
-		refs := map[int64]commentRefState{}
-		for rows.Next() {
-			var id int64
-			var st commentRefState
-			if err := rows.Scan(&id, &st.updatedOn, &st.deletedOn, &st.origin); err != nil {
-				rows.Close()
-				return res, fmt.Errorf("scan github comment ref: %w", err)
-			}
-			refs[id] = st
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return res, fmt.Errorf("load github comment refs: %w", err)
-		}
-		for _, in := range p.Comments {
-			in.WorkItemID = p.WorkItemID
-			st, known := refs[in.GitHubCommentID]
-			switch {
-			case !known:
-				_, inserted, err := InsertGitHubComment(ctx, tx, in)
-				if err != nil {
-					return res, err
-				}
-				if inserted {
-					res.Inserted++
-				}
-				refs[in.GitHubCommentID] = commentRefState{updatedOn: in.UpdatedOn, origin: CommentOriginGitHub}
-			case st.deletedOn != nil:
-			case in.UpdatedOn != nil && (st.updatedOn == nil || in.UpdatedOn.After(*st.updatedOn)):
-				out, err := updateGitHubCommentInTx(ctx, tx, in)
-				if err != nil {
-					return res, err
-				}
-				if out.Updated {
-					res.Updated++
-				}
-			}
-		}
-		if p.Full {
-			seen := make(map[int64]bool, len(p.SeenIDs))
-			for _, id := range p.SeenIDs {
-				seen[id] = true
-			}
-			missing := make([]int64, 0)
-			for id, st := range refs {
-				if st.origin == CommentOriginGitHub && st.deletedOn == nil && !seen[id] {
-					missing = append(missing, id)
-				}
-			}
-			sort.Slice(missing, func(i, j int) bool { return missing[i] < missing[j] })
-			for _, id := range missing {
-				out, err := deleteGitHubCommentInTx(ctx, tx, GitHubCommentInput{WorkItemID: p.WorkItemID, GitHubCommentID: id}, githubSyncActor)
-				if err != nil {
-					return res, err
-				}
-				if out.Updated {
-					res.Deleted++
-				}
-			}
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE github_issue_link
-			   SET comments_synced_on = GREATEST(COALESCE(comments_synced_on, $2::timestamptz), $2::timestamptz),
-			       comments_full_synced_on = CASE WHEN $3 THEN GREATEST(COALESCE(comments_full_synced_on, $2::timestamptz), $2::timestamptz) ELSE comments_full_synced_on END
-			 WHERE work_item_id = $1::uuid`, p.WorkItemID, p.SyncedAt, p.Full); err != nil {
-			return res, fmt.Errorf("mark comments synced: %w", err)
-		}
-		return res, nil
-	})
 }

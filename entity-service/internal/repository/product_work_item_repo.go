@@ -130,8 +130,6 @@ type RegisterParams struct {
 	ABTTeam        string
 	PublicIssueURL string
 	Labels         []string
-	// Description is the issue body stored in work_item.description; nil leaves it NULL.
-	Description *string
 
 	// Respond builds the stored and returned response. workItemID and number are
 	// "" for an untracked patch.
@@ -409,7 +407,7 @@ func (r *productWorkItemRepo) RegisterProductDiscussion(ctx context.Context, p R
 		workItemID, number, err := insertProductDiscussionRows(ctx, tx, productDiscussionRows{
 			CaseID: p.CaseID, Actor: p.ActorEmail, Title: p.Title, Priority: p.Priority, Category: p.Category,
 			OpenedByEmail: p.ActorEmail, ABTTeam: p.ABTTeam, PublicIssueURL: p.PublicIssueURL,
-			Issue: p.Issue, Labels: p.Labels, Description: p.Description, GitHubCreatedOn: p.GitHubCreatedOn, LinkSource: "CREATION",
+			Issue: p.Issue, Labels: p.Labels, GitHubCreatedOn: p.GitHubCreatedOn, LinkSource: "CREATION",
 			ResolveOpenedByUser: true,
 		})
 		if errors.Is(err, ErrGitHubIssueAlreadyLinked) {
@@ -478,10 +476,8 @@ type productDiscussionRows struct {
 	OpenedByEmail, ABTTeam, PublicIssueURL   string
 	Issue                                    GitHubIssueRef
 	// State is OPEN or CLOSED; "" means OPEN.
-	State, StateReason string
-	Labels             []string
-	// Description is the issue body for work_item.description; nil stores NULL.
-	Description                                      *string
+	State, StateReason                               string
+	Labels                                           []string
 	GitHubCreatedOn, GitHubUpdatedOn, GitHubClosedOn *time.Time
 	// LinkSource is the AFFECTS link's source: CREATION, MANUAL or BACKFILL.
 	LinkSource string
@@ -511,22 +507,19 @@ func insertProductDiscussionRows(ctx context.Context, tx pgx.Tx, in productDiscu
 	if in.Unmatched != (in.CaseID == "") {
 		return "", "", errProductDiscussionCaseRequired
 	}
-	if in.Description != nil && *in.Description == "" {
-		in.Description = nil // an empty body is stored as NULL, as the update paths do
-	}
 	if in.Unmatched {
 		// Unmatched (backfill): no case to copy the account and project from, and
 		// no AFFECTS link; the issue shows up in the unmatched list.
 		err = tx.QueryRow(ctx, `
-			INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type, description)
-			VALUES (NOW(), NOW(), $1, $1, next_work_item_number('PRODUCT_DISCUSSION'), $2, 'PRODUCT_DISCUSSION', $3)
-			RETURNING id::TEXT, number`, in.Actor, in.Title, in.Description).Scan(&workItemID, &number)
+			INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type)
+			VALUES (NOW(), NOW(), $1, $1, next_work_item_number('PRODUCT_DISCUSSION'), $2, 'PRODUCT_DISCUSSION')
+			RETURNING id::TEXT, number`, in.Actor, in.Title).Scan(&workItemID, &number)
 	} else {
 		err = tx.QueryRow(ctx, `
-			INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type, account_id, project_id, description)
-			SELECT NOW(), NOW(), $2, $2, next_work_item_number('PRODUCT_DISCUSSION'), $3, 'PRODUCT_DISCUSSION', c.account_id, c.project_id, $4::text
+			INSERT INTO work_item (created_on, updated_on, created_by, updated_by, number, subject, type, account_id, project_id)
+			SELECT NOW(), NOW(), $2, $2, next_work_item_number('PRODUCT_DISCUSSION'), $3, 'PRODUCT_DISCUSSION', c.account_id, c.project_id
 			  FROM work_item c WHERE c.id = $1::uuid
-			RETURNING id::TEXT, number`, in.CaseID, in.Actor, in.Title, in.Description).Scan(&workItemID, &number)
+			RETURNING id::TEXT, number`, in.CaseID, in.Actor, in.Title).Scan(&workItemID, &number)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", &apierror.NotFoundError{Msg: "case not found"}

@@ -114,18 +114,18 @@ func TestProductDiscussionDashboardIntegration(t *testing.T) {
 	// A1: open, in progress, P1 clock running 10h; blocks the open case.
 	issue(pdbA1, "PDB-PD-1", "P1", "IN_PROGRESS", true, "OPEN", at(10, 10), nil, 9201)
 	link(pdbA1, pwiCaseID, true)
-	clock(pdbA1, "Product Discussion P1", "IN_PROGRESS", now.Add(-10*time.Hour), nil, nil, false)
+	clock(pdbA1, "Product Discussion P1 Resolution", "IN_PROGRESS", now.Add(-10*time.Hour), nil, nil, false)
 	// A2: open, waiting on CS for 5 days, no case (unmatched), clock paused.
 	issue(pdbA2, "PDB-PD-2", "P1", "WAITING_ON_CS", true, "OPEN", at(2, 10), nil, 9202)
 	event(pdbA2, "pdb-a2-woc", "WAITING_ON_CS", "CS", str("WOC"), now.Add(-5*24*time.Hour))
-	clock(pdbA2, "Product Discussion P1", "PAUSED", now.Add(-5*24*time.Hour-2*time.Hour), tm(now.Add(-5*24*time.Hour)), nil, false)
+	clock(pdbA2, "Product Discussion P1 Resolution", "PAUSED", now.Add(-5*24*time.Hour-2*time.Hour), tm(now.Add(-5*24*time.Hour)), nil, false)
 	// A3: closed on 12 Nov, clock met.
 	issue(pdbA3, "PDB-PD-3", "P1", "RESOLVED", true, "CLOSED", at(5, 10), tm(at(12, 10)), 9203)
-	clock(pdbA3, "Product Discussion P1", "ACHIEVED", at(12, 0), nil, tm(at(12, 6)), false)
+	clock(pdbA3, "Product Discussion P1 Resolution", "ACHIEVED", at(12, 0), nil, tm(at(12, 6)), false)
 	// A4: closed on 13 Nov, clock breached; links the closed case.
 	issue(pdbA4, "PDB-PD-4", "P1", "RESOLVED", true, "CLOSED", at(8, 10), tm(at(13, 10)), 9204)
 	link(pdbA4, pdbCaseShut, true)
-	clock(pdbA4, "Product Discussion P1", "COMPLETED", at(8, 10), nil, tm(at(13, 10)), true)
+	clock(pdbA4, "Product Discussion P1 Resolution", "COMPLETED", at(8, 10), nil, tm(at(13, 10)), true)
 	// A5: resolved on the board on 10 Nov, reopened on GitHub on 11 Nov: open again; links the closed case.
 	issue(pdbA5, "PDB-PD-5", "P1", "RESOLVED", true, "OPEN", at(9, 10), nil, 9205)
 	event(pdbA5, "pdb-a5-resolved", "RESOLVED", "NOBODY", str("Resolved"), at(10, 12))

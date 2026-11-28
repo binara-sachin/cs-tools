@@ -47,15 +47,14 @@ import (
 //     the second). Data safety does not depend on it (per-issue writes take the link
 //     lock and comment ids are unique); it keeps two runs from spending the GitHub
 //     budget twice.
-//   - The comments phase reads only ACTIVE links that are open or were closed within
-//     a week of the run start. A comment deleted on GitHub is removed here only by a
-//     full pass (every 23 hours) that read every page; an edit or a new comment is
-//     found by the next hourly pass. A comment that GitHub lists but the portal's own
-//     logins wrote is never mirrored, as the webhook does not.
-//   - An issue whose comments cannot all be read in one call (a call's whole budget, with
-//     100 a page and REQUEST_TIMEOUT 60 s that is thousands of comments) is skipped and
-//     counted in failed on every run; nothing is written for it. Fewer than that, or a
-//     link that is not the call's first unit, resumes in the next call instead.
+//   - No comment is stored. The first-response phase reads only ACTIVE links that have no
+//     first_response_on and are open or were closed within a week of the run start, oldest
+//     comment first, and stops at the first reply that is not the portal's own (a bot
+//     login, or an echo of a portal comment). A link with no such reply stays NULL and is
+//     read again by the next run.
+//   - An issue whose comments cannot be read up to its first reply in one call (a call's
+//     whole budget, or the page cap) is skipped and counted in failed; nothing is written
+//     for it. A link that is not the call's first unit resumes in the next call instead.
 //   - A board item whose history read failed is counted as failed and its link is
 //     rechecked in the missing phase of the same run, where it counts as not on
 //     the board for that run.
@@ -77,21 +76,12 @@ const (
 	// a read that reaches the cap without a short page is a failure, never a partial result.
 	reconcileCommentPageSize = 100
 	reconcileMaxCommentPages = 200
-	// commentSyncSinceOverlap is how far before the last comment pass an incremental read
-	// starts, so a comment written while that pass ran is not missed.
-	commentSyncSinceOverlap = 5 * time.Minute
-	// commentFullSyncEvery: a full pass (all pages, no since, deletions applied) runs when
-	// the last one is older than this. 23 h, not 24, so an hourly run's start-time jitter
-	// does not push the daily full pass one run later each day.
-	commentFullSyncEvery = 23 * time.Hour
 
 	backfillDefaultMaxIssues = 25
 	backfillMaxIssues        = 100
 	backfillDefaultSinceDays = 180
 	backfillMaxSinceDays     = 3650
 	backfillPageSize         = 100
-	backfillCommentPageSize  = 100
-	backfillMaxCommentPages  = 200
 	backfillActor            = "github-backfill"
 	maxFailedIssueNumbers    = 100
 
@@ -105,11 +95,11 @@ const (
 	// defaultRetryAfter is told to the caller when a 429 carried no Retry-After.
 	defaultRetryAfter = 60 * time.Second
 
-	phaseItems    = "items"
-	phaseMissing  = "missing"
-	phaseComments = "comments"
-	phaseOpen     = "open"
-	phaseClosed   = "closed"
+	phaseItems         = "items"
+	phaseMissing       = "missing"
+	phaseFirstResponse = "firstResponse"
+	phaseOpen          = "open"
+	phaseClosed        = "closed"
 )
 
 // ProductDiscussionSyncService reconciles linked product discussions with GitHub and
@@ -381,7 +371,7 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 		}
 	}
 
-	if pos.Phase != phaseComments {
+	if pos.Phase != phaseFirstResponse {
 		lastID := ""
 		if pos.Phase == phaseMissing {
 			lastID = pos.LastID
@@ -416,14 +406,14 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 	}
 
 	lastID := ""
-	if pos.Phase == phaseComments {
+	if pos.Phase == phaseFirstResponse {
 		lastID = pos.LastID
 	}
 	for {
 		if run.stop(ctx) {
-			return resume(phaseComments, "", 0, lastID), 0, nil
+			return resume(phaseFirstResponse, "", 0, lastID), 0, nil
 		}
-		links, err := s.repo.ListLinksForCommentSync(ctx, b.Owner, b.ProjectNumber, pos.Started, lastID, reconcileMissingBatch)
+		links, err := s.repo.ListLinksForFirstResponse(ctx, b.Owner, b.ProjectNumber, pos.Started, lastID, reconcileMissingBatch)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -432,105 +422,110 @@ func (s *productDiscussionSync) reconcileBoard(ctx context.Context, run *reconci
 		}
 		for _, l := range links {
 			if run.stop(ctx) {
-				return resume(phaseComments, "", 0, lastID), 0, nil
+				return resume(phaseFirstResponse, "", 0, lastID), 0, nil
 			}
 			run.work++
-			wait, again, err := s.syncComments(ctx, run, l, pos.Started)
+			wait, again, err := s.syncFirstResponse(ctx, run, l)
 			if err != nil {
 				return nil, 0, err
 			}
 			if wait > 0 {
-				return resume(phaseComments, "", 0, lastID), wait, nil
+				return resume(phaseFirstResponse, "", 0, lastID), wait, nil
 			}
 			if again {
-				return resume(phaseComments, "", 0, lastID), 0, nil
+				return resume(phaseFirstResponse, "", 0, lastID), 0, nil
 			}
 			lastID = l.WorkItemID
 		}
 	}
 }
 
-// syncComments mirrors the comments a missed webhook left out of one linked issue: new
-// ones, edits and, on a full pass, deletions. Every page is read before anything is
-// written, so a partial read never deletes and never moves a watermark. wait is set on
-// a 429, again when the call's budget ran low or its context ended mid-link and the
-// link is not the first unit of the call (the next call starts with it, with a fresh
-// budget). A link that is the first unit (run.work == 1) already had a whole call's
-// budget: when that is not enough to read it, it is skipped (WARN, counted in failed,
-// nothing written, returned with again false so the cursor moves past it), as the
-// same cursor would otherwise come back every call and nothing behind it would be read.
-func (s *productDiscussionSync) syncComments(ctx context.Context, run *reconcileRun, l repository.CommentSyncLink, started time.Time) (wait time.Duration, again bool, err error) {
-	full := l.CommentsFullSyncedOn == nil || started.Sub(*l.CommentsFullSyncedOn) >= commentFullSyncEvery
-	since := ""
-	if !full && l.CommentsSyncedOn != nil {
-		since = l.CommentsSyncedOn.Add(-commentSyncSinceOverlap).UTC().Format(time.RFC3339)
-	}
-	// tooBig ends the read of a link that had a whole call's budget and did not fit.
-	tooBig := func(pages int) (time.Duration, bool, error) {
-		slog.WarnContext(ctx, "product discussion reconcile: an issue's comments did not fit in one call; skipped this run",
-			"workItemId", l.WorkItemID, "pages", pages)
-		run.resp.Failed++
-		return 0, false, nil
-	}
-	var read []engineeringentity.IssueComment
+// errFirstResponseBudget and errFirstResponsePages end a first-response read early.
+var (
+	errFirstResponseBudget = errors.New("product discussion: the call's time budget ran low while reading comments")
+	errFirstResponsePages  = errors.New("product discussion: too many comment pages")
+)
+
+// findFirstResponse reads an issue's comments oldest first and applies the first one
+// that is neither the portal's own (a bot login) nor an echo of a portal comment: it
+// lowers first_response_on to that comment's creation time. checked is the number of
+// comments read; set is true when first_response_on moved. A read that ends without a
+// qualifying reply leaves everything as it was. low, when it returns true before a
+// further page, ends the read with errFirstResponseBudget.
+func (s *productDiscussionSync) findFirstResponse(ctx context.Context, l repository.FirstResponseLink, low func() bool) (checked int, set bool, err error) {
 	for page := 1; ; page++ {
-		if page > 1 && run.budget.low(ctx) {
-			if run.work > 1 {
-				return 0, true, nil
-			}
-			return tooBig(page - 1)
+		if page > 1 && low() {
+			return checked, false, errFirstResponseBudget
 		}
 		if page > reconcileMaxCommentPages {
-			slog.WarnContext(ctx, "product discussion reconcile: an issue has too many comment pages; nothing is written for it",
-				"workItemId", l.WorkItemID, "pages", reconcileMaxCommentPages)
-			run.resp.Failed++
-			return 0, false, nil
+			return checked, false, errFirstResponsePages
 		}
 		batch, err := s.eng.ListIssueComments(ctx, l.Owner, l.Owner, l.Repository, l.IssueNumber,
-			engineeringentity.ListCommentsQuery{Since: since, PerPage: reconcileCommentPageSize, Page: page})
+			engineeringentity.ListCommentsQuery{PerPage: reconcileCommentPageSize, Page: page})
 		if err != nil {
-			if w, ok := rateLimited(err); ok {
-				return w, false, nil
-			}
-			if ctx.Err() != nil {
-				if run.work > 1 {
-					return 0, true, nil
-				}
-				return tooBig(page - 1)
-			}
-			slog.WarnContext(ctx, "product discussion reconcile: reading an issue's comments failed; nothing is written for it",
-				"workItemId", l.WorkItemID, "page", page, "err", err)
-			run.resp.Failed++
-			return 0, false, nil
+			return checked, false, err
 		}
-		read = append(read, batch...)
+		for _, c := range batch {
+			checked++
+			author := ""
+			if c.AuthorLogin != nil {
+				author = *c.AuthorLogin
+			}
+			if isBotLogin(s.bots, author) {
+				continue
+			}
+			created := s.now().UTC()
+			if t := parseRFC3339(c.CreatedAt); t != nil {
+				created = *t
+			}
+			out, err := s.repo.RecordFirstResponseCandidate(ctx, repository.FirstResponseComment{
+				WorkItemID: l.WorkItemID, CommentID: c.ID, Body: c.Body, Author: author, CreatedOn: created})
+			if err != nil {
+				return checked, false, err
+			}
+			if out.Echo {
+				continue
+			}
+			return checked, out.Changed, nil
+		}
 		if len(batch) < reconcileCommentPageSize {
-			break
+			return checked, false, nil
 		}
 	}
-	run.resp.CommentsChecked += len(read)
-	seen := make([]int64, 0, len(read))
-	var in []repository.GitHubCommentInput
-	for _, c := range read {
-		seen = append(seen, c.ID)
-		// The portal's own comments are skipped exactly as the webhook skips them.
-		if c.AuthorLogin != nil && isBotLogin(s.bots, *c.AuthorLogin) {
-			continue
+}
+
+// syncFirstResponse sets first_response_on for one linked issue a missed webhook left
+// without one. wait is set on a 429, again when the call's budget ran low or its context
+// ended mid-link and the link is not the first unit of the call (the next call starts
+// with it, with a fresh budget). A link that is the first unit (run.work == 1) already had
+// a whole call's budget: when that is not enough to read it, it is skipped (WARN, counted
+// in failed, nothing written, returned with again false so the cursor moves past it), as
+// the same cursor would otherwise come back every call and nothing behind it would be read.
+func (s *productDiscussionSync) syncFirstResponse(ctx context.Context, run *reconcileRun, l repository.FirstResponseLink) (wait time.Duration, again bool, err error) {
+	checked, set, err := s.findFirstResponse(ctx, l, func() bool { return run.budget.low(ctx) })
+	run.resp.CommentsChecked += checked
+	switch {
+	case err == nil:
+	case errors.Is(err, errFirstResponseBudget) || ctx.Err() != nil:
+		if run.work > 1 {
+			return 0, true, nil
 		}
-		in = append(in, githubCommentFromClient(l.WorkItemID, c))
-	}
-	res, err := s.repo.SyncGitHubComments(ctx, repository.CommentSyncParams{
-		WorkItemID: l.WorkItemID, Comments: in, Full: full, SeenIDs: seen, SyncedAt: started})
-	if err != nil {
-		slog.ErrorContext(ctx, "product discussion reconcile: mirroring an issue's comments failed", "workItemId", l.WorkItemID, "err", err)
+		slog.WarnContext(ctx, "product discussion reconcile: an issue's comments did not fit in one call; skipped this run",
+			"workItemId", l.WorkItemID)
+		run.resp.Failed++
+		return 0, false, nil
+	default:
+		if w, ok := rateLimited(err); ok {
+			return w, false, nil
+		}
+		slog.WarnContext(ctx, "product discussion reconcile: reading an issue's comments for its first response failed; nothing is written for it",
+			"workItemId", l.WorkItemID, "err", err)
 		run.resp.Failed++
 		return 0, false, nil
 	}
-	run.resp.CommentsInserted += res.Inserted
-	run.resp.CommentsUpdated += res.Updated
-	run.resp.CommentsDeleted += res.Deleted
-	if res.Inserted+res.Updated+res.Deleted > 0 {
-		// Converge: the SLA facts read a comment's GitHub created_at.
+	if set {
+		run.resp.FirstResponsesSet++
+		// Converge: the SLA facts read first_response_on.
 		s.afterReconcile(ctx, l.WorkItemID)
 	}
 	return 0, false, nil
@@ -672,15 +667,7 @@ func issueSnapshotFromContent(workItemID string, c engineeringentity.ProjectItem
 	if c.StateReason != nil {
 		reason = strings.ToLower(*c.StateReason)
 	}
-	snap := newIssueSnapshot(workItemID, c.Title, c.State, reason, c.Labels, c.UpdatedAt, c.ClosedAt)
-	// A board item always carries its body ("" for an issue with none), so an empty
-	// one is not told apart from "not sent": only a body is written, none is cleared
-	// (a webhook clears it).
-	if c.Body != "" {
-		body := c.Body
-		snap.SetDescription, snap.Description = true, &body
-	}
-	return snap
+	return newIssueSnapshot(workItemID, c.Title, c.State, reason, c.Labels, c.UpdatedAt, c.ClosedAt)
 }
 
 func issueSnapshotFromDetail(workItemID string, d engineeringentity.IssueDetail) repository.IssueSnapshot {
@@ -688,11 +675,7 @@ func issueSnapshotFromDetail(workItemID string, d engineeringentity.IssueDetail)
 	if d.StateReason != nil {
 		reason = strings.ToLower(*d.StateReason)
 	}
-	snap := newIssueSnapshot(workItemID, d.Title, d.State, reason, d.Labels, d.UpdatedAt, d.ClosedAt)
-	if d.Body != nil && *d.Body != "" {
-		snap.SetDescription, snap.Description = true, d.Body
-	}
-	return snap
+	return newIssueSnapshot(workItemID, d.Title, d.State, reason, d.Labels, d.UpdatedAt, d.ClosedAt)
 }
 
 func newIssueSnapshot(workItemID, title, state, reason string, labels []string, updatedAt string, closedAt *string) repository.IssueSnapshot {
@@ -952,7 +935,7 @@ func (s *productDiscussionSync) backfillIssue(ctx context.Context, run *backfill
 		return 0, nil
 	}
 
-	comments, board, wait, ok := s.readIssueSide(ctx, run, issue)
+	board, wait, ok := s.readIssueSide(ctx, run, issue)
 	if wait > 0 {
 		return wait, nil
 	}
@@ -981,7 +964,7 @@ func (s *productDiscussionSync) backfillIssue(ctx context.Context, run *backfill
 		Issue: repository.GitHubIssueRef{Owner: run.owner, Repository: run.repository, Number: issue.Number, NodeID: issue.NodeID, HTMLURL: htmlURL},
 		State: state, StateReason: reason, Labels: issue.Labels,
 		CreatedOn: parseRFC3339(issue.CreatedAt), UpdatedOn: parseRFC3339(issue.UpdatedAt), ClosedOn: parseRFC3339Ptr(issue.ClosedAt),
-		Comments: comments, Board: board, Description: issue.Body,
+		Board: board,
 	})
 	if err != nil {
 		s.failIssue(ctx, run, issue.Number, "registering the issue failed", err)
@@ -996,7 +979,6 @@ func (s *productDiscussionSync) backfillIssue(ctx context.Context, run *backfill
 	} else {
 		resp.CreatedMatched++
 	}
-	resp.CommentsWritten += res.CommentsInserted
 	resp.StatusEventsWritten += res.EventsWritten
 	// Registers the clocks back-dated to the issue's creation and rebuilds them from
 	// the history just written, so an already-resolved issue gets its achieved clock.
@@ -1004,7 +986,31 @@ func (s *productDiscussionSync) backfillIssue(ctx context.Context, run *backfill
 	if caseID != "" {
 		s.fx.tagRule(ctx, res.WorkItemID)
 	}
-	return 0, nil
+	// No comment is imported: the first reply, if the issue has one, is read now so the
+	// RESPONSE clock does not wait for the next reconciliation.
+	return s.firstResponseForNew(ctx, run, res.WorkItemID, issue.Number), nil
+}
+
+// firstResponseForNew runs the first-response read for one issue just registered and
+// converges its clocks when it set first_response_on. A failed read is only logged (the
+// reconciliation's first-response phase retries it); a 429 is returned as a wait.
+func (s *productDiscussionSync) firstResponseForNew(ctx context.Context, run *backfillRun, workItemID string, number int) time.Duration {
+	l := repository.FirstResponseLink{WorkItemID: workItemID, Owner: run.owner, Repository: run.repository, IssueNumber: number}
+	_, set, err := s.findFirstResponse(ctx, l, func() bool { return ctx.Err() != nil })
+	if err != nil {
+		if w, ok := rateLimited(err); ok {
+			return w
+		}
+		if ctx.Err() == nil {
+			slog.WarnContext(ctx, "product discussion backfill: reading the new issue's comments for its first response failed; the next reconciliation retries it",
+				"owner", run.owner, "repo", run.repository, "number", number, "err", err)
+		}
+		return 0
+	}
+	if set {
+		s.fx.converge(ctx, workItemID, s.now().UTC())
+	}
+	return 0
 }
 
 // fillKnownIssue adds the comments and board events a known issue lacks.
@@ -1012,16 +1018,15 @@ func (s *productDiscussionSync) fillKnownIssue(ctx context.Context, run *backfil
 	if err := s.attachFooterCase(ctx, run, issue, link.WorkItemID); err != nil {
 		return 0, err
 	}
-	comments, board, wait, ok := s.readIssueSide(ctx, run, issue)
+	board, wait, ok := s.readIssueSide(ctx, run, issue)
 	if wait > 0 || !ok {
 		return wait, nil
 	}
-	res, err := s.repo.BackfillFill(ctx, link.WorkItemID, comments, board, issue.Body, parseRFC3339(issue.UpdatedAt))
+	res, err := s.repo.BackfillFill(ctx, link.WorkItemID, board)
 	if err != nil {
 		s.failIssue(ctx, run, issue.Number, "filling the issue's gaps failed", err)
 		return 0, nil
 	}
-	run.resp.CommentsWritten += res.CommentsInserted
 	run.resp.StatusEventsWritten += res.EventsWritten
 	s.fx.converge(ctx, link.WorkItemID, s.now().UTC())
 	return 0, nil
@@ -1056,30 +1061,22 @@ func (s *productDiscussionSync) attachFooterCase(ctx context.Context, run *backf
 	return nil
 }
 
-// readIssueSide reads an issue's comments and its history on the product's
-// tracking board. ok is false when a read failed (counted, the issue is retried by
-// a later run); wait is set on a 429.
-func (s *productDiscussionSync) readIssueSide(ctx context.Context, run *backfillRun, issue engineeringentity.IssueDetail) (comments []repository.GitHubCommentInput, board *repository.BoardSync, wait time.Duration, ok bool) {
-	comments, err := s.readComments(ctx, run, issue.Number)
-	if err != nil {
-		if w, limited := rateLimited(err); limited {
-			return nil, nil, w, false
-		}
-		s.failIssue(ctx, run, issue.Number, "reading the issue's comments failed", err)
-		return nil, nil, 0, false
-	}
+// readIssueSide reads an issue's history on the product's tracking board. ok is
+// false when a read failed (counted, the issue is retried by a later run); wait is
+// set on a 429.
+func (s *productDiscussionSync) readIssueSide(ctx context.Context, run *backfillRun, issue engineeringentity.IssueDetail) (board *repository.BoardSync, wait time.Duration, ok bool) {
 	if len(run.boards) > 0 {
 		history, err := s.eng.GetProjectStatusHistory(ctx, run.owner, run.owner, run.repository, issue.Number)
 		if err != nil {
 			if w, limited := rateLimited(err); limited {
-				return nil, nil, w, false
+				return nil, w, false
 			}
 			s.failIssue(ctx, run, issue.Number, "reading the issue's board history failed", err)
-			return nil, nil, 0, false
+			return nil, 0, false
 		}
 		board = boardSyncFromHistory(history, run.boards, repository.StatusSourceBackfill)
 	}
-	return comments, board, 0, true
+	return board, 0, true
 }
 
 func (s *productDiscussionSync) failIssue(ctx context.Context, run *backfillRun, number int, what string, err error) {
@@ -1092,29 +1089,6 @@ func (s *productDiscussionSync) failIssue(ctx context.Context, run *backfillRun,
 	if len(run.resp.FailedIssueNumbers) < maxFailedIssueNumbers {
 		run.resp.FailedIssueNumbers = append(run.resp.FailedIssueNumbers, number)
 	}
-}
-
-// readComments reads every comment of an issue, oldest first.
-func (s *productDiscussionSync) readComments(ctx context.Context, run *backfillRun, number int) ([]repository.GitHubCommentInput, error) {
-	var out []repository.GitHubCommentInput
-	for page := 1; page <= backfillMaxCommentPages; page++ {
-		batch, err := s.eng.ListIssueComments(ctx, run.owner, run.owner, run.repository, number,
-			engineeringentity.ListCommentsQuery{PerPage: backfillCommentPageSize, Page: page})
-		if err != nil {
-			return nil, err
-		}
-		for _, c := range batch {
-			if c.AuthorLogin != nil && isBotLogin(s.bots, *c.AuthorLogin) {
-				continue // the portal's own comment, mirrored from the portal, not from GitHub
-			}
-			in := githubCommentFromClient("", c)
-			out = append(out, in)
-		}
-		if len(batch) < backfillCommentPageSize {
-			return out, nil
-		}
-	}
-	return out, nil
 }
 
 // matchCase finds the case a footer names: "WSO2 case id" is a case's wso2_id and

@@ -221,6 +221,15 @@ func WithProductDiscussionSLA(svc ProductDiscussionService, sla WorkItemSLAEngin
 	return svc
 }
 
+// WithProductDiscussionBotLogins attaches the portal's own GitHub logins (GIT_INTERNALS_BOT_LOGINS):
+// a comment by one of them is not the first reply the manual link reads. Without it none is skipped.
+func WithProductDiscussionBotLogins(svc ProductDiscussionService, botLogins []string) ProductDiscussionService {
+	if s, ok := svc.(*productDiscussionService); ok {
+		s.bots = botLoginSet(botLogins)
+	}
+	return svc
+}
+
 // WithProductDiscussionCaseTagRule attaches the case tag rule to a product discussion service
 // (manual link and unlink) and returns it.
 func WithProductDiscussionCaseTagRule(svc ProductDiscussionService, rule ProductDiscussionCaseTagRule) ProductDiscussionService {

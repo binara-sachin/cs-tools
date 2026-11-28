@@ -16,39 +16,7 @@
 
 package service
 
-import (
-	"strings"
-	"time"
-
-	"github.com/wso2-open-operations/cs-tools/entity-service/internal/engineeringentity"
-	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
-)
-
-// githubCommentInput maps one GitHub issue comment the way every path stores it:
-// the author is the comment's own login, falling back to editor (the webhook's
-// sender); created/updated are GitHub's times.
-func githubCommentInput(workItemID string, id int64, author, editor, body string, createdOn, updatedOn *time.Time) repository.GitHubCommentInput {
-	if author == "" {
-		author = editor
-	}
-	in := repository.GitHubCommentInput{
-		WorkItemID: workItemID, GitHubCommentID: id, Author: author, Body: body,
-		UpdatedOn: updatedOn, Editor: editor,
-	}
-	if createdOn != nil {
-		in.CreatedOn = *createdOn
-	}
-	return in
-}
-
-// githubCommentFromClient maps a comment read through the engineering entity.
-func githubCommentFromClient(workItemID string, c engineeringentity.IssueComment) repository.GitHubCommentInput {
-	author := ""
-	if c.AuthorLogin != nil {
-		author = *c.AuthorLogin
-	}
-	return githubCommentInput(workItemID, c.ID, author, "", c.Body, parseRFC3339(c.CreatedAt), parseRFC3339(c.UpdatedAt))
-}
+import "strings"
 
 // isBotLogin reports whether login is one of the portal's own accounts (bots from botLoginSet).
 func isBotLogin(bots map[string]bool, login string) bool {

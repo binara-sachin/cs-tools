@@ -89,9 +89,11 @@ func TestProductDiscussionIntegration(t *testing.T) {
 		a.Case == nil || a.Case.ID != pwiCaseID || a.Case.Number != "PWI-CASE-1" || a.LinkState != "ACTIVE" || a.LastActivityOn == nil {
 		t.Fatalf("summary = %+v", a)
 	}
-	if d := pdDetail(t, pool, a.ID); d.Description == nil || *d.Description != body || d.IssueInfo == nil ||
-		strOrNil(d.IssueInfo.Product) != "pwi-1.2.3" || strOrNil(d.IssueInfo.ABTTeam) != "PWI CRE Team" {
-		t.Errorf("a manual link must store the fetched body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
+	// No issue body is stored (it is read live from GitHub); no comment either.
+	var descNull bool
+	var nComments int
+	if err := pool.QueryRow(ctx, `SELECT description IS NULL, (SELECT count(*) FROM comment WHERE work_item_id = $1::uuid) FROM work_item WHERE id = $1::uuid`, a.ID).Scan(&descNull, &nComments); err != nil || !descNull || nComments != 0 {
+		t.Errorf("a manual link must store no body and no comment: description IS NULL=%v comments=%d err=%v", descNull, nComments, err)
 	}
 	var openedBy, abt, pub, ghOwner *string
 	if err := pool.QueryRow(ctx, `SELECT pd.opened_by_email, pd.abt_team, pd.public_issue_url, wi.github_owner FROM product_discussion pd JOIN work_item wi ON wi.id = pd.id WHERE pd.id = $1::uuid`, a.ID).
@@ -371,7 +373,7 @@ func piiCustomerSeesNone(t *testing.T, owner *pgxpool.Pool) {
 	}
 	for name, sql := range map[string]string{
 		"status events":                    `SELECT count(*) FROM work_item_status_event e JOIN github_issue_link g ON g.work_item_id = e.work_item_id`,
-		"github refs":                      `SELECT count(*) FROM comment_github_ref`,
+		"github commands":                  `SELECT count(*) FROM github_command`,
 		"case links":                       `SELECT count(*) FROM work_item_link`,
 		"product rows":                     `SELECT count(*) FROM product_discussion`,
 		"comments of a product discussion": `SELECT count(*) FROM comment c JOIN work_item w ON w.id = c.work_item_id WHERE w.type = 'PRODUCT_DISCUSSION'`,
@@ -489,9 +491,6 @@ func TestProductDiscussionIntegration_EmptyBodyIsStoredAsNull(t *testing.T) {
 	sum, created, err := svc.Link(pwCtx(), domain.LinkProductDiscussionRequest{CaseID: pwiCaseID, Owner: "PWI-ORG", Repository: "pwi-Repo", IssueNumber: 351})
 	if err != nil || !created {
 		t.Fatalf("link: created=%v err=%v", created, err)
-	}
-	if d := pdDetail(t, pool, sum.ID); d.Description != nil || d.IssueInfo != nil {
-		t.Errorf("an empty body: description=%s issueInfo=%+v", strOrNil(d.Description), d.IssueInfo)
 	}
 	var isNull bool
 	if err := pool.QueryRow(context.Background(), `SELECT description IS NULL FROM work_item WHERE id = $1::uuid`, sum.ID).Scan(&isNull); err != nil || !isNull {

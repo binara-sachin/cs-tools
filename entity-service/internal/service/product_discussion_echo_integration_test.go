@@ -17,18 +17,39 @@
 package service
 
 import (
-	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/repository"
 )
 
 // A portal comment's echo (the issue_comment created delivery for the comment the
-// worker posted) is adopted by the portal comment, not mirrored as a second one.
+// worker posted) is the portal's own: it never counts as the issue's first response, and
+// the command that posted it is marked DELIVERED with the GitHub comment id.
+
+// pweCommand queues an ADD_COMMENT command with the given body and status.
+func pweCommand(t *testing.T, e *pwhEnv, wi, body, status string, createdAgo time.Duration) string {
+	t.Helper()
+	payload, _ := json.Marshal(map[string]string{"body": body})
+	var id string
+	if err := e.pool.QueryRow(e.ctx, `
+		INSERT INTO github_command (work_item_id, kind, payload, status, requested_by, created_on)
+		VALUES ($1::uuid, 'ADD_COMMENT', $2::jsonb, $3, 'a@wso2.com', NOW() - $4::interval) RETURNING id::TEXT`,
+		wi, payload, status, createdAgo.String()).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func (e *pwhEnv) command(id string) (status string, githubID *int64) {
+	e.t.Helper()
+	if err := e.pool.QueryRow(e.ctx, `SELECT status, github_comment_id FROM github_command WHERE id = $1::uuid`, id).Scan(&status, &githubID); err != nil {
+		e.t.Fatal(err)
+	}
+	return
+}
 
 func pwhCommentBody(t *testing.T, d pwhDelivery) string {
 	t.Helper()
@@ -43,48 +64,35 @@ func pwhCommentBody(t *testing.T, d pwhDelivery) string {
 	return p.Comment.Body
 }
 
-func TestProductDiscussionWebhookIntegration_PortalCommentEchoIsAdopted(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fail bool
-	}{{"pending command", false}, {"failed command", true}} {
+// With an empty bot list (the guard that would drop a portal-account comment is absent) the
+// echo of a pending or failed command is recognised by its body: it does not count, the
+// command is DELIVERED with the comment id, and no comment is stored.
+func TestProductDiscussionWebhookIntegration_PortalCommentEchoDoesNotCountAndAdoptsTheCommand(t *testing.T) {
+	for _, tc := range []struct{ name, status string }{{"pending command", "PENDING"}, {"failed command", "FAILED"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := pwhSeed(t)
-			repo := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
 			echo := pwhFixture(t, "28") // issue_comment created on wi2, comment id 6939407244
-			res, err := repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{
-				WorkItemID: e.wi2, Content: "from the portal", GitHubBody: pwhCommentBody(t, echo), RequestedBy: "a@wso2.com"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.fail {
-				e.pool.Exec(context.Background(), `UPDATE github_command SET status = 'FAILED', last_error = 'x' WHERE id = $1::uuid`, res.Command.ID)
-			}
-			// No bot logins configured: the guard that would drop it is absent.
+			// Line endings differ: GitHub may return CRLF for what was sent with LF.
+			cmd := pweCommand(t, e, e.wi2, strings.ReplaceAll(pwhCommentBody(t, echo), "\n", "\r\n"), tc.status, time.Minute)
 			svc := e.front(e.old)
 			e.ok(svc, echo)
-			if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi2); n != 1 {
-				t.Fatalf("comments = %d, want the portal comment only", n)
+			if on, _, changed := e.firstResponse(e.wi2); on != nil || changed == nil {
+				t.Errorf("the echo set first_response_on=%v (content_changed_on=%v), want NULL and stamped", on, changed)
 			}
-			var origin, status string
-			var gid *int64
-			var login *string
-			if err := e.pool.QueryRow(e.ctx, `SELECT r.origin, r.github_comment_id, r.author_login, g.status
-				FROM comment_github_ref r JOIN github_command g ON g.comment_id = r.comment_id WHERE r.comment_id = $1::uuid`, res.Comment.ID).Scan(&origin, &gid, &login, &status); err != nil {
-				t.Fatal(err)
+			if st, gid := e.command(cmd); st != "DELIVERED" || gid == nil || *gid != 6939407244 {
+				t.Errorf("command = %s %v", st, gid)
 			}
-			if origin != "PORTAL" || gid == nil || *gid != 6939407244 || login == nil || status != "DELIVERED" {
-				t.Errorf("ref = %s %v %v command %s", origin, gid, login, status)
-			}
-			// The same echo again (another delivery) changes nothing.
+			e.noContent(e.wi2)
+			// The same echo again (another delivery) is recognised by the comment id now.
 			e.ok(svc, echo.mutate(t, "pwh-echo-again", func(map[string]any) {}))
-			if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi2); n != 1 {
-				t.Errorf("comments after the repeat = %d", n)
+			if on, _, _ := e.firstResponse(e.wi2); on != nil {
+				t.Errorf("the repeated echo set first_response_on=%v", on)
 			}
-			// The worker then has nothing to do for it: it is delivered, not due.
+			// The worker has nothing to do for it: it is delivered, not due.
+			repo := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
 			cmds, _ := repo.ClaimDue(e.ctx, 10)
 			for _, c := range cmds {
-				if c.ID == res.Command.ID {
+				if c.ID == cmd {
 					t.Error("an adopted command was claimed again")
 				}
 			}
@@ -92,108 +100,67 @@ func TestProductDiscussionWebhookIntegration_PortalCommentEchoIsAdopted(t *testi
 	}
 }
 
-func TestProductDiscussionWebhookIntegration_DifferentCommentIsStillMirrored(t *testing.T) {
+// A comment whose id a command already carries is the portal's own, whatever its body says
+// (the worker delivered it and recorded the id before the webhook arrived).
+func TestProductDiscussionWebhookIntegration_CommentWithACommandsGitHubIdDoesNotCount(t *testing.T) {
 	e := pwhSeed(t)
-	repo := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
-	res, err := repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{
-		WorkItemID: e.wi2, Content: "other", GitHubBody: "a different body", RequestedBy: "a@wso2.com"})
-	if err != nil {
+	cmd := pweCommand(t, e, e.wi2, "the text that was sent", "DELIVERED", time.Minute)
+	if _, err := e.pool.Exec(e.ctx, `UPDATE github_command SET github_comment_id = 6939407244 WHERE id = $1::uuid`, cmd); err != nil {
 		t.Fatal(err)
 	}
 	e.ok(e.front(e.old), pwhFixture(t, "28"))
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi2); n != 2 {
-		t.Errorf("comments = %d, want the portal one and the mirrored one", n)
+	if on, _, _ := e.firstResponse(e.wi2); on != nil {
+		t.Errorf("a comment carrying a command's GitHub id set first_response_on=%v", on)
 	}
-	var gid *int64
-	_ = e.pool.QueryRow(e.ctx, `SELECT github_comment_id FROM comment_github_ref WHERE comment_id = $1::uuid`, res.Comment.ID).Scan(&gid)
-	if gid != nil {
-		t.Error("a portal comment adopted a comment with another body")
+	// A command of another work item does not make it an echo here.
+	e2 := pwhSeed(t)
+	cmd2 := pweCommand(t, e2, e2.wi1, "x", "DELIVERED", time.Minute)
+	if _, err := e2.pool.Exec(e2.ctx, `UPDATE github_command SET github_comment_id = 6939407244 WHERE id = $1::uuid`, cmd2); err != nil {
+		t.Fatal(err)
+	}
+	e2.ok(e2.front(e2.old), pwhFixture(t, "28"))
+	if on, _, _ := e2.firstResponse(e2.wi2); on == nil {
+		t.Error("another work item's command suppressed a real reply")
 	}
 }
 
-// Backfill and reconciliation import comments through the same InsertGitHubComment.
-func TestProductDiscussionEcho_ImportsAdoptToo(t *testing.T) {
+func TestProductDiscussionWebhookIntegration_DifferentCommentStillCountsAndLeavesThePendingCommand(t *testing.T) {
 	e := pwhSeed(t)
-	repo := repository.NewGitHubCommandRepository(repository.NewScoped(e.pool))
-	res, err := repo.InsertPortalComment(e.ctx, repository.PortalCommentInput{
-		WorkItemID: e.wi1, Content: "imported echo", GitHubBody: "**A** (CS) wrote:\r\n\r\nimported echo", RequestedBy: "a@wso2.com"})
-	if err != nil {
-		t.Fatal(err)
+	cmd := pweCommand(t, e, e.wi2, "a different body", "PENDING", time.Minute)
+	e.ok(e.front(e.old), pwhFixture(t, "28"))
+	if on, _, _ := e.firstResponse(e.wi2); on == nil {
+		t.Error("a comment with another body did not count")
 	}
-	scoped := repository.NewScoped(e.pool)
-	// Line endings do not matter: GitHub may return CRLF.
-	err = scoped.InTx(e.ctx, func(tx pgx.Tx) error {
-		id, inserted, err := repository.InsertGitHubComment(e.ctx, tx, repository.GitHubCommentInput{
-			WorkItemID: e.wi1, GitHubCommentID: 424242, Author: "portal-bot", Body: "**A** (CS) wrote:\n\nimported echo", CreatedOn: time.Now()})
-		if err != nil || inserted || id != res.Comment.ID {
-			t.Errorf("import: id=%s inserted=%v err=%v", id, inserted, err)
-		}
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi1); n != 1 {
-		t.Errorf("comments = %d", n)
-	}
-	if n := e.count(`SELECT count(*) FROM github_command WHERE id = $1::uuid AND status = 'DELIVERED'`, res.Command.ID); n != 1 {
-		t.Error("the command was not marked delivered")
+	if st, gid := e.command(cmd); st != "PENDING" || gid != nil {
+		t.Errorf("a command adopted a comment with another body: %s %v", st, gid)
 	}
 }
 
-// Two writers racing on one GitHub comment id (a webhook and a reconciliation):
-// the loser's insert hits the unique index. That is "already recorded", not an error,
-// and its transaction stays usable.
-func TestProductDiscussionEcho_RacingMirrorsOfOneCommentIdDoNotFail(t *testing.T) {
+// Two pending commands with one body: the oldest is adopted by the first echo, the next by the
+// second; a third comment with that body counts.
+func TestProductDiscussionWebhookIntegration_OldestMatchingCommandIsAdoptedFirst(t *testing.T) {
 	e := pwhSeed(t)
-	in := repository.GitHubCommentInput{WorkItemID: e.wi1, GitHubCommentID: 515151, Author: "someone", Body: "racing", CreatedOn: time.Now()}
-
-	txA, err := e.pool.Begin(e.ctx)
-	if err != nil {
-		t.Fatal(err)
+	echo := pwhFixture(t, "28")
+	body := pwhCommentBody(t, echo)
+	older := pweCommand(t, e, e.wi2, body, "PENDING", 2*time.Minute)
+	newer := pweCommand(t, e, e.wi2, body, "PENDING", time.Minute)
+	svc := e.front(e.old)
+	e.ok(svc, pwhCommentCreated(t, "pwh-echo-1", 8000000001, "someone", "2026-11-17T05:22:37Z").mutate(t, "pwh-echo-1", func(m map[string]any) { m["comment"].(map[string]any)["body"] = body }))
+	if st, gid := e.command(older); st != "DELIVERED" || gid == nil || *gid != 8000000001 {
+		t.Errorf("older = %s %v", st, gid)
 	}
-	defer txA.Rollback(e.ctx) //nolint:errcheck
-	idA, insertedA, err := repository.InsertGitHubComment(e.ctx, txA, in)
-	if err != nil || !insertedA {
-		t.Fatalf("first: %v %v", insertedA, err)
+	if st, _ := e.command(newer); st != "PENDING" {
+		t.Errorf("newer = %s, want PENDING", st)
 	}
-
-	type result struct {
-		id       string
-		inserted bool
-		err      error
-		usable   error
+	e.ok(svc, pwhCommentCreated(t, "pwh-echo-2", 8000000002, "someone", "2026-11-17T05:22:38Z").mutate(t, "pwh-echo-2", func(m map[string]any) { m["comment"].(map[string]any)["body"] = body }))
+	if st, gid := e.command(newer); st != "DELIVERED" || gid == nil || *gid != 8000000002 {
+		t.Errorf("newer = %s %v", st, gid)
 	}
-	done := make(chan result, 1)
-	go func() {
-		txB, err := e.pool.Begin(e.ctx)
-		if err != nil {
-			done <- result{err: err}
-			return
-		}
-		defer txB.Rollback(e.ctx) //nolint:errcheck
-		// Blocks on the unique index until A commits, then conflicts.
-		id, inserted, err := repository.InsertGitHubComment(e.ctx, txB, in)
-		var one int
-		usable := txB.QueryRow(e.ctx, `SELECT 1`).Scan(&one) // the transaction must still work
-		if err == nil {
-			err = txB.Commit(e.ctx)
-		}
-		done <- result{id, inserted, err, usable}
-	}()
-	time.Sleep(300 * time.Millisecond)
-	if err := txA.Commit(e.ctx); err != nil {
-		t.Fatal(err)
+	if on, _, _ := e.firstResponse(e.wi2); on != nil {
+		t.Errorf("echoes set first_response_on=%v", on)
 	}
-	select {
-	case r := <-done:
-		if r.err != nil || r.usable != nil || r.inserted || r.id != idA {
-			t.Fatalf("loser: %+v (winner comment %s)", r, idA)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the racing insert never returned")
-	}
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid`, e.wi1); n != 1 {
-		t.Errorf("comments = %d, want 1 (the loser's comment row must not survive)", n)
+	e.ok(svc, pwhCommentCreated(t, "pwh-echo-3", 8000000003, "someone", "2026-11-17T05:22:39Z").mutate(t, "pwh-echo-3", func(m map[string]any) { m["comment"].(map[string]any)["body"] = body }))
+	if on, _, _ := e.firstResponse(e.wi2); on == nil {
+		t.Error("a third comment with the same body (no command left) did not count")
 	}
 }

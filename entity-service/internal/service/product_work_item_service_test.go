@@ -260,9 +260,6 @@ func TestProductWorkItem_ProductDiscussionHappyPath(t *testing.T) {
 		p.Issue.NodeID != "I_kw1" || p.GitHubCreatedOn == nil || !slices.Equal(p.Labels, wantLabels) {
 		t.Errorf("registered = %+v", p)
 	}
-	if p.Description == nil || *p.Description != wantBody {
-		t.Errorf("description = %v, want the body sent to GitHub", p.Description)
-	}
 	if e.repo.beginArgs[0].Kind != "PRODUCT_DISCUSSION" || e.repo.beginArgs[0].Actor != pwEmail {
 		t.Errorf("begin = %+v", e.repo.beginArgs[0])
 	}
@@ -576,37 +573,9 @@ func TestProductWorkItem_AmbiguousEarlierAttempt(t *testing.T) {
 		if len(e.eng.createCalls) != 0 || len(e.repo.recorded) != 1 || e.repo.recorded[0].Number != 42 || len(e.repo.registered) != 1 {
 			t.Errorf("create=%d recorded=%+v registered=%d", len(e.eng.createCalls), e.repo.recorded, len(e.repo.registered))
 		}
-		if d := e.repo.registered[0].Description; d != nil {
-			t.Errorf("an adopted issue must not store the rebuilt body when GitHub's could not be read: %q", *d)
-		}
 		q := e.eng.listCalls[0]
 		if q.State != "all" || !slices.Equal(q.Labels, []string{"Origin/CS"}) || q.Since != "2026-11-18T09:59:00Z" {
 			t.Errorf("search = %+v", q)
-		}
-	})
-	t.Run("an adopted issue stores GitHub's body, not the rebuilt one", func(t *testing.T) {
-		e := newPWEnv()
-		pending(e)
-		e.eng.list = []engineeringentity.IssueDetail{earlierIssue(42, "It fails", footerBody)}
-		e.eng.detail.Number = 42
-		githubBody := "Edited on GitHub since.\n\n" + footerBody
-		e.eng.detail.Body = &githubBody
-		if _, _, err := e.create(t, pwReq()); err != nil {
-			t.Fatal(err)
-		}
-		if d := e.repo.registered[0].Description; d == nil || *d != githubBody {
-			t.Errorf("description = %v, want GitHub's body", d)
-		}
-	})
-	t.Run("a created issue stores the body that was sent, not the one read back", func(t *testing.T) {
-		e := newPWEnv()
-		other := "something else"
-		e.eng.detail.Body = &other
-		if _, _, err := e.create(t, pwReq()); err != nil {
-			t.Fatal(err)
-		}
-		if d := e.repo.registered[0].Description; d == nil || *d != e.eng.createCalls[0].body {
-			t.Errorf("description = %v, want the sent body", d)
 		}
 	})
 	t.Run("no match: the issue is created", func(t *testing.T) {

@@ -38,19 +38,17 @@ func (failingLookups) LinkByNodeID(context.Context, string) (*repository.LinkedI
 	return nil, errors.New("database unavailable")
 }
 
-// A failed "is this ours" lookup must not break the customer repository sync: the
-// delivery goes to the old path as if unlinked and the response is the old path's.
-func TestProductDiscussionDeliveries_FailedLookupHandsTheDeliveryToTheOldPath(t *testing.T) {
+// A failed "is this ours" lookup is the delivery's failure: the handler answers an error (the
+// front door reports a failed delivery, GitHub redelivers), and the delivery is not handed to the
+// customer repository path as if it were unlinked.
+func TestProductDiscussionDeliveries_FailedLookupIsAnError(t *testing.T) {
 	for _, fx := range []string{"02", "08", "07"} {
 		d := pwhFixture(t, fx)
 		old := &pwhOld{}
 		svc := WithProductDiscussionDeliveries(old, NewProductDiscussionDeliveries(failingLookups{}, nil))
 		out, err := svc.HandleWebhook(context.Background(), d.delivery(t))
-		if err != nil || out.Action != "old_path" || len(old.got) != 1 {
-			t.Fatalf("fixture %s: out=%+v err=%v old calls=%d", fx, out, err, len(old.got))
-		}
-		if got := old.got[0]; got.ID != d.ID || string(got.Raw) != string(d.Raw) {
-			t.Errorf("fixture %s: the old path got a changed delivery", fx)
+		if err == nil || out != (Outcome{}) || len(old.got) != 0 {
+			t.Fatalf("fixture %s: out=%+v err=%v old calls=%d, want an error and no old-path call", fx, out, err, len(old.got))
 		}
 	}
 }
