@@ -16,7 +16,7 @@
 
 // SLA display formatting shared by SlaBadge, IssueTimelineRow, and every
 // card that shows a bucket or a budget.
-import type { ClockStanding, Item, PriorityTier, Sla, SlaBucket, SlaClock } from "@api/types";
+import type { Item, PriorityTier, Sla, SlaBucket, SlaClock } from "@api/types";
 import { formatShortDate } from "@lib/time";
 
 export const SLA_BUCKETS: SlaBucket[] = ["violated", "atRisk", "onTrack", "paused", "finished", "none"];
@@ -116,18 +116,6 @@ export function slaDetail(bucket: string, sla: Sla): string {
   if (bucket === "none") return "";
   const pct = `${Math.round(sla.percentage)}% of ${fmtBudget(sla.budgetSeconds)} budget`;
   return sla.schedule ? `${pct} · SLA hours on ${sla.schedule}` : pct;
-}
-
-/**
- * The inline acknowledgement marker of an issue row. An overdue or at-risk
- * acknowledgement always has one; an on-track one only when asked for (an
- * acknowledgement-only tier, whose row has no resolution clock to show).
- */
-export function ackMarker(ack: ClockStanding, includeOnTrack = false): string | null {
-  if (ack.bucket === "violated") return `Ack overdue by ${fmtDuration(ack.sla.consumedSeconds - ack.sla.budgetSeconds)}`;
-  if (ack.bucket === "atRisk") return `Ack due in ${fmtDuration(ack.sla.remainingSeconds)}`;
-  if (ack.bucket === "onTrack" && includeOnTrack) return `Ack: ${fmtDuration(ack.sla.remainingSeconds)} left`;
-  return null;
 }
 
 /** The tiers that have no resolution clock, by the API's own tier list. */

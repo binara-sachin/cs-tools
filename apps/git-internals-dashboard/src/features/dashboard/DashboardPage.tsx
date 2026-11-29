@@ -161,7 +161,7 @@ export default function DashboardPage() {
       {/* Hero: Resolution is the main subject; the product side is the third tile */}
       <Box component="section" aria-label="Resolution SLA" sx={{ mb: "14px", display: "grid", gap: { xs: 1, sm: 1.75 }, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
         <HeroCard
-          label="Resolution violated"
+          label="Resolution SLA violated"
           drillTitle="View violated resolution issues"
           n={overview.hero.violated.resolution.n}
           delta={overview.hero.violated.resolution.delta}
@@ -170,7 +170,7 @@ export default function DashboardPage() {
           onClick={() => drill({ bucket: "violated", clock: "resolution" })}
         />
         <HeroCard
-          label="Resolution at risk"
+          label="Resolution SLA at risk"
           drillTitle="View at risk resolution issues"
           n={overview.hero.atRisk.resolution.n}
           delta={overview.hero.atRisk.resolution.delta}
@@ -179,7 +179,8 @@ export default function DashboardPage() {
           onClick={() => drill({ bucket: "atRisk", clock: "resolution" })}
         />
         <HeroCard
-          label="On product side"
+          label="On Product Team side"
+          drillTitle="View On Product Team side issues"
           n={overview.hero.productSide.n}
           delta={overview.hero.productSide.delta}
           spark={overview.hero.productSide.spark}
@@ -194,6 +195,8 @@ export default function DashboardPage() {
         <AcknowledgementStrip
           overdue={overview.hero.violated.acknowledgement.n}
           dueSoon={overview.hero.atRisk.acknowledgement.n}
+          onTrack={overview.byProduct.reduce((sum, row) => sum + row.sla.acknowledgement.onTrack, 0)}
+          paused={overview.byProduct.reduce((sum, row) => sum + row.sla.acknowledgement.paused, 0)}
           onDrill={(bucket) => drill({ bucket, clock: "acknowledgement" })}
         />
       </Box>

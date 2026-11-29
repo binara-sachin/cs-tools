@@ -26,17 +26,9 @@ export function useBreakpointUp(key: Breakpoint): boolean {
 /** Which issue list a row belongs to: the /issues page (full) or the dashboard's attention list (compact). */
 export type IssueRowVariant = "full" | "compact";
 
-/**
- * How issue rows are laid out. Compact: stacked two-line blocks below md, a
- * table from md, the wide table from lg. Full (eight columns): stacked below
- * lg, the wide table from lg, never "table".
- */
-export type RowLayout = "stacked" | "table" | "wide";
+/** How issue rows are laid out, for both variants: stacked two-line blocks below lg, the wide table from lg. */
+export type RowLayout = "stacked" | "wide";
 
-export function useRowLayout(variant: IssueRowVariant = "compact"): RowLayout {
-  const md = useBreakpointUp("md");
-  const lg = useBreakpointUp("lg");
-  if (variant === "full") return lg ? "wide" : "stacked";
-  if (!md) return "stacked";
-  return lg ? "wide" : "table";
+export function useRowLayout(): RowLayout {
+  return useBreakpointUp("lg") ? "wide" : "stacked";
 }

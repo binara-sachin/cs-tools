@@ -98,7 +98,7 @@ describe("HeroCard", () => {
   it("colours an up delta red by default and neutrally when neutralDelta is set", () => {
     const { rerender } = render(<HeroCard label="Violated" n={3} delta={2} spark={[1]} accent="var(--sla-violated)" />);
     expect(declaredStyle(screen.getByText("▲ +2"))).toContain("var(--sla-violated)");
-    rerender(<HeroCard label="On product side" n={3} delta={2} spark={[1]} accent="var(--sla-primary)" neutralDelta />);
+    rerender(<HeroCard label="On Product Team side" n={3} delta={2} spark={[1]} accent="var(--sla-primary)" neutralDelta />);
     const neutral = declaredStyle(screen.getByText("▲ +2"));
     expect(neutral).toContain("var(--sla-fg2)");
     expect(neutral).not.toContain("var(--sla-violated)");

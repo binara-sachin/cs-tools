@@ -68,13 +68,13 @@ const sortValue = (field: IssueSortField, order: IssueSortOrder) => `${field}:${
 // Buckets with no dropdown equivalent (an SLA bucket always has one) reach the
 // API as `bucket`, shown here as a removable scope chip.
 const BUCKET_TITLES: Record<ScopeBucket, string> = {
-  productSide: "On product side issues",
+  productSide: "On Product Team side issues",
   untracked: "Untracked / missing priority",
   attention: "Attention set",
 };
 
 const SCOPE_CHIP_LABEL: Record<ScopeBucket, string> = {
-  productSide: "On product side",
+  productSide: "On Product Team side",
   attention: "Needs attention",
   untracked: "No priority",
 };
@@ -204,7 +204,7 @@ export default function IssuesPage() {
   const noResolution = tiersWithoutResolution(overview?.options.priorities);
 
   const title = bucket ? BUCKET_TITLES[bucket] : "Open issues";
-  const layout = useRowLayout("full");
+  const layout = useRowLayout();
   const searching = Boolean(params.get("q"));
   // Below sm the filters collapse behind a button; below lg the sort moves from the column headers to a select.
   const roomy = useBreakpointUp("sm");
@@ -320,8 +320,8 @@ export default function IssuesPage() {
               <span role="columnheader">Priority</span>
               <span role="columnheader">Product</span>
               <span role="columnheader">Status</span>
-              <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} align="right" />
-              <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
+              <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} />
+              <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} />
             </>
           }
         >
@@ -390,14 +390,12 @@ function SortHeaderCell({
   sort,
   order,
   onSort,
-  align = "left",
 }: {
   label: string;
   field: IssueSortField;
   sort: IssueSortField;
   order: IssueSortOrder;
   onSort: (field: IssueSortField) => void;
-  align?: "left" | "right";
 }) {
   const active = field === sort;
   return (
@@ -405,14 +403,13 @@ function SortHeaderCell({
       component="span"
       role="columnheader"
       aria-sort={active ? (order === "asc" ? "ascending" : "descending") : "none"}
-      sx={{ display: "flex", justifyContent: align === "right" ? "flex-end" : "flex-start" }}
+      sx={{ display: "flex", justifyContent: "flex-start" }}
     >
       <TableSortLabel
         active={active}
         direction={active ? order : "desc"}
         onClick={() => onSort(field)}
         sx={{
-          flexDirection: align === "right" ? "row-reverse" : "row",
           color: "inherit",
           "&:hover": { color: "var(--sla-fg2)" },
           "&.Mui-active": { color: "var(--sla-fg)" },

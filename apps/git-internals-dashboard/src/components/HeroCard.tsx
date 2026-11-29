@@ -22,10 +22,10 @@ import { acrylicSurfaceSx } from "@lib/surfaces";
 const MONO = "var(--font-mono)";
 
 interface HeroCardProps {
-  label: string; // e.g. "Resolution violated"
+  label: string; // e.g. "Resolution SLA violated"
   /** Tooltip of the clickable tile, e.g. "View violated resolution issues". */
   drillTitle?: string;
-  /** A count where up is not bad (e.g. on product side): the delta takes a neutral colour. */
+  /** A count where up is not bad (e.g. on Product Team side): the delta takes a neutral colour. */
   neutralDelta?: boolean;
   n: number;
   delta: number; // today - yesterday

@@ -85,13 +85,12 @@ describe("AttentionSet", () => {
     expect(screen.queryByText(/Attention set/)).toBeNull();
   });
 
-  it("lists the columns Issue, Resolution, Priority, Product, Status, Age, with no Acknowledgement", () => {
+  it("lists the columns Issue, Resolution, Acknowledgement, Priority, Product, Status, Age", () => {
     renderSet(<AttentionSet tiers={tiers} />);
-    const headers = ["Issue", "Resolution", "Priority", "Product", "Status", "Age"].map((label) => screen.getByText(label));
+    const headers = ["Issue", "Resolution", "Acknowledgement", "Priority", "Product", "Status", "Age"].map((label) => screen.getByText(label));
     for (let i = 1; i < headers.length; i++) {
       expect(headers[i - 1].compareDocumentPosition(headers[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    expect(screen.queryByText("Acknowledgement")).toBeNull();
   });
 
   it("shows three skeleton rows and no count or all-clear while the query has no data yet", () => {
@@ -143,10 +142,10 @@ describe("AttentionSet", () => {
     expect(screen.getByRole("button", { name: /At risk/ }).getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("is a table with column headers from md, and a list with no header row below md", () => {
+  it("is a table with column headers from lg, and a list with no header row below md", () => {
     renderSet(<AttentionSet tiers={tiers} />);
     expect(screen.getByRole("table", { name: "Needs attention issues" })).toBeTruthy();
-    expect(screen.getAllByRole("columnheader")).toHaveLength(6);
+    expect(screen.getAllByRole("columnheader")).toHaveLength(7);
     cleanup();
     setViewportWidth(390);
     renderSet(<AttentionSet tiers={tiers} />);

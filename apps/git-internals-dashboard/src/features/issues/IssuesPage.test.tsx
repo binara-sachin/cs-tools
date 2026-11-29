@@ -310,7 +310,7 @@ describe("IssuesPage", () => {
   });
 
   it.each([
-    ["productSide", "On product side"],
+    ["productSide", "On Product Team side"],
     ["attention", "Needs attention"],
     ["untracked", "No priority"],
   ])("renders a removable scope chip for the %s bucket, which has no dropdown equivalent", async (bucket, label) => {
@@ -568,10 +568,10 @@ describe("IssuesPage", () => {
     });
   });
 
-  it("titles the product-side scope 'On product side issues'", async () => {
+  it("titles the product-side scope 'On Product Team side issues'", async () => {
     renderIssuesPage(["/issues?bucket=productSide"]);
     await settle();
-    expect(screen.getByRole("heading", { level: 1, name: "On product side issues" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "On Product Team side issues" })).toBeTruthy();
   });
 
   describe("paging from the URL", () => {

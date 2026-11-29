@@ -22,7 +22,7 @@ interface IssueListProps {
   /** Accessible name of the table or list. */
   label: string;
   variant: IssueRowVariant;
-  /** The header row's cells, each a columnheader; only shown when laid out as a table (from md for compact, from lg for full). */
+  /** The header row's cells, each a columnheader; only shown when laid out as a table (from lg). */
   header: ReactNode;
   /** The issue rows. */
   children?: ReactNode;
@@ -30,12 +30,12 @@ interface IssueListProps {
 
 /**
  * The issue rows with their semantics: a table with a column header row (from
- * md for compact, from lg for full), below that a list of two-line items and
+ * lg), below that a list of two-line items and
  * no header row. Loading and empty
  * states belong outside it.
  */
 export function IssueList({ label, variant, header, children }: IssueListProps) {
-  const layout = useRowLayout(variant);
+  const layout = useRowLayout();
   const hasRows = Children.count(children) > 0;
 
   if (layout === "stacked") {
@@ -64,7 +64,7 @@ export function IssueList({ label, variant, header, children }: IssueListProps) 
             textTransform: "uppercase",
             letterSpacing: "0.05em",
             color: "var(--sla-fg3)",
-            gridTemplateColumns: gridTemplate(variant, layout),
+            gridTemplateColumns: gridTemplate(variant),
           }}
         >
           {header}

@@ -23,7 +23,9 @@ const MONO = "var(--font-mono)";
 interface AcknowledgementStripProps {
   overdue: number;
   dueSoon: number;
-  onDrill: (bucket: Extract<SlaBucket, "violated" | "atRisk">) => void;
+  onTrack: number;
+  paused: number;
+  onDrill: (bucket: Extract<SlaBucket, "violated" | "atRisk" | "onTrack" | "paused">) => void;
 }
 
 /** One count of the strip: a drill button, or plain muted text at zero. */
@@ -48,10 +50,15 @@ function StripCount({ n, label, color, onClick }: { n: number; label: string; co
   );
 }
 
-/** The secondary acknowledgement signal under the hero: prominent only when something is overdue or about to be. */
-export function AcknowledgementStrip({ overdue, dueSoon, onDrill }: AcknowledgementStripProps) {
-  const quiet = overdue + dueSoon === 0;
-  const accent = overdue > 0 ? "var(--sla-violated)" : "var(--sla-at-risk)";
+/**
+ * The secondary acknowledgement signal under the hero: every issue still
+ * awaiting acknowledgement, split into overdue, due soon, on track and (only
+ * when there are any) paused. Prominent only when something is overdue or about
+ * to be; quiet when nothing is awaiting acknowledgement.
+ */
+export function AcknowledgementStrip({ overdue, dueSoon, onTrack, paused, onDrill }: AcknowledgementStripProps) {
+  const quiet = overdue + dueSoon + onTrack + paused === 0;
+  const accent = overdue > 0 ? "var(--sla-violated)" : dueSoon > 0 ? "var(--sla-at-risk)" : null;
   return (
     <Box
       component="section"
@@ -67,18 +74,20 @@ export function AcknowledgementStrip({ overdue, dueSoon, onDrill }: Acknowledgem
         px: "18px",
         py: "9px",
         fontSize: 13,
-        border: `1px solid ${quiet ? "var(--sla-border)" : `color-mix(in srgb, ${accent} 35%, transparent)`}`,
-        ...(!quiet && { bgcolor: overdue > 0 ? "var(--sla-violated-tint)" : "var(--sla-at-risk-tint)" }),
+        border: `1px solid ${accent ? `color-mix(in srgb, ${accent} 35%, transparent)` : "var(--sla-border)"}`,
+        ...(accent && { bgcolor: overdue > 0 ? "var(--sla-violated-tint)" : "var(--sla-at-risk-tint)" }),
       }}
     >
       {quiet ? (
-        <Box component="span" sx={{ color: "var(--sla-fg3)" }}>All open issues acknowledged on time</Box>
+        <Box component="span" sx={{ color: "var(--sla-fg3)" }}>No open issues awaiting acknowledgement</Box>
       ) : (
         <>
           <Box component="span" sx={{ fontWeight: 600, color: "var(--sla-fg2)" }}>Awaiting acknowledgement:</Box>
-          <Box component="span" sx={{ display: "inline-flex", whiteSpace: "nowrap", gap: "14px" }}>
+          <Box component="span" sx={{ display: "inline-flex", flexWrap: "wrap", columnGap: "14px", rowGap: "2px" }}>
             <StripCount n={overdue} label="overdue" color="var(--sla-violated)" onClick={() => onDrill("violated")} />
             <StripCount n={dueSoon} label="due soon" color="var(--sla-at-risk)" onClick={() => onDrill("atRisk")} />
+            <StripCount n={onTrack} label="on track" color="var(--sla-fg2)" onClick={() => onDrill("onTrack")} />
+            {paused > 0 && <StripCount n={paused} label="paused" color="var(--sla-fg2)" onClick={() => onDrill("paused")} />}
           </Box>
         </>
       )}

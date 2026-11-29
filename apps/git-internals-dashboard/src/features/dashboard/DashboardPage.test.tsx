@@ -131,18 +131,18 @@ describe("DashboardPage", () => {
   });
 
   describe("with five tiers, P0 to P4", () => {
-    it("shows three hero tiles, each a whole-tile button: Resolution violated, Resolution at risk and On product side, and no Acknowledgement hero group", async () => {
+    it("shows three hero tiles, each a whole-tile button: Resolution SLA violated, Resolution SLA at risk and On Product Team side, and no Acknowledgement hero group", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
 
       const tiles = (await screen.findAllByTitle(/^View .* issues$/)).filter((el) => el.tagName === "BUTTON");
       expect(tiles.map((t) => t.getAttribute("title"))).toEqual([
         "View violated resolution issues",
         "View at risk resolution issues",
-        "View on product side issues",
+        "View On Product Team side issues",
       ]);
-      expect(screen.getByTitle("View violated resolution issues")).toContainElement(screen.getByText("Resolution violated"));
-      expect(screen.getByTitle("View at risk resolution issues")).toContainElement(screen.getByText("Resolution at risk"));
-      expect(screen.getByTitle("View on product side issues")).toContainElement(screen.getByText("On product side"));
+      expect(screen.getByTitle("View violated resolution issues")).toContainElement(screen.getByText("Resolution SLA violated"));
+      expect(screen.getByTitle("View at risk resolution issues")).toContainElement(screen.getByText("Resolution SLA at risk"));
+      expect(screen.getByTitle("View On Product Team side issues")).toContainElement(screen.getByText("On Product Team side"));
       expect(screen.queryByTitle("View violated acknowledgement issues")).not.toBeInTheDocument();
       expect(screen.queryByRole("group", { name: "Acknowledgement SLA" })).not.toBeInTheDocument();
       expect(screen.queryByText(/CS/)).not.toBeInTheDocument();
@@ -156,6 +156,15 @@ describe("DashboardPage", () => {
       expect(within(strip).getByRole("button", { name: "4 overdue" })).toBeInTheDocument();
       expect(within(strip).queryByRole("button", { name: /due soon/ })).not.toBeInTheDocument();
       expect(within(strip).getByText("0 due soon")).toBeInTheDocument();
+    });
+
+    it("shows on-track from the sum of byProduct acknowledgement onTrack, hides paused at 0, and drills on track", async () => {
+      const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
+
+      const strip = await screen.findByRole("region", { name: "Acknowledgement" });
+      expect(within(strip).queryByText(/paused/)).not.toBeInTheDocument();
+      fireEvent.click(within(strip).getByRole("button", { name: "12 on track" }));
+      expect((await drilledSearch(router)).getAll("acknowledgementBuckets")).toEqual(["onTrack"]);
     });
 
     it("orders the page: hero, acknowledgement strip, Needs attention, matrix and trend, product breakdown, volume", async () => {
@@ -182,7 +191,7 @@ describe("DashboardPage", () => {
 
       await productFilter("Alpha");
       expect(screen.queryByText("vs. yesterday")).not.toBeInTheDocument();
-      expect(screen.getByTitle("View violated resolution issues")).toContainElement(screen.getByText("Resolution violated"));
+      expect(screen.getByTitle("View violated resolution issues")).toContainElement(screen.getByText("Resolution SLA violated"));
       expect(screen.getByRole("button", { name: "Show all states" })).toBeInTheDocument();
       expect(screen.queryByText("Paused")).not.toBeInTheDocument();
       expect(await screen.findByRole("list", { name: "Needs attention issues" })).toBeInTheDocument();
@@ -276,8 +285,9 @@ describe("DashboardPage", () => {
     it("lists the Needs attention items with the resolution clock, and 'No resolution SLA' for a tier without a resolution SLA", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
       expect(await screen.findByText("Fix the widget")).toBeInTheDocument();
-      expect(screen.getByText("Ack overdue by 3h")).toBeInTheDocument();
       const list = screen.getByRole("table", { name: "Needs attention issues" });
+      expect(within(list).getByText("Acknowledgement")).toBeInTheDocument();
+      expect(screen.queryByText("Ack overdue by 3h")).toBeNull();
       expect(within(list).getByText("No resolution SLA")).toBeInTheDocument();
     });
 
@@ -341,9 +351,9 @@ describe("DashboardPage", () => {
       expect((await drilledSearch(router)).getAll("acknowledgementBuckets")).toEqual(["atRisk"]);
     });
 
-    it("drills On product side to the productSide scope", async () => {
+    it("drills On Product Team side to the productSide scope", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
-      fireEvent.click(await screen.findByTitle("View on product side issues"));
+      fireEvent.click(await screen.findByTitle("View On Product Team side issues"));
 
       expect((await drilledSearch(router)).get("bucket")).toBe("productSide");
     });
@@ -527,6 +537,10 @@ describe("DashboardPage", () => {
   describe("all clear", () => {
     const zeroed = (): Overview => {
       const overview = makeOverview(FIVE_TIERS);
+      for (const row of overview.byProduct) {
+        row.sla.acknowledgement.onTrack = 0;
+        row.sla.acknowledgement.paused = 0;
+      }
       for (const clock of ["acknowledgement", "resolution"] as const) {
         overview.hero.violated[clock] = { n: 0, delta: 0, spark: [] };
         overview.hero.atRisk[clock] = { n: 0, delta: 0, spark: [] };
@@ -553,7 +567,7 @@ describe("DashboardPage", () => {
       renderDashboardPage(fetchMock);
 
       const strip = await screen.findByRole("region", { name: "Acknowledgement" });
-      expect(within(strip).getByText("All open issues acknowledged on time")).toBeInTheDocument();
+      expect(within(strip).getByText("No open issues awaiting acknowledgement")).toBeInTheDocument();
       expect(within(strip).queryByRole("button")).not.toBeInTheDocument();
     });
 

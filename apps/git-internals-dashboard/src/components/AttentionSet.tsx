@@ -153,10 +153,11 @@ export function AttentionSet({ tiers, products, priorities }: AttentionSetProps)
           <>
             <span role="columnheader">Issue</span>
             <span role="columnheader">Resolution</span>
+            <span role="columnheader">Acknowledgement</span>
             <span role="columnheader">Priority</span>
             <span role="columnheader">Product</span>
             <span role="columnheader">Status</span>
-            <Box component="span" role="columnheader" sx={{ textAlign: "right" }}>Age</Box>
+            <span role="columnheader">Age</span>
           </>
         }
       >

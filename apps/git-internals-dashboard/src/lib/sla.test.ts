@@ -15,10 +15,9 @@
 // under the License.
 
 import { describe, expect, it } from "vitest";
-import type { ClockStanding, Item, Sla } from "@api/types";
+import type { Item, Sla } from "@api/types";
 import { makeItems, tiersOf } from "@/testing/fixtures";
 import {
-  ackMarker,
   bucketColor,
   bucketLabel,
   fmtBudget,
@@ -127,22 +126,6 @@ describe("SLA time wording", () => {
     expect(slaDetail("violated", slaOf(24, 59, { percentage: 246 }))).toBe("246% of 24h budget · SLA hours on business");
     expect(slaDetail("violated", slaOf(24, 59, { percentage: 246, schedule: null }))).toBe("246% of 24h budget");
     expect(slaDetail("none", slaOf(0, 0))).toBe("");
-  });
-
-  it("marks only an overdue or at-risk acknowledgement", () => {
-    const ack = (bucket: ClockStanding["bucket"], sla: Sla): ClockStanding => ({ bucket, sla });
-    expect(ackMarker(ack("violated", slaOf(10, 12)))).toBe("Ack overdue by 2h");
-    expect(ackMarker(ack("atRisk", slaOf(2, 1)))).toBe("Ack due in 1h");
-    expect(ackMarker(ack("onTrack", slaOf(2, 0.5)))).toBeNull();
-    expect(ackMarker(ack("finished", slaOf(2, 0.5)))).toBeNull();
-  });
-
-  it("marks an on-track acknowledgement as time left only when asked, for an acknowledgement-only issue", () => {
-    const ack = (bucket: ClockStanding["bucket"], sla: Sla): ClockStanding => ({ bucket, sla });
-    expect(ackMarker(ack("onTrack", slaOf(5, 2)), true)).toBe("Ack: 3h left");
-    expect(ackMarker(ack("violated", slaOf(10, 12)), true)).toBe("Ack overdue by 2h");
-    expect(ackMarker(ack("finished", slaOf(2, 0.5)), true)).toBeNull();
-    expect(ackMarker(ack("paused", slaOf(2, 0.5)), true)).toBeNull();
   });
 
   it("finds a tier with no resolution SLA from the tier list, not by name, and tells an acknowledgement-only item", () => {
