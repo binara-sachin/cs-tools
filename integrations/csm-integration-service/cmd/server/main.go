@@ -94,6 +94,7 @@ func main() {
 		slog.Warn("ALERT_CORE_BASE_URL or ALERT_CORE_API_TOKEN not set, or the base URL is not https (http only for loopback); the muted-alerts and alert-field-values routes answer 503")
 	}
 	cloudStatusHandler := handler.NewCloudStatusHandler(entityClient)
+	productDashboardHandler := handler.NewProductDashboardHandler(entityClient)
 	catalogHandler := handler.NewCatalogHandler(entityClient)
 
 	mux := http.NewServeMux()
@@ -136,6 +137,9 @@ func main() {
 	mux.HandleFunc("GET /cloud-status/availabilities", cloudStatusHandler.GetAvailabilities)
 	mux.HandleFunc("GET /cloud-status/availability-history", cloudStatusHandler.GetAvailabilityHistory)
 	mux.HandleFunc("GET /cloud-status/incidents/{id}", cloudStatusHandler.GetIncidentDetail)
+	mux.HandleFunc("GET /product-dashboard/overview", productDashboardHandler.GetOverview)
+	mux.HandleFunc("GET /product-dashboard/timeseries", productDashboardHandler.GetTimeseries)
+	mux.HandleFunc("GET /product-dashboard/items", productDashboardHandler.GetItems)
 
 	addr := ":" + envOrDefault("PORT", "8080")
 
