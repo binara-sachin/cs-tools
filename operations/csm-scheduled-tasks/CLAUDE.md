@@ -948,6 +948,27 @@ The answer may also carry `givenUp` (events that already had three redelivery at
 absent = 0): it never fails the run on its own, but when it is above 0 and the run otherwise succeeded one WARN line
 "N webhook deliveries were given up after three redelivery attempts" is logged. Counts (including `givenUp`) are logged on success.
 
+## Product discussion SLA snapshot
+
+`productdiscussions.RunSLASnapshot` (internal/productdiscussions/slasnapshot.go), registered as
+**`product_discussion_sla_snapshot`** (default `25 18 * * *`, 23:55 Asia/Kolkata every day; written in UTC
+because schedules are read in the process's own time zone, TZ=UTC caveat as above; override via
+`SUB_CRON_SCHEDULES`), **on unless `PRODUCT_DISCUSSION_SLA_SNAPSHOT_ENABLED=false`** (`envBool`). One call of
+entity-service `POST /product-work-items/sla-snapshots?date=YYYY-MM-DD` (no body, same client as the reconcile, 2-minute
+timeout) that stores the day's SLA snapshot of open product discussions for the product-lead dashboard's
+trends. Answer `{"snapshotDate","written","deleted"}`, logged on success. A 404 (feature off in entity-service)
+is logged as a warning with path and host and succeeds, as in the reconcile; any other status, a transport
+error or an unreadable answer fails the run (engine alert). `MaxAttempts` 1: tomorrow's run takes the next
+snapshot. Needs entity-service with `GIT_INTERNALS_ENABLED=true` and this client's id in `M2M_CLIENT_IDS`.
+
+- **Day label.** With the default hourly `DRIVER_INTERVAL` the 18:25 UTC firing is executed at the next tick
+  (19:00 UTC, 00:30 IST), after IST midnight. The call therefore sends `date`: the Asia/Kolkata calendar
+  date of the run's period (`schedule.PeriodFromContext`, the scheduled firing instant; the current time
+  for a `--run-now`, which has none), so that run labels the snapshot with the scheduled day. entity-service
+  accepts today or yesterday (Asia/Kolkata); an older date (a run delayed by more than a day) is a 400,
+  which fails the run and alerts.
+- **Registered before the reconcile** (next to the short redelivery task), so a long reconcile in the same tick cannot delay it.
+
 ## ACP reopen check
 
 `acp.RunReopenCheck`, registered as **`acp_reopen_check`** (default `30 3 * * *`, 09:00 Colombo every
@@ -1062,7 +1083,7 @@ reading the handlers' code and doc comments (a judgement, not a test):
 - **Idempotent (safe):** `case_autoclosure` (entity-service's per-ticket compare-and-set claim and its audit-table
   daily limit); `incident_autoclose` (entity-service's row-locked re-check and per-call daily budget); `acp_closure` (each notice and suspension is recorded in CSM, so the scheduled run does not repeat
   them; it is a real run, sending real notices and suspending, with the configured `ACP_*` settings);
-  `acp_reopen_check` (entity-service records each reopen); `product_discussion_reconcile` (writes only what differs from GitHub, deduplicated); `product_discussion_webhook_redelivery` (redelivers only deliveries still failed; a re-run finds fewer); `usage_rollup_daily`, `usage_rollup_monthly` (rebuild rows, documented idempotent);
+  `acp_reopen_check` (entity-service records each reopen); `product_discussion_reconcile` (writes only what differs from GitHub, deduplicated); `product_discussion_sla_snapshot` (one snapshot per day, replaced on a re-run by entity-service); `product_discussion_webhook_redelivery` (redelivers only deliveries still failed; a re-run finds fewer); `usage_rollup_daily`, `usage_rollup_monthly` (rebuild rows, documented idempotent);
   `housekeeping_cleanup` (deletes resolved rows older than retention); `publish_scheduled_announcements` and
   `cloud_status_webhooks` (a handled item leaves the due or pending set; documented idempotent per period);
   `rota_manual_reminder` (claims waiting requests, each reported once).
@@ -1318,6 +1339,7 @@ report emails" below for why that's not a generic engine feature.
 | `ACP_REOPEN_CHECK_ENABLED` | No (default `false`) | Registers `acp_reopen_check`, entity-service's daily ACP reopen check — see "ACP reopen check" above |
 | `PRODUCT_DISCUSSION_WEBHOOK_REDELIVERY_ENABLED` | No (default `false`) | Registers `product_discussion_webhook_redelivery` (see "Product discussion webhook redelivery") |
 | `PRODUCT_DISCUSSION_RECONCILE_ENABLED` | No (default `true`) | Registers `product_discussion_reconcile` unless `false`, entity-service's hourly reconciliation of linked product discussions with GitHub; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reconcile" above |
+| `PRODUCT_DISCUSSION_SLA_SNAPSHOT_ENABLED` | No (default `true`) | Registers `product_discussion_sla_snapshot` unless `false`, the daily SLA snapshot of open product discussions (`POST /product-work-items/sla-snapshots`); needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion SLA snapshot" above |
 | `PRODUCT_DISCUSSION_REPORTS_ENABLED` | No (default `false`) | Registers `product_discussion_weekly_report` and `product_discussion_monthly_report`; needs entity-service with `GIT_INTERNALS_ENABLED=true` — see "Product discussion reports" |
 | `PRODUCT_DISCUSSION_REPORT_LINK_BASE_URL` | No | https base of the portal; links the dashboard and cases in those reports, plain text when unset |
 | `DEPRECATED_USAGE_REPORT_PORTAL_BASE_URL` | No | The CSM portal's base URL (https), for the account and project links in the deprecated product usage report (`<base>/customers/accounts/<id>`, `<base>/customers/projects/<id>`). Unset renders plain text |

@@ -1812,12 +1812,21 @@ func main() {
 			entityServiceScopes, scheduleOverrides, recipientOverrides, driverInterval))
 	}
 
+	// Daily SLA snapshot of open product discussions (23:55 IST), for the product-lead
+	// dashboard's trends -- see this component's CLAUDE.md, "Product discussion SLA
+	// snapshot". ON unless PRODUCT_DISCUSSION_SLA_SNAPSHOT_ENABLED=false. One short, bounded call, so it is registered
+	// before the long reconcile and a reconcile in the same tick cannot delay it.
+	if productDiscussionSLASnapshotEnabled() {
+		tasks = append(tasks, productDiscussionSLASnapshotTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret,
+			entityServiceScopes, scheduleOverrides, recipientOverrides))
+	}
+
 	// entity-service's hourly reconciliation of linked product discussions with GitHub
 	// (git internals) -- see internal/productdiscussions and this component's CLAUDE.md,
 	// "Product discussion reconcile". ON unless PRODUCT_DISCUSSION_RECONCILE_ENABLED=false; it
 	// needs entity-service with GIT_INTERNALS_ENABLED=true (else the route is a 404
 	// and the run logs it and succeeds, with no alert). A run can take most of an hour (it stops before
-	// the next slot), so it is registered last, after the short, bounded redelivery task: it does not delay the other tasks of the
+	// the next slot), so it is registered last, after the short, bounded redelivery and SLA snapshot tasks: it does not delay the other tasks of the
 	// same tick, which run one after another. A run occupies the process until its
 	// deadline, so tasks due in later ticks of the same hour wait when DRIVER_INTERVAL is
 	// shorter than an hour.
@@ -1997,6 +2006,40 @@ func productDiscussionReconcileTask(entityServiceBaseURL, oauthTokenURL, oauthCl
 		// No retry: a failed or cut-short run is not retried; the next hourly period's
 		// run starts from the beginning and does the same work (a retry could also
 		// overlap that run).
+		MaxAttempts: 1,
+		To:          to,
+		Cc:          cc,
+	}
+}
+
+// productDiscussionSLASnapshotEnabled: on unless
+// PRODUCT_DISCUSSION_SLA_SNAPSHOT_ENABLED is explicitly false.
+func productDiscussionSLASnapshotEnabled() bool {
+	return envBool("PRODUCT_DISCUSSION_SLA_SNAPSHOT_ENABLED", true)
+}
+
+// productDiscussionSLASnapshotTask builds the product_discussion_sla_snapshot task. Called
+// only unless PRODUCT_DISCUSSION_SLA_SNAPSHOT_ENABLED=false.
+func productDiscussionSLASnapshotTask(entityServiceBaseURL, oauthTokenURL, oauthClientID, oauthClientSecret string, entityServiceScopes []string,
+	scheduleOverrides map[string]string, recipientOverrides map[string]subCronRecipients) registry.Task {
+	client, err := acpentity.NewClient(acpentity.Config{
+		BaseURL:      entityServiceBaseURL,
+		TokenURL:     oauthTokenURL,
+		ClientID:     oauthClientID,
+		ClientSecret: oauthClientSecret,
+		Scopes:       entityServiceScopes,
+		Timeout:      productdiscussions.SLASnapshotCallTimeout,
+	})
+	if err != nil {
+		slog.Error("invalid entity-service configuration for the product discussion SLA snapshot; refusing to start", "err", err)
+		os.Exit(1)
+	}
+	to, cc := recipientsFor(recipientOverrides, productdiscussions.SLASnapshotTaskName)
+	return registry.Task{
+		Name:     productdiscussions.SLASnapshotTaskName,
+		Schedule: scheduleFor(scheduleOverrides, productdiscussions.SLASnapshotTaskName, productdiscussions.SLASnapshotDefaultSchedule),
+		Handler:  productdiscussions.RunSLASnapshot(client, entityServiceBaseURL, productdiscussions.SLASnapshotCallTimeout),
+		// No retry: tomorrow's run takes the next snapshot.
 		MaxAttempts: 1,
 		To:          to,
 		Cc:          cc,

@@ -130,6 +130,13 @@ func (c *Client) ProductDiscussionWebhookRedeliveries(ctx context.Context) ([]by
 	return c.do(ctx, http.MethodPost, "/product-work-items/webhook-redeliveries", nil)
 }
 
+// ProductDiscussionSLASnapshots calls POST /product-work-items/sla-snapshots?date=YYYY-MM-DD
+// (no request body): entity-service stores that day's SLA snapshot of open product
+// discussions. date is a YYYY-MM-DD calendar date. Response is returned as raw JSON.
+func (c *Client) ProductDiscussionSLASnapshots(ctx context.Context, date string) ([]byte, error) {
+	return c.do(ctx, http.MethodPost, "/product-work-items/sla-snapshots?date="+url.QueryEscape(date), nil)
+}
+
 // SearchProjectOpportunityLinks calls POST /project-opportunity-links/search.
 // No by-id fetch exists for this resource — a project can link to more than
 // one opportunity, so the underlying data has no single-record shape.
