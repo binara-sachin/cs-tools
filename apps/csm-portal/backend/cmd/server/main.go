@@ -1402,7 +1402,7 @@ func loadAccessConfig() handler.AccessConfig {
 		// AUTH_ONBOARDING_LEAD_ROLES, AUTH_PRODUCT_CATALOG_MANAGER_ROLES or
 		// AUTH_CS_LEAD_ROLES is a
 		// normal, supported state (see this function's own doc comment for why
-		// each is), so all seven deliberately bypass the roles() helper
+		// each is), so all six deliberately bypass the roles() helper
 		// to avoid adding themselves to the unset-variable warning below.
 		SalesSolutions:        splitComma(os.Getenv("AUTH_SALES_SOLUTIONS_ROLES")),
 		WorknoteCreator:       splitComma(os.Getenv("AUTH_WORKNOTE_CREATOR_ROLES")),
