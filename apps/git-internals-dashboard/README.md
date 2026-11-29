@@ -4,31 +4,26 @@
 [![GitHub last commit](https://img.shields.io/github/last-commit/wso2-open-operations/cs-tools/main?path=apps%2Fgit-internals-dashboard)](https://github.com/wso2-open-operations/cs-tools/commits/main/?path=apps/git-internals-dashboard)
 [![GitHub issues](https://img.shields.io/github/issues/wso2-open-operations/cs-tools.svg)](https://github.com/wso2-open-operations/cs-tools/issues)
 
-Git Internals Dashboard is an open-source SLA monitor for GitHub issues, built with a Go backend and a React web application. It tracks how issues move through a configurable status taxonomy and reports SLA compliance per issue, per priority, and over time.
+Git Internals Dashboard is an SLA dashboard for product team leads, built as a React single-page application. It covers the internal GitHub issues that CS raises as product discussions, and shows both the Acknowledgement SLA and the Resolution SLA for them.
 
 ## Why Git Internals Dashboard?
 
-Teams that track support-originated work as GitHub issues need visibility into how long issues sit in each status and whether they're on track against their SLA. Piecing this together by hand from GitHub's own UI doesn't scale once several repos and projects are involved.
+Product team leads need to see how quickly the issues CS raises with them are acknowledged and resolved, and whether those issues are on track against their SLA. Piecing this together by hand from GitHub's own UI does not scale once several repositories and projects are involved.
 
-Git Internals Dashboard addresses this by combining:
+Git Internals Dashboard addresses this by reading SLA results that are already computed elsewhere:
 
-- A Go backend that ingests issues from GitHub's GraphQL API, classifies each status change against a configurable taxonomy, and computes SLA compliance,
-- A React SPA that visualizes issue volume, SLA breach risk, and compliance trends over time.
-
-This setup gives a single, always-current view of SLA health without manually cross-referencing GitHub project boards.
+- The CSM entity-service owns SLA calculation for product discussions and computes the dashboard's figures,
+- The CSM Product Dashboard API exposes those figures through the Choreo gateway,
+- A React SPA visualizes issue volume, SLA breach risk, and compliance trends over time.
 
 ## Features
 
-- **GitHub Issue Ingestion**
-  Issues and their status history are pulled from GitHub's GraphQL v4 API, either via an incremental sync or a one-off seed for local development.
-- **Configurable SLA Engine**
-  A YAML taxonomy maps each board status to a category (accrues SLA, paused, or terminal) and defines per-priority time budgets and coverage windows; SLA compliance is computed from this configuration, not hardcoded.
+- **Acknowledgement and Resolution SLA**
+  The dashboard shows both SLAs for product discussions. Priority tiers come from the server; the app does not define them.
 - **Metrics & Trends**
-  Overview and time-series endpoints summarize issue volume, SLA breach risk, and compliance over time for the dashboard's charts.
-- **Background Recompute**
-  A scheduler periodically recomputes SLA state so the dashboard reflects elapsed time even between syncs, coordinated across replicas with a database advisory lock.
+  An overview, a time series, and an item list are read from the CSM Product Dashboard API for the dashboard's charts and tables.
 - **Privacy-Conscious by Design**
-  Only title, ABT team, and a `@wso2.com` opened-by address are persisted from an issue's body — see [Privacy](#privacy) below; nothing else is.
+  The API returns no case, customer, account, or opener data. See [Privacy](#privacy) below.
 - **Identity Integration**
   The webapp authenticates via an OIDC-compatible identity provider (Asgardeo).
 
@@ -36,8 +31,6 @@ This setup gives a single, always-current view of SLA health without manually cr
 
 ```bash
 .
-├── backend                  # Go service — ingestion, SLA engine, metrics API
-│   └── README.md             # Detailed backend documentation
 ├── webapp                   # React + TypeScript SPA
 │   └── README.md             # Detailed webapp documentation
 └── README.md                 # You're here
@@ -46,30 +39,21 @@ This setup gives a single, always-current view of SLA health without manually cr
 ## Architecture
 
 ```
-Browser (webapp SPA)
+Browser (webapp SPA, signed in with Asgardeo)
   │  Authorization: Bearer <access token>
   ▼
-API gateway   ← JWT validation, rate limiting, CORS all live HERE
+Choreo gateway
   ▼
-backend (Go, authless) ──► Postgres
-                      ──► GitHub GraphQL API (sync, seed, backfill)
+CSM Product Dashboard API (integrations/csm-integration-service)
+  ▼
+CSM entity-service (SLA calculation)
 ```
 
-- The backend trusts the upstream gateway completely — it parses no auth token and has no auth
-  middleware of its own. Locally, with no gateway in front, `CORS_ALLOWED_ORIGINS` is what lets
-  the webapp dev server reach the backend directly.
-- A Postgres advisory lock guards the in-process recompute scheduler so multiple backend
-  replicas never interleave the same work.
-- Ingestion is a single write path (`internal/ingest`) shared by the manual sync and the seed
-  command, so any future ingestion trigger (e.g. a webhook) can reuse it unchanged.
+- The app is a single-page application only. It has no backend, database, sync, or SLA engine of its own.
+- The CSM Product Dashboard API has three read-only routes: `GET /product-dashboard/overview`, `GET /product-dashboard/timeseries`, and `GET /product-dashboard/items`.
+- Data freshness is determined by CSM: issue data is updated by CSM's webhook and an hourly reconcile.
 
 ## Technologies Used
-
-### Backend
-
-- **Language**: [Go](https://go.dev/) 1.26+
-- **Database**: PostgreSQL, via `pgx/v5`
-- **Upstream**: GitHub GraphQL v4 API
 
 ### Frontend
 
@@ -82,25 +66,18 @@ backend (Go, authless) ──► Postgres
 
 ### Prerequisites
 
-- Go 1.26+
 - Node.js 24 (LTS)
 - `pnpm` 10
-- Docker (for local Postgres)
-
-### Backend Setup Guide
-
-- [Backend](./backend/README.md)
 
 ### Frontend Setup Guide
 
 - [Webapp](./webapp/README.md)
 
+The `GID_BACKEND_BASE_URL` setting in `webapp/public/config.js` is the gateway URL of the CSM Product Dashboard API.
+
 ## Privacy
 
-Persisted: issue title, ABT team, and opened-by (only a `@wso2.com` address), as approved by
-Security. The issue body is read transiently during ingest solely to derive ABT team and
-opened-by, then discarded. Labels are read transiently to derive priority, then discarded.
-Assignees and status-event actors are never fetched or stored.
+The three routes return aggregate figures and per-item SLA data for product discussions. They return no case, customer, account, or opener data, and the webapp stores nothing beyond what it receives from them.
 
 ## Reporting Issues
 
