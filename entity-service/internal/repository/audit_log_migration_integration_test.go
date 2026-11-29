@@ -23,8 +23,10 @@ package repository_test
 import (
 	"context"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -132,9 +134,13 @@ func TestAuditMigration_ExcludingARegisteredTableStopsAuditingIt(t *testing.T) {
 	schema := auditSchema(t, pool)
 	auditExec(t, pool, "SELECT register_audit('"+schema+"', '"+table+"')")
 	auditExec(t, pool, "INSERT INTO "+table+" VALUES (1, 'a')")
+	// An insert is not audited, so an update is what shows auditing is live. The log
+	// is append-only and keeps rows from earlier runs, so count what this update adds.
+	beforeUpdate := auditCount(t, pool, "SELECT count(*) FROM csm_audit_log WHERE table_name = $1", table)
+	auditExec(t, pool, "UPDATE "+table+" SET note = 'a2' WHERE id = 1")
 	audited := auditCount(t, pool, "SELECT count(*) FROM csm_audit_log WHERE table_name = $1", table)
-	if audited == 0 {
-		t.Fatal("registered table wrote no audit rows")
+	if n := audited - beforeUpdate; n != 1 {
+		t.Fatalf("changing one column of a registered table wrote %d audit rows, want 1", n)
 	}
 
 	auditExec(t, pool, "SELECT exclude_from_audit('"+schema+"', '"+table+"', 'not needed')")
@@ -269,6 +275,107 @@ func TestAuditMigration_TeamTablesAreAudited(t *testing.T) {
 		      AND tgname = 'csm_audit_row_change' AND tgenabled = 'A'`, schema, table); n != 1 {
 			t.Errorf("%s has %d enabled-always audit triggers, want 1", table, n)
 		}
+	}
+}
+
+// Migration 0303 registers the Salesforce opportunity and invoice tables,
+// sla_policy and plg_note_revision. Only sync_time_stamp and updated_on on the four
+// Salesforce tables (both rewritten by every ingest run) are left out.
+func TestAuditMigration_SalesforceSlaAndNoteTablesAreAudited(t *testing.T) {
+	pool := newAuditMigrationTestPool(t)
+	schema := auditSchema(t, pool)
+	for table, wantExcluded := range map[string]string{
+		"sf_invoice": "sync_time_stamp,updated_on", "sf_opportunity": "sync_time_stamp,updated_on",
+		"sf_opportunity_link": "sync_time_stamp,updated_on", "sf_opportunity_product": "sync_time_stamp,updated_on",
+		"sla_policy": "", "plg_note_revision": "",
+	} {
+		var excluded, masked []string
+		err := pool.QueryRow(context.Background(), `SELECT excluded_columns, masked_columns FROM audit_config
+		    WHERE schema_name = $1 AND table_name = $2 AND enabled`, schema, table).Scan(&excluded, &masked)
+		if err != nil {
+			t.Errorf("%s is not registered with the audit log: %v", table, err)
+			continue
+		}
+		if got := strings.Join(excluded, ","); got != wantExcluded || len(masked) != 0 {
+			t.Errorf("%s excludes %q and masks %v, want exclude %q and no mask", table, got, masked, wantExcluded)
+		}
+		if n := auditCount(t, pool, `SELECT count(*) FROM pg_trigger
+		    WHERE tgrelid = format('%I.%I', $1::text, $2::text)::regclass
+		      AND tgname = 'csm_audit_row_change' AND tgenabled = 'A'`, schema, table); n != 1 {
+			t.Errorf("%s has %d enabled-always audit triggers, want 1", table, n)
+		}
+	}
+}
+
+// Migration 0304: an INSERT is not audited, an UPDATE and a DELETE are. Counts
+// what each statement adds, since the append-only log keeps rows from earlier runs.
+func TestAuditMigration_InsertsAreNotAudited(t *testing.T) {
+	pool := newAuditMigrationTestPool(t)
+	const table = "zz_audit_test_noinsert"
+	auditTestTable(t, pool, table)
+	auditExec(t, pool, "CREATE TABLE "+table+" (id int PRIMARY KEY, note text, qty int)")
+	auditExec(t, pool, "SELECT register_audit('"+auditSchema(t, pool)+"', '"+table+"')")
+
+	const countSQL = `SELECT count(*) FROM csm_audit_log WHERE table_name = $1 AND action = $2`
+	count := func(action string) int { return auditCount(t, pool, countSQL, table, action) }
+
+	insertsBefore := count("INSERT")
+	updatesBefore := count("UPDATE")
+	deletesBefore := count("DELETE")
+
+	auditExec(t, pool, "INSERT INTO "+table+" VALUES (1, 'a', 2)")
+	if n := count("INSERT") - insertsBefore; n != 0 {
+		t.Errorf("an insert wrote %d audit rows, want 0", n)
+	}
+	if n := count("UPDATE") - updatesBefore; n != 0 {
+		t.Errorf("an insert wrote %d UPDATE audit rows, want 0", n)
+	}
+
+	auditExec(t, pool, "UPDATE "+table+" SET note = 'b' WHERE id = 1")
+	if n := count("UPDATE") - updatesBefore; n != 1 {
+		t.Errorf("changing one column wrote %d audit rows, want 1", n)
+	}
+
+	auditExec(t, pool, "DELETE FROM "+table+" WHERE id = 1")
+	if n := count("DELETE") - deletesBefore; n != 3 {
+		t.Errorf("a delete wrote %d audit rows, want 3 (one per column)", n)
+	}
+}
+
+// No audit trigger fires on INSERT, the registry's included; all still fire on
+// UPDATE and DELETE and stay enabled when session_replication_role is replica.
+// Scoped to this schema's audit_log_row_change(), so a trigger of the same name
+// in another schema cannot change the result.
+func TestAuditMigration_NoRegisteredTriggerFiresOnInsert(t *testing.T) {
+	pool := newAuditMigrationTestPool(t)
+	schema := auditSchema(t, pool)
+	const mine = `SELECT count(*) FROM pg_trigger WHERE tgname = 'csm_audit_row_change'
+	    AND tgfoid = to_regprocedure(format('%I.audit_log_row_change()', $1::text))::oid AND `
+	if n := auditCount(t, pool, mine+"tgtype & 4 > 0", schema); n != 0 {
+		t.Errorf("%d audit triggers still fire on INSERT, want 0", n)
+	}
+	if n := auditCount(t, pool, mine+"(tgtype & 8 = 0 OR tgtype & 16 = 0 OR tgenabled <> 'A')", schema); n != 0 {
+		t.Errorf("%d audit triggers miss UPDATE or DELETE, or are not enabled-always, want 0", n)
+	}
+	if n := auditCount(t, pool, mine+"true", schema); n == 0 {
+		t.Error("no audit triggers found; the migrations did not register any table")
+	}
+}
+
+// Registering a table writes no audit row: the registry is not audited on insert
+// either, and its own columns (created_by, created_on) say who added the row.
+func TestAuditMigration_RegisteringATableWritesNoAuditRow(t *testing.T) {
+	pool := newAuditMigrationTestPool(t)
+	const table = "zz_audit_test_registrar"
+	auditTestTable(t, pool, table)
+	auditExec(t, pool, "CREATE TABLE "+table+" (id int PRIMARY KEY)")
+	schema := auditSchema(t, pool)
+
+	const countSQL = `SELECT count(*) FROM csm_audit_log WHERE table_name = 'audit_config'`
+	before := auditCount(t, pool, countSQL)
+	auditExec(t, pool, "SELECT register_audit($1, $2)", schema, table)
+	if n := auditCount(t, pool, countSQL) - before; n != 0 {
+		t.Errorf("registering a table wrote %d audit_config rows, want 0", n)
 	}
 }
 
@@ -407,5 +514,49 @@ func TestAuditMigration_PartitionCopiesOfTheTriggerAreNotReported(t *testing.T) 
 
 	if n := auditCount(t, pool, "SELECT count(*) FROM audit_reconcile(false) WHERE table_name LIKE $1", table+"%"); n != 0 {
 		t.Errorf("reconcile reports %d problem(s) for a registered partitioned table, want 0", n)
+	}
+}
+
+// updated_on and updated_by are never logged, on any table: the log row already
+// says who changed the record and when, so they would only repeat it.
+func TestAuditMigration_UpdatedOnAndUpdatedByAreNeverLogged(t *testing.T) {
+	pool := newAuditMigrationTestPool(t)
+	// The audit log is append-only, so a name used by an earlier run would still
+	// have its rows here: every run gets its own.
+	table := "zz_audit_test_updated_cols_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	auditTestTable(t, pool, table)
+	auditExec(t, pool, "CREATE TABLE "+table+` (id int PRIMARY KEY, note text, updated_on timestamptz, updated_by text)`)
+	// Registered with no exclusions of its own: the function leaves them out anyway.
+	auditExec(t, pool, "SELECT register_audit('"+auditSchema(t, pool)+"', '"+table+"')")
+	auditExec(t, pool, "INSERT INTO "+table+" VALUES (1, 'a', now(), 'someone')")
+
+	fields := func(action string) string {
+		t.Helper()
+		var got string
+		if err := pool.QueryRow(context.Background(),
+			`SELECT COALESCE(string_agg(field_name, ',' ORDER BY field_name), '') FROM csm_audit_log WHERE table_name = $1 AND action = $2`,
+			table, action).Scan(&got); err != nil {
+			t.Fatalf("fields: %v", err)
+		}
+		return got
+	}
+
+	// A change to the business column and to both stamps logs the business column only.
+	auditExec(t, pool, "UPDATE "+table+" SET note = 'b', updated_on = now() + interval '1 day', updated_by = 'other' WHERE id = 1")
+	if got := fields("UPDATE"); got != "note" {
+		t.Errorf("update logged %q, want only note", got)
+	}
+
+	// A change that touches only the stamps logs nothing at all.
+	before := auditCount(t, pool, "SELECT count(*) FROM csm_audit_log WHERE table_name = $1", table)
+	auditExec(t, pool, "UPDATE "+table+" SET updated_on = now() + interval '2 days', updated_by = 'third' WHERE id = 1")
+	if n := auditCount(t, pool, "SELECT count(*) FROM csm_audit_log WHERE table_name = $1", table) - before; n != 0 {
+		t.Errorf("a stamps-only update wrote %d audit rows, want 0", n)
+	}
+
+	// A delete logs every non-NULL column except the stamps.
+	auditExec(t, pool, "DELETE FROM "+table+" WHERE id = 1")
+	if got := fields("DELETE"); got != "id,note" {
+		t.Errorf("delete logged %q, want id,note", got)
 	}
 }

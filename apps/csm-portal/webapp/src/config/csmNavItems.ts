@@ -17,6 +17,7 @@
 import {
   AlertOctagon,
   AlertTriangle,
+  ArrowUpRight,
   Award,
   BarChart3,
   BellOff,
@@ -548,6 +549,15 @@ export const CSM_NAV_ITEMS: CsmNavSection[] = [
             href: "/admin/user-management/teams",
             icon: Building2,
           },
+          // Admin only (a real backend action, PermAdmin): who may de-escalate
+          // any case besides the leads of the case's own ABT team.
+          {
+            id: "admin.user-management.escalation-access",
+            label: "Escalation access",
+            href: "/admin/user-management/escalation-access",
+            icon: ArrowUpRight,
+            requires: "isAdmin",
+          },
           // Routes to a placeholder that already names its backend blocker, so
           // it renders itself rather than the generic WIP page.
           {
@@ -757,8 +767,8 @@ export interface CsmNavMatch {
  *
  * On a length tie, the later match wins (`>=`, not `>`) — `flattenNavNodes`
  * yields parents before their children, and a section whose `href` is just an
- * alias for its own landing child (e.g. "plg"'s href and "plg.dashboard"'s
- * href are both "/plg/dashboard", since the section has no dedicated landing
+ * alias for its own landing child (e.g. "plg"'s href and "plg.overview"'s
+ * href are both "/plg/overview", since the section has no dedicated landing
  * page of its own) would otherwise have the parent win a same-length tie
  * against the more specific child it's aliasing — surfacing as the child
  * never being the one reported active for its own path.

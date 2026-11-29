@@ -57,6 +57,12 @@ permission (see `apps/csm-portal/backend`'s own `CLAUDE.md`, "PATCH /projects/{i
 requires PermAdmin") — hiding the pencil icon for a `cs_engineer` just avoids offering an action that
 would 403 for them.
 
+**Escalation access** (Settings > User management > Escalation access, `CsmEscalationAccessPage`) is admin only,
+gated on `usePortalAccess().isAdmin` (the nav node's `requires: "isAdmin"` hides the tile, the page also renders the
+403 page): an admin adds or removes the people who may de-escalate any case besides each case's ABT team leads. The
+backend enforces the same (`PermAdmin`). `CsmCaseDetailPage` shows De-escalate to a named person (`deescalators`) whatever their roles, and to a team lead
+(`teamLeads`) only with an escalation role (`canEscalate`), matching the backend (`useGetCsmCaseEscalations`), and the mutation hook refreshes those histories.
+
 **Skills** (`features/csm-skills`, `/skills`) hides two tabs by explicit product decision, on top of a real backend
 gate: **Skill Directory** and **Administration** (Requests / Skills / Categories sub-tabs) render only for the
 matching capability from `GET /skills/me/capabilities` (`useSkillCapabilities`: `canViewDirectory`,
@@ -345,6 +351,8 @@ Two knock-on rules:
 ## Table conventions
 
 Every paginated data table backed by a real MUI `<Table>` (`ProductVulnerabilitiesTab.tsx`, `DirectoryEntityTable.tsx`, `ChangeRequestsTab.tsx`, `IncidentsTab.tsx`, `ProblemsTab.tsx`) should match this shape — a new one should too. (`ConversationsTab.tsx` used to be listed here too, but it's actually a hand-rolled CSS Grid like `CasesList.tsx` below, not a real `<Table>` — it just has no long-text column today, so the gotcha two paragraphs down doesn't currently apply to it.)
+
+**A column picker lists every column, the default ones included.** `IncidentsTab.tsx`'s picker used to cover only the optional columns, so the seven it always showed (Number, Subject, Caller, State, Priority, Opened, Updated) could never be removed. All of them are now in `INCIDENT_COLUMNS` (`incidentListColumns.ts`), the original seven are the default visible set, and `useColumnPreferences` still keeps at least one on. Its saved choice is under its own view id (`INCIDENT_COLUMNS_VIEW_ID`) because the earlier one held only the optional ids, which read as the full list would put the defaults after them. A table that adds a picker should put every column in it, not just the extra ones. The CSV export follows the same chosen columns (`cellText`, mirroring `renderCell`), so a new column needs a case in both.
 
 - **Wrapper**: `<Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, overflow: "hidden" }}>` around `<TableContainer>`, not `<Paper variant="outlined">` (the two render visually differently; `Box` is the established one). `TablePagination` (when present) is a sibling of `TableContainer`, inside that same `Box`. `TableContainer`'s own built-in `overflow-x: auto` is what makes a wide table scroll horizontally instead of squishing its columns — don't strip or override it.
 - **`<Table size="small" sx={{ "& .MuiTableCell-root": { borderColor: "divider" } }}>`**, with the header row as `<TableRow sx={{ bgcolor: "action.hover" }}>` — a plain `<TableRow>` header with no `sx` reads inconsistently against tables that do set it.
@@ -661,6 +669,8 @@ Both lists have a checkbox column (for `canWrite` only), a selection bar (`BulkS
   - State offers what every selected incident can move to (`bulkIncidentTargetStates`, the Edit dialog's table), never
     narrowed by one closed since it was picked (it is skipped). Resolved / Closed need a resolution code and notes,
     applied to all; the two can also be set alone.
+    Cancelled (terminal) confirms first with `CancelIncidentDialog`, as on the detail page (its action bar and Edit
+    save); New can't move to Cancelled, here or in the backend's `incidentNextStates`.
   - Subcategory follows the category being set, or the category every selected incident shares (else it is disabled
     with the reason). A new category needs a subcategory (the single Edit dialog's rule): a PATCH can't clear one, so
     on the ServiceNow paths the old category's subcategory would stay. Service offering is disabled until a service is

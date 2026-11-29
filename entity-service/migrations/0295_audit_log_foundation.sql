@@ -14,16 +14,21 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Field-level audit log, foundation. One row per changed field, written by an
--- AFTER row trigger in the same transaction as the change, only for tables listed
--- in audit_config. Registers no business table: each one calls register_audit().
+-- Field-level audit log. An AFTER UPDATE/DELETE row trigger writes one row per
+-- changed field into csm_audit_log, in the same transaction as the change, for the
+-- tables listed in audit_config. Each business table calls register_audit().
+--
+-- Inserts are not audited: a row's own created_by and created_on already say who
+-- added it. updated_on and updated_by are never logged either: every log row
+-- already has the actor and the time, and jobs that rewrite them on every run
+-- would only add noise. The trigger function still accepts INSERT and the action
+-- check still allows 'INSERT', so a database with older triggers keeps working.
 -- Requires PostgreSQL 18 (uuidv7()). Safe to re-run.
 --
--- Everything is created in the schema this migration runs in (current_schema(),
--- like every other migration). The SECURITY DEFINER functions are installed
--- through the DO blocks below, which fill that schema into their search path and
--- table names (__SCHEMA__ and __SCHEMA_LIT__ are replaced by it), so the file
--- works the same in public and in a schema of its own.
+-- Everything is created in the schema this migration runs in. The SECURITY DEFINER
+-- functions are installed through the DO blocks below, which replace __SCHEMA__ and
+-- __SCHEMA_LIT__ with that schema, so the file works in public or in a schema of
+-- its own.
 
 -- Registry: what is audited.
 CREATE TABLE IF NOT EXISTS audit_config (
@@ -146,7 +151,9 @@ SET search_path = pg_catalog, __SCHEMA__, pg_temp AS $$
 DECLARE
     max_value_bytes CONSTANT INT := 8192;
     key_columns      TEXT[] := string_to_array(TG_ARGV[0], ',');
-    excluded_columns TEXT[] := COALESCE(string_to_array(NULLIF(TG_ARGV[1], ''), ','), '{}');
+    -- updated_on and updated_by are always left out, whatever the table registered.
+    excluded_columns TEXT[] := COALESCE(string_to_array(NULLIF(TG_ARGV[1], ''), ','), '{}')
+                               || ARRAY['updated_on', 'updated_by'];
     masked_columns   TEXT[] := COALESCE(string_to_array(NULLIF(TG_ARGV[2], ''), ','), '{}');
     old_row    JSONB  := CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END;
     new_row    JSONB  := CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END;
@@ -270,8 +277,9 @@ BEGIN
 
     -- The settings live in the trigger, so a change rebuilds it.
     EXECUTE format('DROP TRIGGER IF EXISTS csm_audit_row_change ON %s', table_oid);
+    -- Updates and deletes only: an insert is not audited, for any table.
     EXECUTE format(
-        'CREATE TRIGGER csm_audit_row_change AFTER INSERT OR UPDATE OR DELETE ON %s
+        'CREATE TRIGGER csm_audit_row_change AFTER UPDATE OR DELETE ON %s
            FOR EACH ROW EXECUTE FUNCTION audit_log_row_change(%L, %L, %L)',
         table_oid, array_to_string(keys, ','), array_to_string(excluded, ','), array_to_string(p_masked, ','));
     -- ALWAYS, so it still fires when session_replication_role = replica.
@@ -354,11 +362,10 @@ DECLARE
     partition_name TEXT;
     created_count  INT := 0;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('csm_audit_log_partitions', 0));
-    -- Creating a partition needs a strong lock on the audit table. Waiting for it
-    -- would hold up every audit write queued behind it, so give up instead; the
-    -- caller retries.
+    -- Give up instead of queueing behind audit writes (the caller retries). Set
+    -- before the advisory lock so it covers that wait too.
     PERFORM set_config('lock_timeout', '2s', true);
+    PERFORM pg_advisory_xact_lock(hashtextextended('csm_audit_log_partitions', 0));
 
     FOR i IN 0..p_months_ahead LOOP
         month_start    := (this_month + make_interval(months => i))::date;
@@ -366,8 +373,8 @@ BEGIN
         partition_name := 'csm_audit_log_' || to_char(month_start, 'YYYY_MM');
 
         IF to_regclass(format('%I.%I', __SCHEMA_LIT__, partition_name)) IS NULL THEN
-            -- Creating the partition would fail while rows for that month sit in the
-            -- catch-all, and that failure would stop every later month too.
+            -- Rows for this month in the catch-all would make the CREATE fail and stop
+            -- the later months too.
             IF EXISTS (SELECT 1 FROM csm_audit_log_default
                         WHERE created_on >= month_start::timestamp AT TIME ZONE 'UTC'
                           AND created_on <  month_end::timestamp AT TIME ZONE 'UTC') THEN
@@ -394,27 +401,38 @@ $fn$,
         '__SCHEMA_LIT__', quote_literal(current_schema()));
 END $install$;
 
--- Detach partitions that end before the retention cutoff, and return their names.
--- The data stays in a standalone table; archiving and dropping it is a separate step.
--- Detaching briefly locks csm_audit_log (the catch-all partition rules out
--- CONCURRENTLY), so run it in a quiet window: lock_timeout makes it give up
--- instead of blocking writes, and the caller retries.
+-- First month to keep: anything that ended before it is past retention. Refuses a
+-- retention below 1 month, which would delete everything.
+CREATE OR REPLACE FUNCTION audit_retention_cutoff(p_retention_months INT) RETURNS TIMESTAMPTZ
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    IF p_retention_months IS NULL OR p_retention_months < 1 THEN
+        RAISE EXCEPTION 'audit: retention must be at least 1 month, got %', p_retention_months;
+    END IF;
+    RETURN (date_trunc('month', now() AT TIME ZONE 'UTC') - make_interval(months => p_retention_months)) AT TIME ZONE 'UTC';
+END $$;
+
+-- Delete the monthly partitions that ended before the retention cutoff and return
+-- their names. Each is detached and dropped in one transaction, so a failed drop puts
+-- it back. Nothing is archived. The detach locks csm_audit_log briefly; lock_timeout
+-- makes it give up instead of blocking writes, and the next run tries again.
+DROP FUNCTION IF EXISTS audit_retire_partitions(INT, TEXT);
 DO $install$
 BEGIN
     EXECUTE replace(replace($fn$
-CREATE OR REPLACE FUNCTION audit_retire_partitions(
+CREATE OR REPLACE FUNCTION audit_delete_expired_partitions(
     p_retention_months INT  DEFAULT 18,
     p_lock_timeout     TEXT DEFAULT '2s'
 ) RETURNS SETOF TEXT
 LANGUAGE plpgsql SECURITY DEFINER
 SET search_path = pg_catalog, __SCHEMA__, pg_temp AS $$
 DECLARE
-    cutoff TIMESTAMPTZ :=
-        (date_trunc('month', now() AT TIME ZONE 'UTC') - make_interval(months => p_retention_months)) AT TIME ZONE 'UTC';
+    cutoff        TIMESTAMPTZ := audit_retention_cutoff(p_retention_months);
     old_partition TEXT;
 BEGIN
-    PERFORM pg_advisory_xact_lock(hashtextextended('csm_audit_log_partitions', 0));
+    -- Set before the advisory lock, so the timeout covers waiting for it too.
     PERFORM set_config('lock_timeout', p_lock_timeout, true);
+    PERFORM pg_advisory_xact_lock(hashtextextended('csm_audit_log_partitions', 0));
 
     -- The end of each partition is read from its real range, not its name.
     FOR old_partition IN
@@ -426,6 +444,7 @@ BEGIN
            AND (regexp_match(pg_get_expr(c.relpartbound, c.oid), 'TO \(''([^'']+)''\)'))[1]::timestamptz <= cutoff
     LOOP
         EXECUTE format('ALTER TABLE %1$I.csm_audit_log DETACH PARTITION %1$I.%2$I', __SCHEMA_LIT__, old_partition);
+        EXECUTE format('DROP TABLE %1$I.%2$I', __SCHEMA_LIT__, old_partition);
         RETURN NEXT old_partition;
     END LOOP;
 END $$;
@@ -434,30 +453,97 @@ $fn$,
         '__SCHEMA_LIT__', quote_literal(current_schema()));
 END $install$;
 
--- Empty result = healthy.
+-- Delete the catch-all partition's rows that are past retention and return how many.
+-- The log is append-only, so a DELETE is refused: the catch-all is swapped instead.
+-- Detach it, create a fresh one, copy the younger rows back with one INSERT ... SELECT
+-- and drop the old table, in one transaction. If the counts do not add up it rolls
+-- back. With nothing expired, the usual case, it takes no table lock.
+DROP FUNCTION IF EXISTS audit_purge_default_partition(INT, TEXT);
 DO $install$
 BEGIN
     EXECUTE replace(replace($fn$
-CREATE OR REPLACE FUNCTION audit_partition_health() RETURNS TABLE (problem TEXT)
+CREATE OR REPLACE FUNCTION audit_delete_expired_default_rows(
+    p_retention_months INT  DEFAULT 18,
+    p_lock_timeout     TEXT DEFAULT '2s'
+) RETURNS BIGINT
+LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, __SCHEMA__, pg_temp AS $$
+DECLARE
+    cutoff       TIMESTAMPTZ := audit_retention_cutoff(p_retention_months);
+    total_rows   BIGINT;
+    expired_rows BIGINT;
+    kept_rows    BIGINT;
+BEGIN
+    -- Timeout first, so it covers the advisory lock wait. Lock before the check, so
+    -- the check and the swap are one decision.
+    PERFORM set_config('lock_timeout', p_lock_timeout, true);
+    PERFORM pg_advisory_xact_lock(hashtextextended('csm_audit_log_partitions', 0));
+
+    IF NOT EXISTS (SELECT 1 FROM csm_audit_log_default WHERE created_on < cutoff) THEN
+        RETURN 0;
+    END IF;
+
+    EXECUTE format('ALTER TABLE %1$I.csm_audit_log DETACH PARTITION %1$I.csm_audit_log_default', __SCHEMA_LIT__);
+    EXECUTE format('ALTER TABLE %1$I.csm_audit_log_default RENAME TO csm_audit_log_default_purge', __SCHEMA_LIT__);
+    EXECUTE format('CREATE TABLE %1$I.csm_audit_log_default PARTITION OF %1$I.csm_audit_log DEFAULT', __SCHEMA_LIT__);
+    EXECUTE format(
+        'CREATE TRIGGER csm_audit_log_no_truncate BEFORE TRUNCATE ON %I.csm_audit_log_default
+           FOR EACH STATEMENT EXECUTE FUNCTION audit_log_reject_change()', __SCHEMA_LIT__);
+
+    SELECT count(*), count(*) FILTER (WHERE created_on < cutoff)
+      INTO total_rows, expired_rows
+      FROM csm_audit_log_default_purge;
+
+    -- Through the parent, so a row whose month has a partition by now lands there.
+    INSERT INTO csm_audit_log SELECT * FROM csm_audit_log_default_purge WHERE created_on >= cutoff;
+    GET DIAGNOSTICS kept_rows = ROW_COUNT;
+
+    IF kept_rows + expired_rows <> total_rows THEN
+        RAISE EXCEPTION 'audit_delete_expired_default_rows: % rows kept and % expired do not add up to %, rolled back',
+            kept_rows, expired_rows, total_rows;
+    END IF;
+
+    EXECUTE format('DROP TABLE %I.csm_audit_log_default_purge', __SCHEMA_LIT__);
+    RETURN expired_rows;
+END $$;
+$fn$,
+        '__SCHEMA__', quote_ident(current_schema())),
+        '__SCHEMA_LIT__', quote_literal(current_schema()));
+END $install$;
+
+-- Empty result = healthy. Reports rows in the catch-all partition, and any of the
+-- next p_months_ahead months with no monthly partition, checked month by month so a
+-- missed month is reported the day it happens. Data past retention is not reported:
+-- a failed deletion is already an error in the weekly run. With no arguments it
+-- checks 2 months ahead.
+DROP FUNCTION IF EXISTS audit_partition_health();
+DROP FUNCTION IF EXISTS audit_partition_health(INT, INT);
+DO $install$
+BEGIN
+    EXECUTE replace(replace($fn$
+CREATE OR REPLACE FUNCTION audit_partition_health(p_months_ahead INT DEFAULT 2) RETURNS TABLE (problem TEXT)
 LANGUAGE plpgsql STABLE SECURITY DEFINER
 SET search_path = pg_catalog, __SCHEMA__, pg_temp AS $$
 DECLARE
-    this_month   DATE := date_trunc('month', now() AT TIME ZONE 'UTC')::date;
-    future_count INT;
+    this_month DATE := date_trunc('month', now() AT TIME ZONE 'UTC')::date;
+    missing    TEXT;
 BEGIN
     IF EXISTS (SELECT 1 FROM csm_audit_log_default) THEN
         problem := 'rows landed in the catch-all partition csm_audit_log_default';
         RETURN NEXT;
     END IF;
 
-    SELECT count(*) INTO future_count
-      FROM pg_inherits i
-      JOIN pg_class c ON c.oid = i.inhrelid
-     WHERE i.inhparent = format('%I.csm_audit_log', __SCHEMA_LIT__)::regclass
-       AND c.relname ~ '^csm_audit_log_\d{4}_\d{2}$'
-       AND to_date(substr(c.relname, 15), 'YYYY_MM') > this_month;
-    IF future_count < 2 THEN
-        problem := format('only %s future monthly partition(s); need at least 2', future_count);
+    -- Named as audit_create_partitions names them, and attached to the audit log.
+    SELECT string_agg(to_char(m.month_start, 'YYYY_MM'), ', ' ORDER BY m.month_start) INTO missing
+      FROM generate_series(1, p_months_ahead) AS g(n)
+     CROSS JOIN LATERAL (SELECT (this_month + make_interval(months => g.n))::date AS month_start) AS m
+     WHERE NOT EXISTS (SELECT 1
+                         FROM pg_inherits i
+                         JOIN pg_class c ON c.oid = i.inhrelid
+                        WHERE i.inhparent = format('%I.csm_audit_log', __SCHEMA_LIT__)::regclass
+                          AND c.relname = 'csm_audit_log_' || to_char(m.month_start, 'YYYY_MM'));
+    IF missing IS NOT NULL THEN
+        problem := format('missing future monthly partition(s) for the next %s months: %s', p_months_ahead, missing);
         RETURN NEXT;
     END IF;
 END $$;
@@ -545,9 +631,10 @@ END $install$;
 REVOKE ALL ON FUNCTION register_audit(TEXT, TEXT, TEXT[], TEXT[], TEXT[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION unregister_audit(TEXT, TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION exclude_from_audit(TEXT, TEXT, TEXT) FROM PUBLIC;
-REVOKE ALL ON FUNCTION audit_partition_health() FROM PUBLIC;
+REVOKE ALL ON FUNCTION audit_partition_health(INT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION audit_create_partitions(INT) FROM PUBLIC;
-REVOKE ALL ON FUNCTION audit_retire_partitions(INT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION audit_delete_expired_partitions(INT, TEXT) FROM PUBLIC;
+REVOKE ALL ON FUNCTION audit_delete_expired_default_rows(INT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION audit_reconcile(BOOLEAN) FROM PUBLIC;
 
 -- New-table alert. Attaches nothing; only warns when a new table is neither

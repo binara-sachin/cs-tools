@@ -41,6 +41,7 @@ import (
 	"github.com/adhocore/gronx"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/acp"
 	acpentity "github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/acp/entity"
+	acpnotify "github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/acp/notify"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/acp/salesentity"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/announcementpublish"
 	"github.com/wso2-open-operations/cs-tools/operations/csm-scheduled-tasks/internal/auditlog"
@@ -89,6 +90,25 @@ import (
 func main() {
 	loadDotEnv(".env")
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
+
+	// Optional logo/company-name overrides for every email this component
+	// sends, across both notify packages (internal/notify's eight report/
+	// alert templates, internal/acp/notify's five ACP closure templates).
+	// EMAIL_LOGO_DARK_URL and EMAIL_TEMPLATE_COMPANY_NAME are the same names
+	// integrations/csm-notification-service uses, reusable verbatim across
+	// components; EMAIL_LOGO_LIGHT_URL is this component's own name for its
+	// equivalent of that service's EMAIL_LOGO_WHITE_URL. Unset keeps every
+	// built-in default. The two logo vars are deliberately separate, not
+	// shared, because each package's templates share one fixed header color
+	// that needs the opposite logo color to stay visible: internal/notify's
+	// eight templates all share an orange header (needs a light-colored
+	// logo), internal/acp/notify's five all share a light background (needs
+	// a dark-colored logo).
+	notify.SetLogoURL(os.Getenv("EMAIL_LOGO_LIGHT_URL"))
+	acpnotify.SetLogoURL(os.Getenv("EMAIL_LOGO_DARK_URL"))
+	companyName := os.Getenv("EMAIL_TEMPLATE_COMPANY_NAME")
+	notify.SetCompanyName(companyName)
+	acpnotify.SetCompanyName(companyName)
 
 	// An on-demand run (--run-now=<task>, see runnow.go) is parsed first, before
 	// anything is built: a bad argument must stop here, never fall through to the
@@ -435,12 +455,12 @@ func main() {
 	} else if plgValidationEnabled {
 		slog.Warn("plg registration validation: email classification is off; set CSM_AI_SERVICE_BASE_URL and CLOUD_API_BASE_URL")
 	}
-	plgValidationProducts := splitComma(envString("PLG_REGISTRATION_VALIDATION_PRODUCTS", "AGENT_PLATFORM"))
+	plgValidationProducts := splitComma(envString("PLG_REGISTRATION_VALIDATION_PRODUCTS", "WSO2_CLOUD,AGENT_PLATFORM,IAM,API_PLATFORM,INTEGRATION_PLATFORM"))
 	if plgValidationEnabled {
 		for i, p := range plgValidationProducts {
 			plgValidationProducts[i] = strings.ToUpper(p)
-			if _, ok := plgvalidation.Platforms[plgValidationProducts[i]]; !ok {
-				slog.Error("PLG_REGISTRATION_VALIDATION_PRODUCTS names a product with no Moesif platform", "product", p)
+			if !plgvalidation.KnownProduct(plgValidationProducts[i]) {
+				slog.Error("PLG_REGISTRATION_VALIDATION_PRODUCTS names a product that cannot be validated", "product", p)
 				os.Exit(1)
 			}
 		}
@@ -940,14 +960,15 @@ func main() {
 			Schedule: scheduleFor(scheduleOverrides, name, "30 4 * * 1"),
 			Handler: slabreachscan.SendReport(slaBreachReportClient,
 				notify.ForReport(emailClient, debugFor(recipientOverrides, name)),
-				v, slaBreachDefinitions, to, cc, slaBreachCaseLinkBase, alertsEnabled),
-			// --recipients/--cc of a manual run-now only; see reportRunNow.
-			RunNowFlags: reportRunNowFlags,
-			RunNowNarrow: reportRunNow(notify.ForReport(emailClient, debugFor(recipientOverrides, name)), emailClient,
-				func(email notify.Sender, rec []string) func(ctx context.Context) error {
+				v, slaBreachDefinitions, to, cc, slaBreachCaseLinkBase, alertsEnabled, time.Time{}),
+			// --from-date/--to-date name the week, --recipients/--cc the
+			// audience, of a manual run-now only; see slaBreachRunNow.
+			RunNowFlags: slaBreachRunNowFlags,
+			RunNowNarrow: slaBreachRunNow(notify.ForReport(emailClient, debugFor(recipientOverrides, name)), emailClient,
+				func(email notify.Sender, week time.Time, rec []string) func(ctx context.Context) error {
 					return slabreachscan.SendReport(slaBreachReportClient, email,
 						v, slaBreachDefinitions, orRecipients(to, rec), cc,
-						slaBreachCaseLinkBase, alertsEnabled)
+						slaBreachCaseLinkBase, alertsEnabled, week)
 				}),
 		})
 	}
@@ -1390,15 +1411,15 @@ func main() {
 		})
 	}
 
-	// The audit log's daily upkeep: creates the coming monthly partitions, checks
+	// The audit log's weekly upkeep: creates the coming monthly partitions, checks
 	// the log's health and puts back missing audit triggers, all inside entity-service.
-	// Daily at 01:00 UTC. It is safe to repeat, so a failed run is simply tried again.
+	// Mondays at 01:00 UTC. It is safe to repeat, so a failed run is simply tried again.
 	// It fails, and so is mailed, when it found a health problem, repaired a trigger
 	// (its history had a gap) or could not repair one.
 	if auditLogMaintenanceEnabled {
 		tasks = append(tasks, registry.Task{
 			Name:     auditLogMaintenanceTaskName,
-			Schedule: scheduleFor(scheduleOverrides, auditLogMaintenanceTaskName, "0 1 * * *"),
+			Schedule: scheduleFor(scheduleOverrides, auditLogMaintenanceTaskName, "0 1 * * 1"),
 			Handler:  auditlog.Maintenance(auditLogClient),
 			To:       auditLogMaintenanceTo,
 			Cc:       auditLogMaintenanceCc,
@@ -1479,11 +1500,12 @@ func main() {
 			Name:     plgMoesifSyncTaskName,
 			Schedule: plgMoesifSyncSchedule,
 			Handler: plgsignups.Sync(moesifClient, plgSignupsClient, plgsignups.Options{
-				Events:        events,
-				ProductFields: productFields,
-				Window:        window,
-				BatchSize:     envInt("PLG_MOESIF_SYNC_BATCH_SIZE", 100),
-				MaxPages:      envInt("PLG_MOESIF_SYNC_MAX_PAGES", 100),
+				Events:         events,
+				ProductFields:  productFields,
+				MetadataPrefix: os.Getenv("PLG_MOESIF_SYNC_METADATA_PREFIX"),
+				Window:         window,
+				BatchSize:      envInt("PLG_MOESIF_SYNC_BATCH_SIZE", 100),
+				MaxPages:       envInt("PLG_MOESIF_SYNC_MAX_PAGES", 100),
 			}, time.Now),
 			To: plgMoesifSyncTo,
 			Cc: plgMoesifSyncCc,

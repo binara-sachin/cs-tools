@@ -29,6 +29,12 @@ type AuditTriggerProblem struct {
 type AuditLogMaintenanceResponse struct {
 	// PartitionsCreated is how many monthly partitions this run created.
 	PartitionsCreated int `json:"partitionsCreated"`
+	// PartitionsDeleted are the monthly partitions this run dropped because they
+	// ended at least the retention period ago.
+	PartitionsDeleted []string `json:"partitionsDeleted"`
+	// DefaultRowsDeleted is how many rows older than the retention period this
+	// run deleted from the catch-all partition.
+	DefaultRowsDeleted int64 `json:"defaultRowsDeleted"`
 	// HealthProblems are rows in the catch-all partition, or too few future months.
 	HealthProblems []string `json:"healthProblems"`
 	// RepairedTriggers were missing or disabled and have been put back. The
