@@ -34,7 +34,7 @@ const renderShell = (path = "/") =>
     </MemoryRouter>,
   );
 
-const loaded = (lastSyncedOn: string | null) => useOverview.mockReturnValue({ data: { ...makeOverview(FIVE_TIERS), lastSyncedOn } });
+const loaded = () => useOverview.mockReturnValue({ data: makeOverview(FIVE_TIERS) });
 
 describe("AppShell", () => {
   afterEach(() => {
@@ -43,21 +43,21 @@ describe("AppShell", () => {
   });
 
   it("names the two header selects 'Product filter' and 'Priority filter'", () => {
-    loaded(null);
+    loaded();
     renderShell();
     expect(screen.getByRole("combobox", { name: "Product filter" })).toBeInTheDocument();
     expect(screen.getByRole("combobox", { name: "Priority filter" })).toBeInTheDocument();
   });
 
   it("puts the issue search box, not the selects, in the header on /issues", () => {
-    loaded(null);
+    loaded();
     renderShell("/issues");
     expect(screen.getByPlaceholderText("Search by issue #…")).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Product filter" })).toBeNull();
   });
 
   it("has an opaque header, on the solid card token with no backdrop blur", () => {
-    loaded(null);
+    loaded();
     renderShell();
     const style = declaredStyle(screen.getByRole("banner"));
     expect(style).toContain("background-color:var(--sla-card-solid)");
@@ -66,7 +66,7 @@ describe("AppShell", () => {
 
   it("keeps the page's scroll-padding-top equal to the header's height", () => {
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(72);
-    loaded(null);
+    loaded();
     const { unmount } = renderShell();
     expect(document.documentElement.style.getPropertyValue("scroll-padding-top")).toBe("72px");
     unmount();
@@ -76,48 +76,26 @@ describe("AppShell", () => {
   it("below sm leaves the page's scroll-padding-top unset, the header being static", () => {
     setViewportWidth(390);
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(72);
-    loaded(null);
+    loaded();
     renderShell();
     expect(document.documentElement.style.getPropertyValue("scroll-padding-top")).toBe("");
   });
 
-  it("below sm puts the sync text directly under the title, in the brand block, and not the subtitle", () => {
+  it("shows the subtitle under the title at every width and no sync text", () => {
+    loaded();
+    const { unmount } = renderShell();
+    expect(screen.getByText("Git Internals Dashboard").parentElement).toContainElement(screen.getByText("Product issues raised by CS: SLA status"));
+    expect(screen.queryByText(/ynced/)).toBeNull();
+    unmount();
+
     setViewportWidth(390);
-    loaded(new Date(Date.now() - 5 * 60_000).toISOString());
     renderShell();
-    const title = screen.getByText("Git Internals Dashboard");
-    expect(title.parentElement).toContainElement(screen.getByText(/^Synced/));
-    expect(screen.queryByText("Product issues raised by CS: SLA status")).toBeNull();
-  });
-
-  it("from sm shows the subtitle under the title and the sync text beside the avatar", () => {
-    loaded(new Date(Date.now() - 5 * 60_000).toISOString());
-    renderShell();
-    const title = screen.getByText("Git Internals Dashboard");
-    expect(title.parentElement).toContainElement(screen.getByText("Product issues raised by CS: SLA status"));
-    expect(title.parentElement).not.toContainElement(screen.getByText(/^Synced/));
-  });
-
-  it("shows no sync text while the overview is loading", () => {
-    useOverview.mockReturnValue({ data: undefined });
-    renderShell();
+    expect(screen.getByText("Git Internals Dashboard").parentElement).toContainElement(screen.getByText("Product issues raised by CS: SLA status"));
     expect(screen.queryByText(/ynced/)).toBeNull();
   });
 
-  it("says 'Not synced yet' once loaded without a sync time", () => {
-    loaded(null);
-    renderShell();
-    expect(screen.getByText("Not synced yet")).toBeInTheDocument();
-  });
-
-  it("shows the synced time of the loaded overview", () => {
-    loaded(new Date(Date.now() - 5 * 60_000).toISOString());
-    renderShell();
-    expect(screen.getByText(/^Synced/)).toHaveTextContent(/^Synced \d+m ago$/);
-  });
-
   it("opens the Priority filter with its options, No priority last", () => {
-    loaded(null);
+    loaded();
     renderShell();
     fireEvent.mouseDown(screen.getByRole("combobox", { name: "Priority filter" }));
     expect(screen.getByRole("option", { name: "No priority" })).toBeInTheDocument();
