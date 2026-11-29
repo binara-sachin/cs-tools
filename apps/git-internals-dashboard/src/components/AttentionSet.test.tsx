@@ -14,12 +14,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Item } from "@api/types";
 import { tiersOf } from "@/testing/fixtures";
+import { setViewportWidth } from "@/testing/viewport";
 import { AttentionSet } from "./AttentionSet";
 
 const standing = (bucket: "violated" | "atRisk" | "onTrack") => ({ bucket, sla: {} });
@@ -106,26 +107,52 @@ describe("AttentionSet", () => {
   it("shows the server total in the heading and a View all link carrying the filters", () => {
     renderSet(<AttentionSet tiers={tiers} products={["Alpha"]} priorities={["P1"]} />);
     expect(screen.getByText("· 24 issues")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "View all" }).getAttribute("href")).toBe("/issues?bucket=attention&products=Alpha&priorities=P1");
+    expect(screen.getByRole("link", { name: "View all 24" }).getAttribute("href")).toBe("/issues?bucket=attention&products=Alpha&priorities=P1");
   });
 
-  it("counts the rows that match the chips in the heading", () => {
+  it("keeps the server total in the heading and says which rows are showing when a chip is off", () => {
     renderSet(<AttentionSet tiers={tiers} />);
+    expect(screen.queryByText(/^showing /)).toBeNull();
     // Items 1-12 violate acknowledgement, items 101-112 are at risk on resolution.
     fireEvent.click(screen.getByRole("button", { name: /Violated/ }));
-    expect(screen.getByText("· 12 issues")).toBeTruthy();
+    expect(screen.getByText("· 24 issues")).toBeTruthy();
+    expect(screen.getByText("showing 12 at risk")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Violated/ }));
     fireEvent.click(screen.getByRole("button", { name: /At risk/ }));
-    expect(screen.getByText("· 12 issues")).toBeTruthy();
+    expect(screen.getByText("· 24 issues")).toBeTruthy();
+    expect(screen.getByText("showing 12 violated")).toBeTruthy();
   });
 
-  it("keeps 'of N' on a chip-filtered count when the server total is larger than the fetched rows", () => {
+  it("shows the server total in the heading and on the link even when it is larger than the fetched rows", () => {
     useItems.mockReturnValue({ data: { items, total: 250 } });
     renderSet(<AttentionSet tiers={tiers} />);
     expect(screen.getByText("· 250 issues")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Violated/ }));
-    expect(screen.getByText("· 12 of 250 issues")).toBeTruthy();
+    expect(screen.getByText("· 250 issues")).toBeTruthy();
+    expect(screen.getByText("showing 12 at risk")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View all 250" }).getAttribute("href")).toBe("/issues?bucket=attention");
     useItems.mockReturnValue({ data: { items, total: items.length } });
+  });
+
+  it("marks each chip as pressed while it is on", () => {
+    renderSet(<AttentionSet tiers={tiers} />);
+    const violated = screen.getByRole("button", { name: /Violated/ });
+    expect(violated.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(violated);
+    expect(violated.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: /At risk/ }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("is a table with column headers from md, and a list with no header row below md", () => {
+    renderSet(<AttentionSet tiers={tiers} />);
+    expect(screen.getByRole("table", { name: "Needs attention issues" })).toBeTruthy();
+    expect(screen.getAllByRole("columnheader")).toHaveLength(6);
+    cleanup();
+    setViewportWidth(390);
+    renderSet(<AttentionSet tiers={tiers} />);
+    expect(screen.getByRole("list", { name: "Needs attention issues" })).toBeTruthy();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText("Resolution")).toBeNull();
   });
 
   it("uses the singular for a count of one", () => {
@@ -137,7 +164,7 @@ describe("AttentionSet", () => {
   it("still links View all to the attention scope after a chip is toggled, since an either-clock chip has no per-clock filter form", () => {
     renderSet(<AttentionSet tiers={tiers} />);
     fireEvent.click(screen.getByRole("button", { name: /Violated/ }));
-    expect(screen.getByRole("link", { name: "View all" }).getAttribute("href")).toBe("/issues?bucket=attention");
+    expect(screen.getByRole("link", { name: "View all 24" }).getAttribute("href")).toBe("/issues?bucket=attention");
   });
 
   it("tells a row whether its tier has no resolution SLA, by the tier list and not by name", () => {

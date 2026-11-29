@@ -18,6 +18,8 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from "rea
 import { MenuItem, Select, type SelectChangeEvent } from "@mui/material";
 
 interface FilterSelectProps {
+  /** Accessible name of the select ("Product filter"). */
+  label: string;
   value: string;
   onChange: (v: string) => void;
   children: ReactNode;
@@ -28,7 +30,7 @@ interface FilterSelectProps {
 // Popover/MenuItem, which Oxygen UI's AcrylicBaseTheme already themes
 // (background.paper + blur.medium, see MuiPopover/MuiMenuItem overrides in
 // node_modules/@wso2/oxygen-ui) — no custom sx needed for the popup itself.
-export function FilterSelect({ value, onChange, children }: FilterSelectProps) {
+export function FilterSelect({ label, value, onChange, children }: FilterSelectProps) {
   // MUI warns (and renders a blank selection) when `value` doesn't match any
   // child MenuItem's value — e.g. a URL carrying a product that currently
   // has no open issues, so it isn't in the option list below. Rendering an
@@ -50,7 +52,8 @@ export function FilterSelect({ value, onChange, children }: FilterSelectProps) {
       value={value}
       onChange={(e: SelectChangeEvent) => onChange(e.target.value)}
       size="small"
-      sx={{ minWidth: 150 }}
+      inputProps={{ "aria-label": label }}
+      sx={{ minWidth: 150, flex: 1 }}
     >
       {children}
       {missing && <MenuItem value={value}>{value}</MenuItem>}

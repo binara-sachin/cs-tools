@@ -64,8 +64,8 @@ export function IssueSearchBox() {
       value={qInput}
       onChange={(e) => setQInput((e.target as HTMLInputElement).value.replace(/\D/g, ""))}
       sx={{
-        height: 36, width: 192, borderRadius: "9px", border: "1px solid var(--sla-border)", bgcolor: "var(--sla-card)",
-        px: 1.5, fontSize: 13, color: "var(--sla-fg)", fontFamily: "inherit", "&:focus": { outline: "none", borderColor: "var(--sla-fg3)" },
+        height: 36, width: { xs: "100%", sm: 192 }, borderRadius: "9px", border: "1px solid var(--sla-border)", bgcolor: "var(--sla-card)",
+        px: 1.5, fontSize: 13, color: "var(--sla-fg)", fontFamily: "inherit", "&:focus": { borderColor: "var(--sla-fg3)" },
       }}
     />
   );

@@ -16,6 +16,7 @@
 
 import { Box } from "@mui/material";
 import { SparkLine } from "@components/SparkLine";
+import { useBreakpointUp } from "@lib/layout";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
@@ -53,6 +54,8 @@ function Delta({ delta, neutral }: { delta: number; neutral?: boolean }) {
 
 /** One hero-bar stat tile: a big number, its spark line, and yesterday's delta. With onClick the whole tile is the button. */
 export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, accent, onClick }: HeroCardProps) {
+  // Below sm the tile is a compact column: the label and the number only.
+  const roomy = useBreakpointUp("sm");
   const isZero = n === 0;
   const numColor = isZero ? "var(--sla-ok)" : accent;
   const topBorder = isZero ? "var(--sla-ok)" : accent;
@@ -72,7 +75,7 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
         textAlign: "left",
         borderRadius: "16px",
         border: "1px solid var(--sla-border)",
-        p: "12px 16px",
+        p: roomy ? "12px 16px" : "10px 10px",
         boxShadow: "0 1px 2px rgba(17,24,39,.04)",
         borderTopWidth: 3,
         borderTopColor: topBorder,
@@ -81,20 +84,19 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
           cursor: "pointer",
           transition: "box-shadow 0.15s",
           "&:hover": { boxShadow: "0 2px 8px rgba(17,24,39,.12)" },
-          "&:focus-visible": { outline: "2px solid var(--sla-primary)", outlineOffset: 2 },
         }),
       }}
     >
-      <Box component="span" sx={{ display: "block", whiteSpace: "nowrap", fontSize: 13, fontWeight: 600, color: "var(--sla-fg2)" }}>
+      <Box component="span" sx={{ display: "block", ...(roomy ? { whiteSpace: "nowrap", fontSize: 13 } : { fontSize: 11.5, lineHeight: 1.2 }), fontWeight: 600, color: "var(--sla-fg2)" }}>
         {label}
       </Box>
 
       <Box component="span" sx={{ mt: 0.5, display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
         <Box component="span" sx={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-          <Box component="span" sx={{ lineHeight: 0.9, letterSpacing: "-0.02em", fontFamily: MONO, fontSize: 40, fontWeight: 600, color: numColor }}>
+          <Box component="span" sx={{ lineHeight: 0.9, letterSpacing: "-0.02em", fontFamily: MONO, fontSize: roomy ? 40 : 28, fontWeight: 600, color: numColor }}>
             {n}
           </Box>
-          {isZero && (
+          {isZero && roomy && (
             <Box
               component="span"
               sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, fontSize: 12, fontWeight: 600, color: "var(--sla-ok)" }}
@@ -103,13 +105,15 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
             </Box>
           )}
         </Box>
-        <SparkLine points={spark} color={numColor} />
+        {roomy && <SparkLine points={spark} color={numColor} />}
       </Box>
 
-      <Box component="span" sx={{ mt: 0.75, display: "flex", alignItems: "center", gap: 0.75, fontSize: 12, color: "var(--sla-fg3)" }}>
-        <Delta delta={delta} neutral={neutralDelta} />
-        <span>vs. yesterday</span>
-      </Box>
+      {roomy && (
+        <Box component="span" sx={{ mt: 0.75, display: "flex", alignItems: "center", gap: 0.75, fontSize: 12, color: "var(--sla-fg3)" }}>
+          <Delta delta={delta} neutral={neutralDelta} />
+          <span>vs. yesterday</span>
+        </Box>
+      )}
     </Box>
   );
 }

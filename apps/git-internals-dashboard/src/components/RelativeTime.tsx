@@ -14,51 +14,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { useSyncExternalStore } from "react";
 import { Box, Tooltip } from "@mui/material";
+import { useNow } from "@lib/now";
 import { formatAbsoluteTimestamp, formatRelativeTime } from "@lib/time";
-
-const TICK_MS = 60_000;
-
-// A single shared interval, ticking every subscribed RelativeTime's "now"
-// together, so a table of many timestamps re-renders off one timer instead
-// of one per row. Starts with the first subscriber and stops with the last —
-// idle tables cost nothing.
-const listeners = new Set<() => void>();
-let now = Date.now();
-let intervalId: ReturnType<typeof setInterval> | null = null;
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  if (intervalId === null) {
-    const fresh = Date.now();
-    if (fresh - now >= TICK_MS) {
-      now = fresh;
-      listener();
-    }
-    intervalId = setInterval(() => {
-      now = Date.now();
-      listeners.forEach((l) => l());
-    }, TICK_MS);
-  }
-  return () => {
-    listeners.delete(listener);
-    if (listeners.size === 0 && intervalId !== null) {
-      clearInterval(intervalId);
-      intervalId = null;
-    }
-  };
-}
-
-// A snapshot getter returning a variable set only from the interval's own
-// callback (never Date.now() itself) keeps this pure to call during render.
-function getSnapshot(): number {
-  return now;
-}
-
-function useTickerNow(): number {
-  return useSyncExternalStore(subscribe, getSnapshot);
-}
 
 interface RelativeTimeProps {
   iso: string | null | undefined;
@@ -66,7 +24,7 @@ interface RelativeTimeProps {
 
 /** Relative timestamp ("7h ago"), with the exact timestamp shown on hover. No tooltip when iso itself is absent. */
 export function RelativeTime({ iso }: RelativeTimeProps) {
-  const tickerNow = useTickerNow();
+  const tickerNow = useNow();
   const text = formatRelativeTime(iso, tickerNow);
   const span = (
     <Box component="span" sx={{ whiteSpace: "nowrap" }}>

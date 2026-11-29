@@ -24,9 +24,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FetchProgressProvider } from "@components/FetchProgressBar";
 import { NEUTRAL_TIER_COLOR, TIER_PALETTE } from "@lib/palette";
 import { declaredStyle } from "@/testing/declaredStyle";
+import { countName } from "@/testing/names";
 import { RENAMED_TIERS, fetchMockFor } from "@/testing/fixtures";
 import DashboardPage from "./dashboard/DashboardPage";
 import IssuesPage from "./issues/IssuesPage";
+
+/** A product's filter button in the Product breakdown card (the volume panels have one of the same name). */
+const productFilterNames = async () =>
+  within(await screen.findByRole("region", { name: "Product breakdown" }))
+    .getAllByRole("button", { name: /^Filter dashboard to / })
+    .map((b) => b.getAttribute("aria-label"));
 
 function renderAt(path: string) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -72,31 +79,31 @@ describe("tiers named T1 and T2", () => {
     renderAt("/");
 
     // T1 is the tier with no resolution option; T2 has one.
-    expect(await screen.findByRole("button", { name: "T2 violated" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "T1 ack overdue" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "T1 violated" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: countName("T2 violated") })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: countName("T1 ack overdue") })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: countName("T1 violated") })).not.toBeInTheDocument();
     expect(screen.getAllByText("No resolution SLA")).toHaveLength(1);
     // T2: 2 * 24h resolution budget.
     expect(document.querySelector('[data-row="T2"]')?.textContent).toContain("48h");
     for (const tier of RENAMED_TIERS) {
-      expect(await screen.findByRole("button", { name: `Trend series ${tier}` })).toBeInTheDocument();
+      expect(await screen.findByRole("button", { name: `Filter dashboard to ${tier}` })).toBeInTheDocument();
     }
     const legend = screen.getByRole("list", { name: "Volume legend" });
     expect(within(legend).getAllByRole("listitem").map((li) => li.textContent)).toEqual([...RENAMED_TIERS, "No priority"]);
-    expect(screen.getByRole("button", { name: "Focus product Alpha" })).toBeInTheDocument();
+    expect(await productFilterNames()).toContain("Filter dashboard to Alpha");
   });
 
   it("adds each matrix row up to its total, and sorts the product table, with renamed tiers", async () => {
     renderAt("/");
 
-    await screen.findByRole("button", { name: "T2 violated" });
+    await screen.findByRole("button", { name: countName("T2 violated") });
     const count = (name: string) => Number(document.querySelector(`[data-cell="${name}"]`)?.textContent);
     const states = ["violated", "at risk", "on track", "paused", "resolved", "no sla"];
     expect(states.reduce((sum, state) => sum + count(`T2 ${state}`), 0)).toBe(count("T2 open"));
     expect(states.reduce((sum, state) => sum + count(`No priority ${state}`), 0)).toBe(count("No priority open"));
-    expect(screen.getAllByRole("button", { name: /^Focus product / }).map((b) => b.getAttribute("aria-label"))).toEqual([
-      "Focus product Alpha",
-      "Focus product org/gamma",
+    expect(await productFilterNames()).toEqual([
+      "Filter dashboard to Alpha",
+      "Filter dashboard to org/gamma",
     ]);
   });
 
@@ -117,12 +124,12 @@ describe("tiers named T1 and T2", () => {
     expect(declaredStyle(screen.getByTitle("No priority"))).toContain(`background-color:${NEUTRAL_TIER_COLOR}`);
   });
 
-  it("renders the issues page with the tiers as priority options, an item's tier label, and 'Ack SLA only' for the tier with no resolution option", async () => {
+  it("renders the issues page with the tiers as priority options, an item's tier label, and 'No resolution SLA' for the tier with no resolution option", async () => {
     renderAt("/issues");
 
     // The first item is at the last tier; the third is at the first, which has no resolution option.
     expect(await screen.findByText("T2")).toBeInTheDocument();
-    expect(await screen.findByText("Ack SLA only")).toBeInTheDocument();
+    expect(await screen.findByText("No resolution SLA")).toBeInTheDocument();
   });
 
   it("renders a tier past the end of the palette neutrally, without error", async () => {

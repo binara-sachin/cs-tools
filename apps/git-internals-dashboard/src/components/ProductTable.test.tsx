@@ -18,6 +18,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ByProductRow, SlaCounts } from "@api/types";
 import { FIVE_TIERS, makeOverview } from "@/testing/fixtures";
+import { setViewportWidth } from "@/testing/viewport";
 import { ProductTable } from "./ProductTable";
 
 const [ALPHA, GAMMA] = makeOverview(FIVE_TIERS).byProduct;
@@ -39,7 +40,7 @@ function renderTable(products: ByProductRow[] = [ALPHA, GAMMA], overrides: Parti
 }
 
 /** The product names in row order. */
-const order = () => screen.getAllByRole("button", { name: /^Focus product / }).map((b) => b.getAttribute("aria-label")?.replace("Focus product ", ""));
+const order = () => screen.getAllByRole("button", { name: /^Filter dashboard to / }).map((b) => b.getAttribute("aria-label")?.replace("Filter dashboard to ", ""));
 
 describe("ProductTable", () => {
   it("has the columns Product, Violated, At risk, On track and Open", () => {
@@ -51,10 +52,10 @@ describe("ProductTable", () => {
     renderTable();
     expect(screen.getByText("org/alpha")).toBeTruthy();
     expect(screen.getAllByText("org/gamma")).toHaveLength(2);
-    expect(screen.getByRole("button", { name: "Resolution violated for Alpha" }).textContent).toBe("6");
-    expect(screen.getByRole("button", { name: "Resolution at risk for Alpha" }).textContent).toBe("2");
-    expect(screen.getByRole("button", { name: "Resolution on track for Alpha" }).textContent).toBe("4");
-    expect(screen.getByRole("button", { name: "Open for Alpha" }).textContent).toBe("12");
+    expect(screen.getByRole("button", { name: "Alpha violated: 6 issues" }).textContent).toBe("6");
+    expect(screen.getByRole("button", { name: "Alpha at risk: 2 issues" }).textContent).toBe("2");
+    expect(screen.getByRole("button", { name: "Alpha on track: 4 issues" }).textContent).toBe("4");
+    expect(screen.getByRole("button", { name: "Alpha open: 12 issues" }).textContent).toBe("12");
     expect(screen.queryByText(/CS/)).toBeNull();
     expect(screen.queryByText("Worst")).toBeNull();
   });
@@ -78,24 +79,24 @@ describe("ProductTable", () => {
 
   it("drills a count with the product's filter value, its resolution bucket and clock", () => {
     const { onDrill } = renderTable();
-    fireEvent.click(screen.getByRole("button", { name: "Resolution at risk for Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Alpha at risk: 2 issues" }));
     expect(onDrill).toHaveBeenLastCalledWith("Alpha", { bucket: "atRisk", clock: "resolution" });
-    fireEvent.click(screen.getByRole("button", { name: "Resolution on track for org/gamma" }));
+    fireEvent.click(screen.getByRole("button", { name: "org/gamma on track: 4 issues" }));
     expect(onDrill).toHaveBeenLastCalledWith("Unmapped:org/gamma", { bucket: "onTrack", clock: "resolution" });
   });
 
   it("drills the Open count with no bucket", () => {
     const { onDrill } = renderTable();
-    fireEvent.click(screen.getByRole("button", { name: "Open for Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Alpha open: 12 issues" }));
     expect(onDrill).toHaveBeenLastCalledWith("Alpha");
   });
 
   it("shows an 'Ack overdue N' marker only for a product whose acknowledgement violated count is above zero, and it drills to acknowledgement violated", () => {
     const { onDrill } = renderTable();
     // Alpha: acknowledgement violated 3; gamma: none.
-    const marker = screen.getByRole("button", { name: "Acknowledgement overdue for Alpha" });
+    const marker = screen.getByRole("button", { name: "Alpha ack overdue: 3 issues" });
     expect(marker.textContent).toBe("Ack overdue 3");
-    expect(screen.queryByRole("button", { name: "Acknowledgement overdue for org/gamma" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^org\/gamma ack overdue/ })).toBeNull();
     expect(screen.getAllByText(/^Ack overdue/)).toHaveLength(1);
     fireEvent.click(marker);
     expect(onDrill).toHaveBeenLastCalledWith("Alpha", { bucket: "violated", clock: "acknowledgement" });
@@ -103,22 +104,59 @@ describe("ProductTable", () => {
 
   it("toggles the header Product filter from the product name, without drilling", () => {
     const { onFocus, onDrill } = renderTable();
-    fireEvent.click(screen.getByRole("button", { name: "Focus product Alpha" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter dashboard to Alpha" }));
     expect(onFocus).toHaveBeenCalledWith("Alpha");
-    fireEvent.click(screen.getByRole("button", { name: "Focus product org/gamma" }));
+    fireEvent.click(screen.getByRole("button", { name: "Filter dashboard to org/gamma" }));
     expect(onFocus).toHaveBeenLastCalledWith("Unmapped:org/gamma");
     expect(onDrill).not.toHaveBeenCalled();
   });
 
   it("marks the focused product as pressed and the others not", () => {
     renderTable([ALPHA, GAMMA], { activeProduct: "Alpha" });
-    expect(screen.getByRole("button", { name: "Focus product Alpha" }).getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "Focus product org/gamma" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.getByRole("button", { name: "Filter dashboard to Alpha" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Filter dashboard to org/gamma" }).getAttribute("aria-pressed")).toBe("false");
   });
 
   it("keeps a row's counts within that row", () => {
     renderTable();
-    const row = screen.getByRole("button", { name: "Focus product org/gamma" }).parentElement as HTMLElement;
-    expect(within(row).getByRole("button", { name: "Open for org/gamma" }).textContent).toBe("4");
+    const row = screen.getByRole("button", { name: "Filter dashboard to org/gamma" }).parentElement as HTMLElement;
+    expect(within(row).getByRole("button", { name: "org/gamma open: 4 issues" }).textContent).toBe("4");
+  });
+
+  it("is a card with an in-card h2 and a line saying what a name and a number do", () => {
+    renderTable();
+    expect(screen.getByRole("heading", { level: 2, name: "Product breakdown" })).toBeTruthy();
+    expect(screen.getByText("Click a name to filter, a number to list issues.")).toBeTruthy();
+  });
+
+  it("titles a count 'Open N issues' (singular for one) and a name 'Filter dashboard to <name>' or 'Clear filter' when active", () => {
+    renderTable([product("One", { violated: 1 }), ALPHA], { activeProduct: "Alpha" });
+    expect(screen.getByRole("button", { name: "One violated: 1 issue" }).getAttribute("title")).toBe("Open 1 issue");
+    expect(screen.getByRole("button", { name: "One at risk: 0 issues" }).getAttribute("title")).toBe("Open 0 issues");
+    expect(screen.getByRole("button", { name: "Alpha violated: 6 issues" }).getAttribute("title")).toBe("Open 6 issues");
+    expect(screen.getByRole("button", { name: "Filter dashboard to One" }).getAttribute("title")).toBe("Filter dashboard to One");
+    expect(screen.getByRole("button", { name: "Filter dashboard to Alpha" }).getAttribute("title")).toBe("Clear filter");
+  });
+
+  describe("below sm", () => {
+    it("has no header row; each product has its name, four labelled counts and the ack chip", () => {
+      setViewportWidth(390);
+      renderTable([ALPHA]);
+      expect(screen.queryByText("Product")).toBeNull();
+      const name = screen.getByRole("button", { name: "Filter dashboard to Alpha" });
+      const row = name.parentElement as HTMLElement;
+      for (const label of ["Violated", "At risk", "On track", "Open"]) expect(within(row).getByText(label)).toBeTruthy();
+      expect(within(row).getByRole("button", { name: "Alpha violated: 6 issues" }).previousElementSibling?.textContent).toBe("Violated");
+      expect(within(row).getByRole("button", { name: "Alpha ack overdue: 3 issues" })).toBeTruthy();
+    });
+
+    it("still drills and filters", () => {
+      setViewportWidth(390);
+      const { onDrill, onFocus } = renderTable([ALPHA]);
+      fireEvent.click(screen.getByRole("button", { name: "Alpha at risk: 2 issues" }));
+      expect(onDrill).toHaveBeenLastCalledWith("Alpha", { bucket: "atRisk", clock: "resolution" });
+      fireEvent.click(screen.getByRole("button", { name: "Filter dashboard to Alpha" }));
+      expect(onFocus).toHaveBeenCalledWith("Alpha");
+    });
   });
 });

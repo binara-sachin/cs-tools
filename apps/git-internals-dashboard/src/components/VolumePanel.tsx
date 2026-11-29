@@ -15,6 +15,7 @@
 // under the License.
 
 import { Box } from "@mui/material";
+import { Funnel } from "@wso2/oxygen-ui-icons-react";
 import type { PriorityTier, VolumeEntry } from "@api/types";
 import { productLabel } from "@lib/filters";
 import { tierLabel } from "@lib/palette";
@@ -28,13 +29,16 @@ interface VolumePanelProps {
   tiers: PriorityTier[];
   colorOf: (priority: string | null) => string;
   maxWeek: number; // shared across panels for a comparable y-scale
+  /** The dashboard is filtered to this panel's product; the header button then clears that filter. */
+  active?: boolean;
   onFilter: () => void;
 }
 
 /** One product's 12-week new-issue volume bar chart, by priority. */
-export function VolumePanel({ item, tiers, colorOf, maxWeek, onFilter }: VolumePanelProps) {
+export function VolumePanel({ item, tiers, colorOf, maxWeek, active = false, onFilter }: VolumePanelProps) {
   const stack: (string | null)[] = [...tiers.map((t) => t.priority), null];
   const max = Math.max(1, maxWeek);
+  const name = productLabel(item);
   const yTicks = [max, Math.round(max / 2), 0];
 
   return (
@@ -44,9 +48,13 @@ export function VolumePanel({ item, tiers, colorOf, maxWeek, onFilter }: VolumeP
           component="button"
           type="button"
           onClick={onFilter}
-          sx={{ fontSize: 13, fontWeight: 600, transition: "color 0.15s", background: "none", border: "none", cursor: "pointer", p: 0, "&:hover": { color: "var(--sla-primary)" } }}
+          title={active ? "Clear filter" : `Filter dashboard to ${name}`}
+          aria-pressed={active}
+          aria-label={`Filter dashboard to ${name}`}
+          sx={{ display: "inline-flex", alignItems: "center", gap: 0.75, fontSize: 13, fontWeight: 600, color: active ? "var(--sla-primary)" : "inherit", transition: "color 0.15s", background: "none", border: "none", cursor: "pointer", p: 0, "&:hover": { color: "var(--sla-primary)" } }}
         >
-          {productLabel(item)}
+          <Funnel size={12} aria-hidden fill={active ? "currentColor" : "none"} />
+          {name}
         </Box>
         <Box component="span" sx={{ fontSize: 11.5, color: "var(--sla-fg3)", fontFamily: MONO }}>
           {item.total} total

@@ -29,7 +29,7 @@ describe("FilterSelect", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
     render(
-      <FilterSelect value="ghost-team" onChange={() => {}}>
+      <FilterSelect label="Test filter" value="ghost-team" onChange={() => {}}>
         {FIXED_OPTIONS}
       </FilterSelect>,
     );
@@ -44,7 +44,7 @@ describe("FilterSelect", () => {
 
   it("does not synthesize an extra option when the value is among its children", () => {
     render(
-      <FilterSelect value="a" onChange={() => {}}>
+      <FilterSelect label="Test filter" value="a" onChange={() => {}}>
         {FIXED_OPTIONS}
       </FilterSelect>,
     );
@@ -56,7 +56,7 @@ describe("FilterSelect", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
 
     render(
-      <FilterSelect value="all" onChange={() => {}}>
+      <FilterSelect label="Test filter" value="all" onChange={() => {}}>
         {FIXED_OPTIONS}
       </FilterSelect>,
     );
@@ -64,5 +64,15 @@ describe("FilterSelect", () => {
     expect(screen.queryByText("all")).toBeNull();
 
     consoleError.mockRestore();
+  });
+
+  it("names the select by its label", () => {
+    render(
+      <FilterSelect label="Product filter" value="a" onChange={() => {}}>
+        {FIXED_OPTIONS}
+      </FilterSelect>,
+    );
+
+    expect(screen.getByRole("combobox", { name: "Product filter" })).toBeInTheDocument();
   });
 });

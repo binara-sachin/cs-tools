@@ -14,11 +14,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ByPriorityRow } from "@api/types";
 import { makeTierColorOf } from "@lib/palette";
 import { declaredStyle } from "@/testing/declaredStyle";
+import { setViewportWidth } from "@/testing/viewport";
 import { FIVE_TIERS, RENAMED_TIERS, makeOverview, tiersOf } from "@/testing/fixtures";
 import { PriorityStateMatrix } from "./PriorityStateMatrix";
 
@@ -43,6 +44,9 @@ const cell = (name: string): HTMLElement => {
   return el;
 };
 const count = (name: string) => Number(cell(name).textContent);
+
+/** The drill button of a named cell: its accessible name is "<cell>: N issue(s)". */
+const drill = (name: string) => screen.getByRole("button", { name: (accessible) => accessible.startsWith(`${name}: `) });
 
 describe("PriorityStateMatrix", () => {
   it("always shows the resolution clock, with the columns Violated, At risk, On track, Paused, Resolved, No SLA and Total", () => {
@@ -98,11 +102,11 @@ describe("PriorityStateMatrix", () => {
     expect(count("P0 open")).toBe(27);
 
     // P0's acknowledgement: violated 1, at risk 1.
-    fireEvent.click(screen.getByRole("button", { name: "P0 ack overdue" }));
+    fireEvent.click(drill("P0 ack overdue"));
     expect(onAckDrill).toHaveBeenLastCalledWith("violated", "P0");
-    fireEvent.click(screen.getByRole("button", { name: "P0 ack due soon" }));
+    fireEvent.click(drill("P0 ack due soon"));
     expect(onAckDrill).toHaveBeenLastCalledWith("atRisk", "P0");
-    expect(screen.getByRole("button", { name: "P0 ack overdue" }).textContent).toBe("1 ack overdue");
+    expect(drill("P0 ack overdue").textContent).toBe("1 ack overdue");
   });
 
   it("shows no ack button for a tier with no resolution SLA whose acknowledgement counts are zero, and finds the tier by its null option, not its name", () => {
@@ -114,28 +118,28 @@ describe("PriorityStateMatrix", () => {
     renderMatrix({ tiers: t, rows, colorOf: makeTierColorOf(t) });
     const row = document.querySelector('[data-row="T1"]') as HTMLElement;
     expect(row.textContent).toContain("No resolution SLA");
-    expect(row.querySelector("button")?.getAttribute("aria-label")).toBe("T1 open");
+    expect(row.querySelector("button")?.getAttribute("aria-label")).toMatch(/^T1 open: \d+ issues?$/);
     // T2 has a resolution SLA.
     expect(document.querySelector('[data-row="T2"]')?.textContent).not.toContain("No resolution SLA");
   });
 
   it("clicking a tier's cell drills with the cell's bucket and the tier", () => {
     const { onDrill } = renderMatrix();
-    fireEvent.click(screen.getByRole("button", { name: "P2 at risk" }));
+    fireEvent.click(drill("P2 at risk"));
     expect(onDrill).toHaveBeenCalledWith("atRisk", "P2");
   });
 
   it("clicking the No priority row drills with the none priority filter value", () => {
     const { onDrill } = renderMatrix();
-    fireEvent.click(screen.getByRole("button", { name: "No priority open" }));
+    fireEvent.click(drill("No priority open"));
     expect(onDrill).toHaveBeenCalledWith(undefined, "none");
   });
 
   it("clicking the All row's cell, or All open, drills with no priority", () => {
     const { onDrill } = renderMatrix();
-    fireEvent.click(screen.getByRole("button", { name: "All paused" }));
+    fireEvent.click(drill("All paused"));
     expect(onDrill).toHaveBeenLastCalledWith("paused");
-    fireEvent.click(screen.getByRole("button", { name: "All open" }));
+    fireEvent.click(drill("All open"));
     expect(onDrill).toHaveBeenLastCalledWith();
   });
 
@@ -145,7 +149,7 @@ describe("PriorityStateMatrix", () => {
     const zero = cell("P4 resolved");
     expect(zero.textContent).toBe("0");
     expect(zero.tagName).toBe("SPAN");
-    expect(screen.queryByRole("button", { name: "P4 resolved" })).toBeNull();
+    expect(screen.queryByRole("button", { name: (n) => n.startsWith("P4 resolved") })).toBeNull();
     fireEvent.click(zero);
     expect(onDrill).not.toHaveBeenCalled();
     expect(declaredStyle(zero)).toContain("color:var(--sla-fg3)");
@@ -160,11 +164,11 @@ describe("PriorityStateMatrix", () => {
 
   it("fills the violated, at risk and on track cells with --sla-fg text, and leaves the paused, resolved and no SLA cells unfilled and muted", () => {
     renderMatrix();
-    const violated = declaredStyle(screen.getByRole("button", { name: "P4 violated" }));
+    const violated = declaredStyle(drill("P4 violated"));
     expect(violated).toMatch(/background:color-mix\(in srgb,\s*var\(--sla-violated\)\s*\d+%,\s*transparent\)/);
     expect(violated).toMatch(/(^|;)color:var\(--sla-fg\)(;|$)/);
     for (const state of ["paused", "no sla"]) {
-      const muted = declaredStyle(screen.getByRole("button", { name: `P4 ${state}` }));
+      const muted = declaredStyle(drill(`P4 ${state}`));
       expect(muted).not.toContain("color-mix");
       expect(muted).toMatch(/(^|;)color:var\(--sla-fg2\)(;|$)/);
     }
@@ -191,5 +195,79 @@ describe("PriorityStateMatrix", () => {
     renderMatrix();
     for (const el of document.querySelectorAll("[data-row]")) expect(declaredStyle(el)).toContain("opacity:1");
     expect(document.querySelector("[aria-current]")).toBeNull();
+  });
+
+  it("names a count with its number and titles it 'Open N issues', underlined on hover and focus", () => {
+    renderMatrix();
+    expect(drill("P4 violated").getAttribute("aria-label")).toBe("P4 violated: 24 issues");
+    expect(drill("P4 violated").getAttribute("title")).toBe("Open 24 issues");
+    expect(declaredStyle(drill("P4 violated"))).not.toContain("underline");
+    expect(document.head.textContent).toMatch(/:hover[^{]*,[^{]*:focus-visible\{[^}]*text-decoration:underline/);
+  });
+
+  it("says a number lists issues, and footnotes the All row only when a tier has no resolution SLA", () => {
+    renderMatrix();
+    expect(screen.getByText("Click a number to list issues.")).toBeTruthy();
+    expect(screen.getByText("Totals include tiers without a resolution SLA.")).toBeTruthy();
+    cleanup();
+    const withResolution = tiers.map((t) => ({ ...t, resolution: t.resolution ?? { ...tiers[1].resolution! } }));
+    renderMatrix({ tiers: withResolution });
+    expect(screen.queryByText("Totals include tiers without a resolution SLA.")).toBeNull();
+  });
+
+  it("never truncates the No priority label: it wraps instead of ending in an ellipsis", () => {
+    renderMatrix();
+    const label = screen.getByTitle("No priority");
+    expect(label.textContent).toBe("No priority");
+    expect(declaredStyle(label)).not.toContain("ellipsis");
+    expect(declaredStyle(label)).not.toContain("max-width");
+  });
+
+  it("caps the matrix at 640px from lg", () => {
+    renderMatrix();
+    expect(document.head.textContent).toMatch(/min-width:1200px\)\{[^}]*max-width:640px/);
+  });
+
+  describe("below sm", () => {
+    it("shows only the tier, Violated, At risk and Total, with a 'Show all states' toggle that reveals the rest", () => {
+      setViewportWidth(390);
+      renderMatrix();
+      expect(screen.getByText("Violated")).toBeTruthy();
+      expect(screen.getByText("At risk")).toBeTruthy();
+      expect(screen.getByText("Total")).toBeTruthy();
+      for (const label of ["On track", "Paused", "Resolved", "No SLA"]) expect(screen.queryByText(label)).toBeNull();
+      expect(document.querySelector('[data-cell="P4 on track"]')).toBeNull();
+
+      const toggle = screen.getByRole("button", { name: "Show all states" });
+      expect(toggle.getAttribute("aria-pressed")).toBe("false");
+      fireEvent.click(toggle);
+      for (const label of ["On track", "Paused", "Resolved", "No SLA"]) expect(screen.getByText(label)).toBeTruthy();
+      expect(count("P4 on track")).toBeGreaterThan(0);
+      expect(screen.getByRole("button", { name: "Show fewer states" }).getAttribute("aria-pressed")).toBe("true");
+    });
+
+    it("still drills from the visible cells", () => {
+      setViewportWidth(390);
+      const { onDrill } = renderMatrix();
+      fireEvent.click(drill("P2 violated"));
+      expect(onDrill).toHaveBeenCalledWith("violated", "P2");
+      fireEvent.click(drill("All open"));
+      expect(onDrill).toHaveBeenLastCalledWith();
+    });
+
+    it("gives the note of a tier with no resolution SLA its own full-width line", () => {
+      setViewportWidth(390);
+      renderMatrix();
+      const note = within(document.querySelector('[data-row="P0"]') as HTMLElement).getByText("No resolution SLA").parentElement as HTMLElement;
+      expect(declaredStyle(note)).toMatch(/grid-column:1 ?\/ ?-1/);
+      expect(note.textContent).toContain("1 ack overdue");
+    });
+
+    it("has no toggle from sm up", () => {
+      setViewportWidth(600);
+      renderMatrix();
+      expect(screen.queryByRole("button", { name: /states$/ })).toBeNull();
+      expect(screen.getByText("No SLA")).toBeTruthy();
+    });
   });
 });

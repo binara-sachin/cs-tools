@@ -19,8 +19,8 @@ import { Link } from "react-router";
 import { Box, Skeleton } from "@mui/material";
 import { useItems } from "@api/hooks";
 import type { Item, PriorityTier } from "@api/types";
+import { IssueList } from "@components/IssueList";
 import { IssueTimelineRow } from "@components/IssueTimelineRow";
-import { gridTemplate } from "@lib/grid";
 import { isAckOnly, tiersWithoutResolution } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
@@ -82,12 +82,10 @@ export function AttentionSet({ tiers, products, priorities }: AttentionSetProps)
 
   const total = data?.total ?? 0;
   const fetched = data?.items.length ?? 0;
-  // With every chip on, the server total is the count. Chips that filter the
-  // fetched rows give the number of rows that match, "of" the server total
-  // when the fetch did not cover it all.
+  // The heading always shows the server total; with a chip off, the rows are
+  // the fetched ones that match the chips that are on.
   const chipsFilter = active.size < CHIPS.length;
-  const count = chipsFilter ? matching.length : total;
-  const countText = chipsFilter && total > fetched ? `${count} of ${total}` : String(count);
+  const showing = `showing ${matching.length}${CHIPS.filter((ch) => active.has(ch.key)).map((ch) => ` ${ch.label.toLowerCase()}`).join(" or ")}`;
 
   // The chips are an either-clock filter, which the issues page's per-clock
   // SLA dropdowns cannot express (they narrow each clock separately), so the
@@ -98,20 +96,18 @@ export function AttentionSet({ tiers, products, priorities }: AttentionSetProps)
   const viewAllTo = `/issues?${viewAllParams.toString()}`;
   const noResolution = tiersWithoutResolution(tiers);
 
-  const cols = gridTemplate("compact");
-
   return (
     <Box sx={{ ...acrylicSurfaceSx, overflow: "hidden", borderRadius: "16px", border: "1px solid var(--sla-border)", boxShadow: "0 1px 2px rgba(17,24,39,.04)" }}>
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "14px", px: "22px", pb: 2, pt: 2.5 }}>
         <Box component="h2" sx={{ m: 0, fontSize: 15, fontWeight: 600, lineHeight: 1.2, letterSpacing: "-0.01em" }}>
           Needs attention
           {!loading && (
-            <Box component="span" sx={{ ml: "6px", fontSize: 13, color: "var(--sla-fg3)", fontFamily: MONO }}>· {countText} {countText === "1" ? "issue" : "issues"}</Box>
+            <Box component="span" sx={{ ml: "6px", fontSize: 13, color: "var(--sla-fg3)", fontFamily: MONO }}>· {total} {total === 1 ? "issue" : "issues"}</Box>
           )}
         </Box>
         <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
           <Box component={Link} to={viewAllTo} sx={{ mr: 1, fontSize: 12.5, fontWeight: 500, color: "var(--sla-primary)", "&:hover": { textDecoration: "underline" } }}>
-            View all
+            {loading ? "View all" : `View all ${total}`}
           </Box>
           {CHIPS.map((ch) => {
             const on = active.has(ch.key);
@@ -120,6 +116,7 @@ export function AttentionSet({ tiers, products, priorities }: AttentionSetProps)
                 key={ch.key}
                 component="button"
                 type="button"
+                aria-pressed={on}
                 onClick={() => toggle(ch.key)}
                 sx={{
                   display: "flex",
@@ -141,33 +138,32 @@ export function AttentionSet({ tiers, products, priorities }: AttentionSetProps)
               </Box>
             );
           })}
+          {chipsFilter && !loading && (
+            <Box component="span" sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>
+              {showing}
+            </Box>
+          )}
         </Box>
       </Box>
 
-      {/* Column header */}
-      <Box
-        sx={{
-          display: "grid",
-          borderTop: "1px solid var(--sla-border-soft)",
-          borderBottom: "1px solid var(--sla-border-soft)",
-          bgcolor: "var(--sla-surface-muted)",
-          px: "22px",
-          py: 1.25,
-          fontSize: 11,
-          fontWeight: 600,
-          textTransform: "uppercase",
-          letterSpacing: "0.05em",
-          color: "var(--sla-fg3)",
-          gridTemplateColumns: cols,
-        }}
+      <IssueList
+        label="Needs attention issues"
+        variant="compact"
+        header={
+          <>
+            <span role="columnheader">Issue</span>
+            <span role="columnheader">Resolution</span>
+            <span role="columnheader">Priority</span>
+            <span role="columnheader">Product</span>
+            <span role="columnheader">Status</span>
+            <Box component="span" role="columnheader" sx={{ textAlign: "right" }}>Age</Box>
+          </>
+        }
       >
-        <span>Issue</span>
-        <span>Resolution</span>
-        <span>Priority</span>
-        <span>Product</span>
-        <span>Status</span>
-        <Box component="span" sx={{ textAlign: "right" }}>Age</Box>
-      </Box>
+        {rows.map((item) => (
+          <IssueTimelineRow key={item.id} item={item} ackOnly={isAckOnly(item, noResolution)} />
+        ))}
+      </IssueList>
 
       {loading ? (
         <Box aria-busy sx={{ display: "flex", flexDirection: "column", gap: 1, px: "22px", py: 1.5 }}>
@@ -190,9 +186,7 @@ export function AttentionSet({ tiers, products, priorities }: AttentionSetProps)
             <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg3)" }}>Nothing is violated or at risk for the current filters.</Box>
           </Box>
         )
-      ) : (
-        rows.map((item) => <IssueTimelineRow key={item.id} item={item} ackOnly={isAckOnly(item, noResolution)} />)
-      )}
+      ) : null}
     </Box>
   );
 }

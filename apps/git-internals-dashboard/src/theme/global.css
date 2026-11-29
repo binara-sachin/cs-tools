@@ -17,12 +17,16 @@
 :root {
   --sla-bg: var(--oxygen-palette-background-default, #f5f5f5);
   --sla-card: var(--oxygen-palette-background-acrylic, #ffffff40);
-  --sla-card-solid: var(--oxygen-palette-background-paper, #ffffffc5);
+  /* Fully opaque (the theme's paper token is ~77% alpha): for surfaces that
+     content scrolls under, such as the sticky header. */
+  --sla-card-solid: #ffffff;
   --sla-border: var(--oxygen-palette-divider, rgba(0, 0, 0, 0.12));
   --sla-border-soft: var(--oxygen-palette-divider, rgba(0, 0, 0, 0.08));
   --sla-fg: var(--oxygen-palette-text-primary, #40404b);
   --sla-fg2: var(--oxygen-palette-text-secondary, #5b6473);
-  --sla-fg3: var(--oxygen-palette-text-disabled, rgba(0, 0, 0, 0.38));
+  /* Tertiary text: the foreground faded toward the opaque page background,
+     at least 4.5:1 on the page and the card in both themes (theme/contrast.test.ts). */
+  --sla-fg3: color-mix(in srgb, var(--sla-fg) 80%, var(--sla-bg));
 
   --sla-primary: var(--oxygen-palette-primary-main, #646cff);
   --sla-primary-light: var(--oxygen-palette-primary-light, #8187ff);
@@ -35,22 +39,25 @@
   --sla-at-risk-tint: color-mix(in srgb, var(--sla-at-risk) 14%, transparent);
   --sla-violated: var(--oxygen-palette-error-main, #d32f2f);
   --sla-violated-tint: color-mix(in srgb, var(--sla-violated) 12%, transparent);
-  --sla-no-sla: var(--oxygen-palette-text-disabled, #aab2bf);
+  --sla-no-sla: var(--sla-fg3);
   --sla-no-sla-tint: color-mix(in srgb, var(--sla-no-sla) 14%, transparent);
   --sla-terminal: var(--sla-no-sla);
   --sla-terminal-tint: color-mix(in srgb, var(--sla-terminal) 14%, transparent);
 
   /* Priority-tier palette, assigned by tier position (see lib/palette.ts).
-     Mid-tone hues readable on the light and dark themes, none of them the
-     violated red, at-risk amber, on-track green or the neutral grey. */
-  --sla-p1: #1e88e5;
-  --sla-p2: #8e24aa;
-  --sla-p3: #00acc1;
-  --sla-p4: #ec407a;
-  --sla-p5: #8d6e63;
-  --sla-p6: #3f51b5;
-  --sla-p7: #009688;
-  --sla-p8: #9575cd;
+     Eight hues, none of them the violated red, at-risk amber, on-track green
+     or the neutral grey, and none red or pink. Each reaches 4.5:1 with
+     --sla-tier-text, the text on a tier chip (theme/contrast.test.ts). Light
+     theme: deep hues with white text; dark theme: light hues with dark text. */
+  --sla-p1: #1565c0;
+  --sla-p2: #7b1fa2;
+  --sla-p3: #00758f;
+  --sla-p4: #3949ab;
+  --sla-p5: #795548;
+  --sla-p6: #00796b;
+  --sla-p7: #5e35b1;
+  --sla-p8: #6d6a00;
+  --sla-tier-text: #ffffff;
 
   /* Structural/neutral surfaces — distinct from --sla-card (the page-level
      Acrylic card surface).
@@ -86,6 +93,21 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 }
 
+html[data-color-scheme="dark"] {
+  --sla-card-solid: #14141a;
+  --sla-fg3: color-mix(in srgb, var(--sla-fg) 62%, var(--sla-bg));
+
+  --sla-p1: #64b5f6;
+  --sla-p2: #ce93d8;
+  --sla-p3: #4dd0e1;
+  --sla-p4: #9fa8da;
+  --sla-p5: #d4a28a;
+  --sla-p6: #4db6ac;
+  --sla-p7: #b39ddb;
+  --sla-p8: #d4cc6a;
+  --sla-tier-text: #0d0d12;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -109,4 +131,19 @@ body {
 a {
   color: inherit;
   text-decoration: none;
+}
+
+/* One visible focus ring for every keyboard-focusable control. MUI's own
+   rules (ButtonBase, the Select's input) set outline: 0 with a specificity
+   that ties or beats a bare :focus-visible and load later, so those controls
+   are named here with !important. */
+:focus-visible {
+  outline: 2px solid var(--sla-primary);
+  outline-offset: 2px;
+}
+
+.MuiButtonBase-root:focus-visible,
+.MuiSelect-select:focus-visible {
+  outline: 2px solid var(--sla-primary) !important;
+  outline-offset: 2px;
 }

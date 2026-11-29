@@ -15,10 +15,11 @@
 // under the License.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { FIVE_TIERS, fetchMockFor, makeItems } from "@/testing/fixtures";
+import { setViewportWidth } from "@/testing/viewport";
 import IssuesPage from "./IssuesPage";
 
 /** Renders IssuesPage under a fresh QueryClient and a memory router at /issues. */
@@ -143,11 +144,11 @@ describe("IssuesPage", () => {
     expect(document.body.textContent).not.toMatch(/\d+%/);
   });
 
-  it("shows 'Ack SLA only' for an item whose tier has no resolution SLA, taking the tier from the overview's options", async () => {
+  it("shows 'No resolution SLA' for an item whose tier has no resolution SLA, taking the tier from the overview's options", async () => {
     renderIssuesPage();
     await settle();
 
-    expect(screen.getAllByText("Ack SLA only")).toHaveLength(1);
+    expect(screen.getAllByText("No resolution SLA")).toHaveLength(1);
     // The unprioritised item has no resolution SLA either, but no tier to say so.
     expect(screen.getAllByText("No SLA")).toHaveLength(1);
   });
@@ -364,6 +365,63 @@ describe("IssuesPage", () => {
 
       expect(screen.getByText("No issues match these filters")).toBeTruthy();
       expect(screen.queryByRole("button", { name: /Clear filters/ })).toBeNull();
+    });
+  });
+
+  describe("wording", () => {
+    it("says to open an issue on GitHub from its number", async () => {
+      renderIssuesPage();
+      await settle();
+      expect(screen.getByText(/matching open issues · open an issue on GitHub from its number/)).toBeTruthy();
+    });
+
+    it("says 'No issues match these filters or search.' when a search is active", async () => {
+      const base = fetchMockFor(FIVE_TIERS);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) =>
+          new URL(String(input)).pathname.endsWith("/items")
+            ? Promise.resolve(new Response(JSON.stringify({ items: [], total: 0, limit: 10, offset: 0 }), { status: 200, headers: { "Content-Type": "application/json" } }))
+            : base(input),
+        ),
+      );
+      renderIssuesPage(["/issues?q=999"]);
+      await settle();
+      expect(screen.getByText("No issues match these filters or search.")).toBeTruthy();
+    });
+  });
+
+  describe("table semantics and layout", () => {
+    it("is a table with a rowgroup of column headers and rows of cells, the sortable headers carrying aria-sort", async () => {
+      renderIssuesPage();
+      await settle();
+
+      const table = screen.getByRole("table", { name: "Open issues" });
+      expect(within(table).getAllByRole("rowgroup")).toHaveLength(2);
+      const headers = within(table).getAllByRole("columnheader");
+      expect(headers.map((h) => h.textContent)).toEqual(["Issue", "Resolution", "Priority", "Product", "Status", "Created", "Updated"]);
+      expect(headers.filter((h) => h.hasAttribute("aria-sort")).map((h) => h.textContent)).toEqual(["Resolution", "Created", "Updated"]);
+      expect(headers[1].getAttribute("aria-sort")).toBe("descending");
+      expect(within(table).getAllByRole("row")).toHaveLength(1 + makeItems(FIVE_TIERS).items.length);
+      expect(within(table).getAllByRole("link").map((l) => l.getAttribute("aria-label"))).toContain("#101 Fix the widget");
+    });
+
+    it("between md and lg leaves out the Updated column", async () => {
+      setViewportWidth(1024);
+      renderIssuesPage();
+      await settle();
+      expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Issue", "Resolution", "Priority", "Product", "Status", "Created"]);
+    });
+
+    it("below md is a list of items with no column header row", async () => {
+      setViewportWidth(390);
+      renderIssuesPage();
+      await settle();
+
+      const list = screen.getByRole("list", { name: "Open issues" });
+      expect(within(list).getAllByRole("listitem")).toHaveLength(makeItems(FIVE_TIERS).items.length);
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.queryAllByRole("columnheader")).toHaveLength(0);
     });
   });
 

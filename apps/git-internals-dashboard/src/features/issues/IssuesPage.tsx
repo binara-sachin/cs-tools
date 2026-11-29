@@ -36,8 +36,9 @@ import {
   useIssueListFilters,
 } from "@lib/filters";
 import { useReportFetchProgress } from "@lib/fetchProgress";
+import { IssueList } from "@components/IssueList";
 import { IssueTimelineRow } from "@components/IssueTimelineRow";
-import { gridTemplate } from "@lib/grid";
+import { useRowLayout } from "@lib/layout";
 import { bucketLabel, isAckOnly, prettifyStatus, SLA_BUCKETS, SLA_CLOCK_LABEL, tiersWithoutResolution } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
@@ -191,7 +192,8 @@ export default function IssuesPage() {
   const noResolution = tiersWithoutResolution(overview?.options.priorities);
 
   const title = bucket ? BUCKET_TITLES[bucket] : "Open issues";
-  const cols = gridTemplate("full");
+  const layout = useRowLayout();
+  const searching = Boolean(params.get("q"));
 
   return (
     <Box aria-busy={isPlaceholderData}>
@@ -207,7 +209,7 @@ export default function IssuesPage() {
           <Box component="b" sx={{ fontWeight: 600, color: "var(--sla-fg2)", fontFamily: "var(--font-mono)" }}>
             {total}
           </Box>{" "}
-          matching open {total === 1 ? "issue" : "issues"} · click any row to open it on GitHub
+          matching open {total === 1 ? "issue" : "issues"} · open an issue on GitHub from its number
         </Box>
       </Box>
 
@@ -252,21 +254,25 @@ export default function IssuesPage() {
 
       {/* Table */}
       <Box sx={{ ...acrylicSurfaceSx, overflow: "hidden", borderRadius: "16px", border: "1px solid var(--sla-border)", boxShadow: "0 1px 2px rgba(17,24,39,.04)" }}>
-        <Box
-          sx={{
-            display: "grid", borderBottom: "1px solid var(--sla-border-soft)", bgcolor: "var(--sla-surface-muted)", px: "22px", py: 1.25,
-            fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--sla-fg3)",
-            gridTemplateColumns: cols,
-          }}
+        <IssueList
+          label="Open issues"
+          variant="full"
+          header={
+            <>
+              <span role="columnheader">Issue</span>
+              <SortHeaderCell label="Resolution" field="resolutionPercentage" sort={sort} order={order} onSort={handleSortClick} />
+              <span role="columnheader">Priority</span>
+              <span role="columnheader">Product</span>
+              <span role="columnheader">Status</span>
+              <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} align="right" />
+              {layout === "wide" && (
+                <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
+              )}
+            </>
+          }
         >
-          <span>Issue</span>
-          <SortHeaderCell label="Resolution" field="resolutionPercentage" sort={sort} order={order} onSort={handleSortClick} />
-          <span>Priority</span>
-          <span>Product</span>
-          <span>Status</span>
-          <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} align="right" />
-          <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
-        </Box>
+          {items?.map((item) => <IssueTimelineRow key={item.id} item={item} variant="full" ackOnly={isAckOnly(item, noResolution)} />)}
+        </IssueList>
 
         {isError && !items ? (
           <ErrorState message={errorMessage(error, "Failed to load issues")} onRetry={() => void refetch()} />
@@ -278,7 +284,7 @@ export default function IssuesPage() {
           </Box>
         ) : (items?.length ?? 0) === 0 ? (
           <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, px: 2.5, py: 6 }}>
-            <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-fg2)" }}>No issues match these filters</Box>
+            <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-fg2)" }}>{searching ? "No issues match these filters or search." : "No issues match these filters"}</Box>
             {activeFilterCount > 0 && (
               <Button
                 variant="outlined"
@@ -290,9 +296,7 @@ export default function IssuesPage() {
               </Button>
             )}
           </Box>
-        ) : (
-          items!.map((item) => <IssueTimelineRow key={item.id} item={item} variant="full" ackOnly={isAckOnly(item, noResolution)} />)
-        )}
+        ) : null}
 
         {total > 0 && (
           <TablePagination
@@ -341,6 +345,7 @@ function SortHeaderCell({
   return (
     <Box
       component="span"
+      role="columnheader"
       aria-sort={active ? (order === "asc" ? "ascending" : "descending") : "none"}
       sx={{ display: "flex", justifyContent: align === "right" ? "flex-end" : "flex-start" }}
     >

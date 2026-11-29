@@ -33,6 +33,9 @@ export const TIER_PALETTE = [
 
 export const NEUTRAL_TIER_COLOR = "var(--sla-no-sla)";
 
+/** Text colour on a tier-coloured chip; each theme sets it to reach 4.5:1 on every palette entry. */
+export const TIER_TEXT_COLOR = "var(--sla-tier-text)";
+
 /** Label of "no priority" wherever a tier name is expected. */
 export const NO_PRIORITY_LABEL = "No priority";
 

@@ -17,6 +17,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { declaredStyle } from "@/testing/declaredStyle";
+import { setViewportWidth } from "@/testing/viewport";
 import { HeroCard } from "./HeroCard";
 
 describe("HeroCard", () => {
@@ -59,13 +60,20 @@ describe("HeroCard", () => {
     expect(onClick).toHaveBeenCalledTimes(2);
   });
 
-  it("puts the focus ring on the tile, not on the digit", () => {
+  it("is one focusable tile: the number sits inside the button, which takes the global focus ring", () => {
     render(<HeroCard label="Violated" n={3} delta={0} spark={[1]} accent="var(--sla-violated)" onClick={vi.fn()} />);
-    const css = Array.from(document.querySelectorAll("style")).map((style) => style.textContent ?? "").join("");
-    const hasFocusRing = (el: Element) => [...el.classList].some((cls) => css.includes(`.${cls}:focus-visible{outline:`));
-    expect(hasFocusRing(screen.getByRole("button"))).toBe(true);
-    expect(hasFocusRing(screen.getByText("3"))).toBe(false);
     expect(screen.getByText("3").closest("button")).toBe(screen.getByRole("button"));
+    expect(declaredStyle(screen.getByRole("button"))).not.toContain("outline");
+  });
+
+  it("below sm is a compact column with the label and number only: no sparkline, delta or at-target note", () => {
+    setViewportWidth(390);
+    const { container } = render(<HeroCard label="Violated" n={0} delta={2} spark={[1, 2]} accent="var(--sla-violated)" onClick={vi.fn()} />);
+    expect(screen.getByText("Violated")).toBeInTheDocument();
+    expect(screen.getByText("0")).toBeInTheDocument();
+    expect(container.querySelector("svg")).toBeNull();
+    expect(screen.queryByText("vs. yesterday")).toBeNull();
+    expect(screen.queryByText(/at target/)).toBeNull();
   });
 
   it("renders as plain content (not a button) when onClick is omitted", () => {

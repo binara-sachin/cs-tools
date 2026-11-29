@@ -137,6 +137,14 @@ describe("SLA time wording", () => {
     expect(ackMarker(ack("finished", slaOf(2, 0.5)))).toBeNull();
   });
 
+  it("marks an on-track acknowledgement as time left only when asked, for an acknowledgement-only issue", () => {
+    const ack = (bucket: ClockStanding["bucket"], sla: Sla): ClockStanding => ({ bucket, sla });
+    expect(ackMarker(ack("onTrack", slaOf(5, 2)), true)).toBe("Ack: 3h left");
+    expect(ackMarker(ack("violated", slaOf(10, 12)), true)).toBe("Ack overdue by 2h");
+    expect(ackMarker(ack("finished", slaOf(2, 0.5)), true)).toBeNull();
+    expect(ackMarker(ack("paused", slaOf(2, 0.5)), true)).toBeNull();
+  });
+
   it("finds a tier with no resolution SLA from the tier list, not by name, and tells an acknowledgement-only item", () => {
     const noResolution = tiersWithoutResolution(tiersOf(["X", "Y"]));
     expect([...noResolution]).toEqual(["X"]);

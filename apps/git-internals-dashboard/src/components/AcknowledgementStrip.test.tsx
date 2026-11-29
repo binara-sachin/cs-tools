@@ -56,4 +56,10 @@ describe("AcknowledgementStrip", () => {
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByText("Awaiting acknowledgement:")).toBeNull();
   });
+
+  it("titles each count 'Open N issues', singular for one", () => {
+    render(<AcknowledgementStrip overdue={1} dueSoon={3} onDrill={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "1 overdue" })).toHaveAttribute("title", "Open 1 issue");
+    expect(screen.getByRole("button", { name: "3 due soon" })).toHaveAttribute("title", "Open 3 issues");
+  });
 });

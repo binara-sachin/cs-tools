@@ -15,16 +15,22 @@
 // under the License.
 
 import { Button } from "@mui/material";
-import { useNavigate, useSearchParams } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 
-// Only the global dashboard filters survive the trip back; list-scoped
-// params (the other /issues filter keys, bucket, q) are dropped so
-// they can't leak into later drills. The dashboard's own filters are
-// single-valued, so a key only carries back when /issues has it narrowed to
-// exactly one value, and that value isn't the "no priority" sentinel (the
-// dashboard's priority filter has no equivalent for "no priority").
+// Reached from inside the app (the location has a key of its own, not the
+// "default" of a first page load): go back in history, so the dashboard
+// returns exactly as it was, filters included.
+//
+// Otherwise (a pasted or bookmarked link) link to the dashboard, carrying only
+// the global dashboard filters; list-scoped params (the other /issues filter
+// keys, bucket, q) are dropped so they can't leak into later drills. The
+// dashboard's own filters are single-valued, so a key only carries over when
+// /issues has it narrowed to exactly one value, and that value isn't the "no
+// priority" sentinel (the dashboard's priority filter has no equivalent for
+// "no priority").
 export function BackButton() {
   const navigate = useNavigate();
+  const location = useLocation();
   const [params] = useSearchParams();
 
   const next = new URLSearchParams();
@@ -33,10 +39,11 @@ export function BackButton() {
     if (values.length === 1) next.set(key, values[0]);
   }
   const search = next.toString();
+  const fromInsideApp = location.key !== "default";
 
   return (
     <Button
-      onClick={() => navigate(search ? `/?${search}` : "/")}
+      {...(fromInsideApp ? { onClick: () => void navigate(-1) } : { component: Link, to: search ? `/?${search}` : "/" })}
       sx={{
         display: "inline-flex",
         alignItems: "center",

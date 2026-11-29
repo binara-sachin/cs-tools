@@ -21,15 +21,21 @@ interface SegmentedProps<T extends string | number> {
   value: T;
   onChange: (v: T) => void;
   ariaLabel?: string;
+  /** Disables every option; `title` then says why. */
+  disabled?: boolean;
+  title?: string;
+  /** "outline" is the lighter secondary style: an outlined, tinted active option instead of a solid fill. */
+  variant?: "solid" | "outline";
 }
 
 /** A small pill-shaped single-select control (clock, metric and window pickers). */
-export function Segmented<T extends string | number>({ options, value, onChange, ariaLabel }: SegmentedProps<T>) {
+export function Segmented<T extends string | number>({ options, value, onChange, ariaLabel, disabled = false, title, variant = "solid" }: SegmentedProps<T>) {
   return (
     <Box
       role="group"
       aria-label={ariaLabel}
-      sx={{ display: "flex", overflow: "hidden", borderRadius: "9px", border: "1px solid var(--sla-border)" }}
+      title={title}
+      sx={{ display: "flex", overflow: "hidden", borderRadius: "9px", border: "1px solid var(--sla-border)", opacity: disabled ? 0.5 : 1 }}
     >
       {options.map((o, i) => {
         const active = o.value === value;
@@ -39,6 +45,7 @@ export function Segmented<T extends string | number>({ options, value, onChange,
             component="button"
             type="button"
             aria-pressed={active}
+            disabled={disabled}
             onClick={() => onChange(o.value)}
             sx={{
               px: 1.5,
@@ -46,10 +53,16 @@ export function Segmented<T extends string | number>({ options, value, onChange,
               fontSize: 12,
               fontWeight: 600,
               border: "none",
-              cursor: "pointer",
+              cursor: disabled ? "not-allowed" : "pointer",
               borderLeft: i > 0 ? "1px solid var(--sla-border)" : "none",
-              bgcolor: active ? "var(--sla-primary)" : "var(--sla-card)",
-              color: active ? "var(--sla-contrast-text)" : "var(--sla-fg2)",
+              ...(variant === "solid"
+                ? { bgcolor: active ? "var(--sla-primary)" : "var(--sla-card)", color: active ? "var(--sla-contrast-text)" : "var(--sla-fg2)" }
+                : {
+                    fontWeight: 500,
+                    bgcolor: active ? "color-mix(in srgb, var(--sla-primary) 12%, transparent)" : "transparent",
+                    color: active ? "var(--sla-fg)" : "var(--sla-fg2)",
+                    boxShadow: active ? "inset 0 0 0 1px var(--sla-primary)" : "none",
+                  }),
             }}
           >
             {o.label}

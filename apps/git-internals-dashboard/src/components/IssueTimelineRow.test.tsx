@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import type { Item } from "@api/types";
 import type { IssueRowVariant } from "@lib/grid";
 import { makeItems } from "@/testing/fixtures";
+import { setViewportWidth } from "@/testing/viewport";
 import { IssueTimelineRow } from "./IssueTimelineRow";
 
 const [PRIORITISED, UNPRIORITISED, ACK_ONLY] = makeItems(["P0", "P1"]).items;
@@ -27,12 +28,21 @@ function renderRow(item: Item, variant?: IssueRowVariant, ackOnly?: boolean) {
   return render(<IssueTimelineRow item={item} variant={variant} ackOnly={ackOnly} />);
 }
 
+const withAck = (item: Item, bucket: Item["acknowledgement"]["bucket"]): Item => ({ ...item, acknowledgement: { ...item.acknowledgement, bucket } });
+
 describe("IssueTimelineRow", () => {
   it("renders the issue number, title and a link to the GitHub issue", () => {
     renderRow(PRIORITISED);
     expect(screen.getByText("Fix the widget")).toBeTruthy();
     expect(screen.getByText("#101")).toBeTruthy();
     expect(screen.getByTitle("Open issue on GitHub").getAttribute("href")).toBe("https://github.com/org/alpha/issues/101");
+  });
+
+  it("names the link by number and title, and opens GitHub in a new tab without leaking the opener", () => {
+    renderRow(PRIORITISED);
+    const link = screen.getByRole("link", { name: "#101 Fix the widget" });
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
   });
 
   it("shows the product name, the tier as its label, and the prettified status", () => {
@@ -48,9 +58,9 @@ describe("IssueTimelineRow", () => {
     expect(screen.getAllByText("—")).toHaveLength(1);
   });
 
-  it("lists the cells in the order Issue, Resolution, Priority, Product, Status, Age", () => {
-    const { container } = renderRow(PRIORITISED);
-    const cells = [...(container.querySelector("div > div > div") as HTMLElement).children].map((c) => c.textContent ?? "");
+  it("is a table row of cells in the order Issue, Resolution, Priority, Product, Status, Age", () => {
+    renderRow(PRIORITISED);
+    const cells = within(screen.getByRole("row")).getAllByRole("cell").map((c) => c.textContent ?? "");
     expect(cells[0]).toContain("Fix the widget");
     expect(cells[1]).toContain("At risk");
     expect(cells[2]).toBe("P1");
@@ -74,18 +84,21 @@ describe("IssueTimelineRow", () => {
     expect(screen.getByTitle("80% of 24h budget · SLA hours on business")).toBeTruthy();
   });
 
-  it("marks an overdue acknowledgement inline after the title", () => {
-    renderRow(PRIORITISED);
-    const marker = screen.getByText("Ack overdue by 3h");
-    expect(marker.previousElementSibling?.textContent).toBe("Fix the widget");
+  it("puts an overdue acknowledgement marker in the Resolution cell, under the badge, and not in the Issue cell", () => {
+    const { container } = renderRow(PRIORITISED);
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    const marker = within(res).getByText("Ack overdue by 3h");
+    expect(marker.previousElementSibling?.textContent).toContain("At risk");
+    expect(within(screen.getAllByRole("cell")[0]).queryByText(/^Ack( due| overdue|:)/)).toBeNull();
+    expect(screen.getAllByText(/^Ack( due| overdue|:)/)).toHaveLength(1);
   });
 
-  it("marks an at-risk acknowledgement as due in, and an on-track one not at all", () => {
-    renderRow(ACK_ONLY);
-    expect(screen.getByText("Ack due in 6m")).toBeTruthy();
+  it("marks an at-risk acknowledgement as due in, and an on-track one not at all, for an issue with a resolution clock", () => {
+    renderRow(withAck(PRIORITISED, "atRisk"));
+    expect(screen.getByText(/^Ack due in /)).toBeTruthy();
     cleanup();
     renderRow(UNPRIORITISED);
-    expect(screen.queryByText(/^Ack /)).toBeNull();
+    expect(screen.queryByText(/^Ack( due| overdue|:)/)).toBeNull();
   });
 
   it("shows a resolution bucket of none as 'No SLA' with no time text", () => {
@@ -95,19 +108,41 @@ describe("IssueTimelineRow", () => {
     expect(res.textContent).toBe("No SLA");
   });
 
-  it("for a tier with no resolution SLA shows 'Ack SLA only' and the acknowledgement state in the badge's place", () => {
+  it("for a tier with no resolution SLA shows muted 'No resolution SLA' with no badge, and the acknowledgement marker once", () => {
     const { container } = renderRow(ACK_ONLY, "compact", true);
-    const cell = container.querySelector('[data-clock="acknowledgement"]') as HTMLElement;
-    expect(within(cell).getByText("At risk")).toBeTruthy();
-    expect(within(cell).getByText("6m left")).toBeTruthy();
-    expect(within(cell).getByText("Ack SLA only")).toBeTruthy();
-    expect(container.querySelector('[data-clock="resolution"]')).toBeNull();
+    const cell = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    expect(within(cell).getByText("No resolution SLA")).toBeTruthy();
+    expect(within(cell).queryByText("At risk")).toBeNull();
     expect(within(cell).queryByText("No SLA")).toBeNull();
+    expect(within(cell).getByText("Ack due in 6m")).toBeTruthy();
+    expect(screen.getAllByText(/^Ack( due| overdue|:)/)).toHaveLength(1);
+    expect(screen.queryByText("Ack SLA only")).toBeNull();
+  });
+
+  it("shows an acknowledgement-only issue's marker when overdue, at risk and on track", () => {
+    for (const [bucket, text] of [
+      ["violated", /^Ack overdue by /],
+      ["atRisk", /^Ack due in /],
+      ["onTrack", /^Ack: .+ left$/],
+    ] as const) {
+      renderRow(withAck(ACK_ONLY, bucket), "compact", true);
+      expect(screen.getAllByText(text)).toHaveLength(1);
+      cleanup();
+    }
+    renderRow(withAck(ACK_ONLY, "finished"), "compact", true);
+    expect(screen.queryByText(/^Ack( due| overdue|:)/)).toBeNull();
   });
 
   it('variant="full" shows Created and Updated as relative times, not the Age cell', () => {
     renderRow(PRIORITISED, "full");
     expect(screen.getAllByText(/ago$/).length).toBe(2);
+  });
+
+  it("between md and lg shows Created but not Updated", () => {
+    setViewportWidth(1024);
+    renderRow(PRIORITISED, "full");
+    expect(screen.getAllByText(/ago$/).length).toBe(1);
+    expect(screen.getAllByRole("cell")).toHaveLength(6);
   });
 
   it('variant="compact" (the default) shows the Age cell via fmtAge, not a relative-time string', () => {
@@ -127,5 +162,27 @@ describe("IssueTimelineRow", () => {
     const { container } = renderRow(unknown);
     const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
     expect(within(res).getByText("somethingNew")).toBeTruthy();
+  });
+
+  describe("below md", () => {
+    it("is a list item: line 1 the number and title link, line 2 the badge and time, the ack marker, the priority chip and the product", () => {
+      setViewportWidth(390);
+      renderRow(PRIORITISED, "full");
+      const item = screen.getByRole("listitem");
+      expect(screen.queryByRole("row")).toBeNull();
+      expect(screen.queryAllByRole("cell")).toHaveLength(0);
+      expect(within(item).getByRole("link", { name: "#101 Fix the widget" })).toBeTruthy();
+      for (const text of ["At risk", "5h left", "Ack overdue by 3h", "P1", "Alpha"]) expect(within(item).getByText(text)).toBeTruthy();
+      expect(within(item).queryByText("Waiting on product team")).toBeNull();
+      expect(within(item).queryByText(/ago$/)).toBeNull();
+    });
+
+    it("shows muted 'No resolution SLA' and the marker for an acknowledgement-only issue", () => {
+      setViewportWidth(390);
+      renderRow(ACK_ONLY, "full", true);
+      const item = screen.getByRole("listitem");
+      expect(within(item).getByText("No resolution SLA")).toBeTruthy();
+      expect(within(item).getAllByText(/^Ack( due| overdue|:)/)).toHaveLength(1);
+    });
   });
 });

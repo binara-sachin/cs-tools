@@ -39,8 +39,9 @@ function StripCount({ n, label, color, onClick }: { n: number; label: string; co
     <Box
       component="button"
       type="button"
+      title={`Open ${n} ${n === 1 ? "issue" : "issues"}`}
       onClick={onClick}
-      sx={{ background: "none", border: "none", p: 0, font: "inherit", fontSize: 13, fontWeight: 600, color, cursor: "pointer", "&:hover": { textDecoration: "underline" }, "&:focus-visible": { outline: "2px solid var(--sla-primary)", outlineOffset: 2, borderRadius: "4px" } }}
+      sx={{ background: "none", border: "none", p: 0, font: "inherit", fontSize: 13, fontWeight: 600, color, cursor: "pointer", "&:hover, &:focus-visible": { textDecoration: "underline" } }}
     >
       <Box component="span" sx={{ fontFamily: MONO }}>{n}</Box> {label}
     </Box>

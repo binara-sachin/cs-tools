@@ -77,8 +77,6 @@ function buildDrillUrl(opts: DrillOptions, currentSearch: string): string {
   return search ? `/issues?${search}` : "/issues";
 }
 
-const sectionLabelSx = { px: "2px", fontSize: 11, fontWeight: 600, textTransform: "uppercase" as const, letterSpacing: "0.1em", color: "var(--sla-fg3)" };
-
 /** The SLA overview page: hero metrics, per-product/priority breakdowns, trends, and volume. */
 export default function DashboardPage() {
   const [params] = useSearchParams();
@@ -161,7 +159,7 @@ export default function DashboardPage() {
       )}
 
       {/* Hero: Resolution is the main subject; the product side is the third tile */}
-      <Box component="section" aria-label="Resolution SLA" sx={{ mb: "14px", display: "grid", gap: 1.75, gridTemplateColumns: { md: "repeat(3, 1fr)" } }}>
+      <Box component="section" aria-label="Resolution SLA" sx={{ mb: "14px", display: "grid", gap: { xs: 1, sm: 1.75 }, gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
         <HeroCard
           label="Resolution violated"
           drillTitle="View violated resolution issues"
@@ -230,7 +228,6 @@ export default function DashboardPage() {
 
       {/* Product breakdown */}
       <Box component="section" sx={{ mb: "22px" }}>
-        <Box sx={{ ...sectionLabelSx, mb: 1 }}>Product breakdown</Box>
         <ProductTable
           products={overview.byProduct}
           activeProduct={product}
@@ -254,6 +251,7 @@ export default function DashboardPage() {
                   tiers={tiers}
                   colorOf={colorOf}
                   maxWeek={volMax}
+                  active={product === value}
                   onFilter={() => setFilter("products", product === value ? "" : value)}
                 />
               );

@@ -126,10 +126,15 @@ export function slaDetail(bucket: string, sla: Sla): string {
   return sla.schedule ? `${pct} · SLA hours on ${sla.schedule}` : pct;
 }
 
-/** The inline acknowledgement marker of an issue row: only an overdue or at-risk acknowledgement has one. */
-export function ackMarker(ack: ClockStanding): string | null {
+/**
+ * The inline acknowledgement marker of an issue row. An overdue or at-risk
+ * acknowledgement always has one; an on-track one only when asked for (an
+ * acknowledgement-only tier, whose row has no resolution clock to show).
+ */
+export function ackMarker(ack: ClockStanding, includeOnTrack = false): string | null {
   if (ack.bucket === "violated") return `Ack overdue by ${fmtDuration(ack.sla.consumedSeconds - ack.sla.budgetSeconds)}`;
   if (ack.bucket === "atRisk") return `Ack due in ${fmtDuration(ack.sla.remainingSeconds)}`;
+  if (ack.bucket === "onTrack" && includeOnTrack) return `Ack: ${fmtDuration(ack.sla.remainingSeconds)} left`;
   return null;
 }
 

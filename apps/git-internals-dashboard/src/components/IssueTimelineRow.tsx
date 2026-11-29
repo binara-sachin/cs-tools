@@ -12,14 +12,14 @@
 // "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
-// under the License.
 
 import { Box } from "@mui/material";
 import type { Item } from "@api/types";
 import { RelativeTime } from "@components/RelativeTime";
 import { SlaBadge } from "@components/SlaBadge";
 import { productLabel } from "@lib/filters";
-import { gridTemplate, type IssueRowVariant } from "@lib/grid";
+import { gridTemplate, ROW_COLUMN_GAP, type IssueRowVariant } from "@lib/grid";
+import { useRowLayout } from "@lib/layout";
 import { tierLabel } from "@lib/palette";
 import { ackMarker, bucketColor, fmtAge, prettifyStatus, slaDetail } from "@lib/sla";
 import { safeHttpUrl } from "@lib/url";
@@ -29,92 +29,161 @@ const MONO = "var(--font-mono)";
 interface IssueTimelineRowProps {
   item: Item;
   variant?: IssueRowVariant;
-  /** The item's tier has no resolution SLA: the acknowledgement clock stands in the Resolution cell. */
+  /** The item's tier has no resolution SLA: only its acknowledgement clock applies. */
   ackOnly?: boolean;
 }
 
-/** The Resolution cell: the resolution state badge with its time, or for an acknowledgement-only tier the acknowledgement's. */
-function ResolutionCell({ item, ackOnly }: { item: Item; ackOnly: boolean }) {
+/** The resolution state: its badge and time, or for a tier with no resolution SLA a muted note. */
+function ResolutionState({ item, ackOnly }: { item: Item; ackOnly: boolean }) {
+  if (ackOnly) {
+    return (
+      <Box component="span" sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>
+        No resolution SLA
+      </Box>
+    );
+  }
+  return <SlaBadge standing={item.resolution} clock="resolution" />;
+}
+
+/**
+ * The acknowledgement marker, shown once and only here: for an issue with a
+ * resolution clock when its acknowledgement is overdue or at risk, for an
+ * acknowledgement-only issue also while it is on track.
+ */
+function AckMarker({ item, ackOnly }: { item: Item; ackOnly: boolean }) {
+  const marker = ackMarker(item.acknowledgement, ackOnly);
+  if (!marker) return null;
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "2px", pr: 1.75 }} data-clock={ackOnly ? "acknowledgement" : "resolution"}>
-      {ackOnly ? (
-        <>
-          <SlaBadge standing={item.acknowledgement} clock="acknowledgement" />
-          <Box component="span" sx={{ fontSize: 10.5, color: "var(--sla-fg3)" }}>Ack SLA only</Box>
-        </>
-      ) : (
-        <SlaBadge standing={item.resolution} clock="resolution" />
-      )}
+    <Box
+      component="span"
+      title={slaDetail(item.acknowledgement.bucket, item.acknowledgement.sla) || undefined}
+      sx={{ fontSize: 11, fontWeight: 600, color: bucketColor(item.acknowledgement.bucket) }}
+    >
+      {marker}
     </Box>
   );
 }
 
-/** One work item's row in a list: the resolution clock, with an acknowledgement marker only when that clock is overdue or at risk. */
-export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }: IssueTimelineRowProps) {
-  const cols = gridTemplate(variant);
+/** The issue number and title as one link to the GitHub issue; plain text when the item has no usable URL. */
+function IssueLink({ item, stacked }: { item: Item; stacked: boolean }) {
   const href = safeHttpUrl(item.htmlUrl);
   const linked = href !== "#";
-  const marker = ackMarker(item.acknowledgement);
+  const number = (
+    <Box component="span" sx={{ flexShrink: 0, fontWeight: 600, lineHeight: 1, color: "var(--sla-primary)", fontFamily: MONO, fontSize: 12.5 }}>
+      #{item.issueNumber}
+    </Box>
+  );
+  const title = (
+    <Box
+      component="span"
+      sx={{
+        fontSize: 13,
+        ...(stacked
+          ? { overflowWrap: "anywhere" }
+          : { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
+      }}
+    >
+      {item.title}
+    </Box>
+  );
+  const clamp = stacked
+    ? { display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden" } as const
+    : { display: "flex", alignItems: "center", gap: "10px" } as const;
+  return (
+    <Box
+      component={linked ? "a" : "span"}
+      {...(linked
+        ? { href, target: "_blank", rel: "noopener noreferrer", title: "Open issue on GitHub", "aria-label": `#${item.issueNumber} ${item.title}` }
+        : {})}
+      sx={{ minWidth: 0, color: "inherit", textDecoration: "none", ...clamp, ...(linked && { "&:hover": { color: "var(--sla-primary)" } }) }}
+    >
+      {number}
+      {stacked && " "}
+      {title}
+    </Box>
+  );
+}
+
+const mutedMono = { fontSize: 12, color: "var(--sla-fg3)", fontFamily: MONO } as const;
+
+/** One work item in a list: a table row from md, a two-line block below it. */
+export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }: IssueTimelineRowProps) {
+  const layout = useRowLayout();
+
+  if (layout === "stacked") {
+    return (
+      <Box role="listitem" sx={{ px: 2, py: 1.5, borderBottom: "1px solid var(--sla-border-soft)", "&:last-of-type": { borderBottom: "none" } }}>
+        <IssueLink item={item} stacked />
+        <Box sx={{ mt: 0.75, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 10px", fontSize: 12.5, color: "var(--sla-fg2)" }}>
+          <ResolutionState item={item} ackOnly={ackOnly} />
+          <AckMarker item={item} ackOnly={ackOnly} />
+          <Box component="span" sx={{ borderRadius: "6px", border: "1px solid var(--sla-border)", px: 0.75, fontSize: 11, fontWeight: 600, fontFamily: MONO }}>
+            {tierLabel(item.priority)}
+          </Box>
+          <span>{productLabel(item)}</span>
+        </Box>
+      </Box>
+    );
+  }
 
   return (
-    <Box sx={{ borderBottom: "1px solid var(--sla-border-soft)", "&:last-of-type": { borderBottom: "none" } }}>
-      <Box sx={{ display: "grid", alignItems: "center", px: "22px", py: 1.5, gridTemplateColumns: cols }}>
-        {/* Issue */}
+    <Box
+      role="row"
+      sx={{
+        display: "grid",
+        alignItems: "center",
+        columnGap: ROW_COLUMN_GAP,
+        px: "22px",
+        py: 1.5,
+        gridTemplateColumns: gridTemplate(variant, layout),
+        borderBottom: "1px solid var(--sla-border-soft)",
+        "&:last-of-type": { borderBottom: "none" },
+      }}
+    >
+      <Box role="cell" sx={{ minWidth: 0 }}>
+        <IssueLink item={item} stacked={false} />
+      </Box>
+
+      <Box role="cell" data-clock="resolution" sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "2px", minWidth: 0 }}>
+        <ResolutionState item={item} ackOnly={ackOnly} />
+        <AckMarker item={item} ackOnly={ackOnly} />
+      </Box>
+
+      <Box role="cell" sx={{ fontSize: 11, fontWeight: 600, color: "var(--sla-fg2)", fontFamily: MONO }}>
+        {item.priority == null ? "—" : tierLabel(item.priority)}
+      </Box>
+
+      <Box role="cell" title={productLabel(item)} sx={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 12.5, color: "var(--sla-fg2)" }}>
+        {productLabel(item)}
+      </Box>
+
+      <Box role="cell" sx={{ minWidth: 0 }}>
         <Box
-          component={linked ? "a" : "span"}
-          {...(linked ? { href, target: "_blank", rel: "noopener noreferrer", title: "Open issue on GitHub" } : {})}
-          sx={{ display: "flex", minWidth: 0, alignItems: "center", gap: "10px", pr: 1.75, color: "inherit", textDecoration: "none", ...(linked && { "&:hover": { color: "var(--sla-primary)" } }) }}
+          component="span"
+          title={prettifyStatus(item.status)}
+          sx={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", width: "fit-content", maxWidth: "100%", borderRadius: "6px", px: 1.25, py: "3px", fontSize: 11.5, fontWeight: 500, bgcolor: "var(--sla-surface-track)", color: "var(--sla-fg2)" }}
         >
-          <Box component="span" sx={{ flexShrink: 0, fontWeight: 600, lineHeight: 1, color: "var(--sla-primary)", fontFamily: MONO, fontSize: 12.5 }}>
-            #{item.issueNumber}
-          </Box>
-          <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13 }}>
-            {item.title}
-          </Box>
-          {marker && (
-            <Box
-              component="span"
-              title={slaDetail(item.acknowledgement.bucket, item.acknowledgement.sla) || undefined}
-              sx={{ flexShrink: 0, fontSize: 11, fontWeight: 600, color: bucketColor(item.acknowledgement.bucket) }}
-            >
-              {marker}
-            </Box>
-          )}
+          {prettifyStatus(item.status)}
         </Box>
+      </Box>
 
-        <ResolutionCell item={item} ackOnly={ackOnly} />
-
-        {/* Priority */}
-        <Box component="span" sx={{ fontSize: 11, fontWeight: 600, color: "var(--sla-fg2)", fontFamily: MONO }}>
-          {item.priority == null ? "—" : tierLabel(item.priority)}
-        </Box>
-
-        {/* Product */}
-        <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg2)" }}>{productLabel(item)}</Box>
-
-        {/* Status */}
-        <span>
-          <Box component="span" sx={{ borderRadius: "6px", px: 1.25, py: "3px", fontSize: 11.5, fontWeight: 500, bgcolor: "var(--sla-surface-track)", color: "var(--sla-fg2)" }}>
-            {prettifyStatus(item.status)}
+      {/* Age (compact) / Created, then Updated from lg (full) */}
+      {variant === "full" ? (
+        <>
+          <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
+            <RelativeTime iso={item.openedOn} />
           </Box>
-        </span>
-
-        {/* Age (compact) / Created + Updated (full) */}
-        {variant === "full" ? (
-          <>
-            <Box component="span" sx={{ textAlign: "right", fontSize: 12, color: "var(--sla-fg3)", fontFamily: MONO }}>
-              <RelativeTime iso={item.openedOn} />
-            </Box>
-            <Box component="span" sx={{ textAlign: "right", fontSize: 12, color: "var(--sla-fg3)", fontFamily: MONO }}>
+          {layout === "wide" && (
+            <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
               <RelativeTime iso={item.updatedOn} />
             </Box>
-          </>
-        ) : (
-          <Box component="span" sx={{ textAlign: "right", fontSize: 12, color: "var(--sla-fg3)", fontFamily: MONO }}>
-            {fmtAge(item.openedOn)}
-          </Box>
-        )}
-      </Box>
+          )}
+        </>
+      ) : (
+        <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
+          {fmtAge(item.openedOn)}
+        </Box>
+      )}
     </Box>
   );
 }

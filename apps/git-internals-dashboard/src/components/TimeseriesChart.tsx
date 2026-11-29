@@ -17,12 +17,14 @@
 import { useState } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from "recharts";
 import { Box } from "@mui/material";
+import { Funnel } from "@wso2/oxygen-ui-icons-react";
 import { useTimeseries } from "@api/hooks";
 import type { SlaClock, TimeseriesMetric } from "@api/types";
 import { ErrorState } from "@components/ErrorState";
 import { Segmented } from "@components/Segmented";
 import { errorMessage } from "@lib/apiError";
 import { SLA_CLOCK_LABEL } from "@lib/sla";
+import { overlapStyles } from "@lib/trend";
 import { formatShortDate } from "@lib/time";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
@@ -38,12 +40,6 @@ const CLOCK_OPTIONS: { value: SlaClock; label: string }[] = [
   { value: "resolution", label: SLA_CLOCK_LABEL.resolution },
   { value: "acknowledgement", label: SLA_CLOCK_LABEL.acknowledgement },
 ];
-
-const TITLE: Record<TimeseriesMetric, string> = {
-  violated: "Violated",
-  atRisk: "At risk",
-  open: "Open issues",
-};
 
 interface TimeseriesChartProps {
   products?: string[];
@@ -76,6 +72,10 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
       return row;
     }) ?? [];
 
+  // Series with exactly the same values would draw as one line: those get
+  // markers and a dash slot each so every one stays visible.
+  const overlaps = overlapStyles(data?.series ?? []);
+
   // Last point in the series' window, for the legend's trailing number.
   const last = (key: string) => {
     const s = data?.series.find((x) => x.key === key);
@@ -86,12 +86,20 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
     <Box sx={{ ...acrylicSurfaceSx, display: "flex", flexDirection: "column", borderRadius: "16px", border: "1px solid var(--sla-border)", px: "22px", py: 2.5, boxShadow: "0 1px 2px rgba(17,24,39,.04)" }}>
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 1.5 }}>
         <Box component="h2" sx={{ m: 0, fontSize: 15, fontWeight: 600, lineHeight: 1.2, letterSpacing: "-0.01em" }}>
-          {TITLE[metric]} over time, by priority{metric === "open" ? "" : ` · ${SLA_CLOCK_LABEL[clock]} SLA`}
+          Trend
         </Box>
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
-          <Segmented ariaLabel="Trend SLA clock" options={CLOCK_OPTIONS} value={clock} onChange={onClockChange} />
-          <Segmented options={METRICS} value={metric} onChange={(v) => setMetric(v)} />
-          <Segmented options={WINDOWS.map((w) => ({ value: w, label: `${w}d` }))} value={days} onChange={(v) => setDays(v)} />
+          <Segmented
+            ariaLabel="Trend SLA clock"
+            variant="outline"
+            options={CLOCK_OPTIONS}
+            value={clock}
+            onChange={onClockChange}
+            disabled={metric === "open"}
+            title={metric === "open" ? "Open issues are not per clock" : undefined}
+          />
+          <Segmented ariaLabel="Trend metric" options={METRICS} value={metric} onChange={(v) => setMetric(v)} />
+          <Segmented ariaLabel="Trend window" options={WINDOWS.map((w) => ({ value: w, label: `${w}d` }))} value={days} onChange={(v) => setDays(v)} />
         </Box>
       </Box>
 
@@ -143,16 +151,20 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
               />
               {data?.series.map((s) => {
                 const focused = !activePriority || s.key === activePriority;
+                const overlap = overlaps.get(s.key);
+                const color = colorOf(s.key);
                 return (
                   <Line
                     key={s.key}
                     type="monotone"
                     dataKey={s.key}
                     name={s.label}
-                    stroke={colorOf(s.key)}
+                    stroke={color}
                     strokeWidth={s.key === activePriority ? 3 : 2}
                     strokeOpacity={focused ? 1 : 0.13}
-                    dot={false}
+                    dot={overlap ? { r: overlap.markerRadius, fill: color, stroke: color, fillOpacity: 0.35 } : false}
+                    strokeDasharray={overlap?.dashArray}
+                    strokeDashoffset={overlap?.dashOffset}
                     isAnimationActive={false}
                   />
                 );
@@ -166,16 +178,20 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
         <Box sx={{ mt: 1.75, display: "flex", flexWrap: "wrap", gap: 2, borderTop: "1px solid var(--sla-border-soft)", pt: 1.75 }}>
           {data.series.map((s) => {
             const dim = activePriority && activePriority !== s.key;
+            const pressed = activePriority === s.key;
             const color = colorOf(s.key);
             return (
               <Box
                 key={s.key}
                 component="button"
                 type="button"
-                onClick={() => onPriorityFilter(activePriority === s.key ? "" : s.key)}
-                aria-label={`Trend series ${s.label}`}
+                onClick={() => onPriorityFilter(pressed ? "" : s.key)}
+                title={pressed ? "Clear filter" : `Filter dashboard to ${s.label}`}
+                aria-pressed={pressed}
+                aria-label={`Filter dashboard to ${s.label}`}
                 sx={{ display: "flex", alignItems: "center", gap: 0.75, fontSize: 12, color: "var(--sla-fg2)", transition: "opacity 0.15s", opacity: dim ? 0.4 : 1, background: "none", border: "none", cursor: "pointer", p: 0 }}
               >
+                <Funnel size={11} aria-hidden fill={pressed ? "currentColor" : "none"} />
                 <Box component="span" sx={{ height: 3, width: 16, borderRadius: "2px", bgcolor: color }} />
                 {s.label}{" "}
                 <Box component="b" sx={{ fontWeight: 600, fontFamily: MONO, color }}>
