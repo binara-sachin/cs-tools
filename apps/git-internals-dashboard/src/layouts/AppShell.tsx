@@ -125,7 +125,7 @@ function AppShellContent({ children }: { children?: ReactNode }) {
             <Logo />
             <Box sx={{ minWidth: 0 }}>
               <Box sx={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em" }}>Git Internals Dashboard</Box>
-              <Box sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>Product issues raised by CS: SLA status</Box>
+              <Box sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>Product discussions raised by CS: SLA status</Box>
             </Box>
           </Box>
 

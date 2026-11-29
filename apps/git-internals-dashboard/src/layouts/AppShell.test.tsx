@@ -84,13 +84,13 @@ describe("AppShell", () => {
   it("shows the subtitle under the title at every width and no sync text", () => {
     loaded();
     const { unmount } = renderShell();
-    expect(screen.getByText("Git Internals Dashboard").parentElement).toContainElement(screen.getByText("Product issues raised by CS: SLA status"));
+    expect(screen.getByText("Git Internals Dashboard").parentElement).toContainElement(screen.getByText("Product discussions raised by CS: SLA status"));
     expect(screen.queryByText(/ynced/)).toBeNull();
     unmount();
 
     setViewportWidth(390);
     renderShell();
-    expect(screen.getByText("Git Internals Dashboard").parentElement).toContainElement(screen.getByText("Product issues raised by CS: SLA status"));
+    expect(screen.getByText("Git Internals Dashboard").parentElement).toContainElement(screen.getByText("Product discussions raised by CS: SLA status"));
     expect(screen.queryByText(/ynced/)).toBeNull();
   });
 
