@@ -157,7 +157,6 @@ export const ApiQueryKeys = {
   // Separate roots (not under the detail's key) so the detail's polling and invalidation never touch them.
   CSM_PRODUCT_WORK_ITEM_CONTENT: "csm-product-work-item-content",
   CSM_PRODUCT_WORK_ITEM_ASSET: "csm-product-work-item-asset",
-  CSM_MY_WOC_PRODUCT_DISCUSSIONS: "csm-my-woc-product-discussions",
   CSM_PRODUCT_DISCUSSION_LINK_SEARCH: "csm-product-discussion-link-search",
   CSM_PRODUCT_DISCUSSION_DASHBOARD: "csm-product-discussion-dashboard",
   CSM_INCIDENT_TASKS: "csm-incident-tasks",

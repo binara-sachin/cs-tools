@@ -42,7 +42,6 @@ function useRefreshAfterAction(workItemId: string): () => void {
       queryKey: [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM, workItemId],
     });
     void queryClient.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_CASE_PRODUCT_WORK_ITEMS] });
-    void queryClient.invalidateQueries({ queryKey: [ApiQueryKeys.CSM_MY_WOC_PRODUCT_DISCUSSIONS] });
   };
 }
 

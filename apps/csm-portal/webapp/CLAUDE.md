@@ -1082,9 +1082,11 @@ sharing by link"); the webapp only shows them.
 
 The description and comments are a separate query (`GET /product-work-items/{id}/content`, `useProductWorkItemContent`) that is enabled only for an ACTIVE link and has `retry: false`: a dead link (inaccessible, transferred, deleted) or a `link_not_active` / `github_issue_not_found` answer shows a neutral notice with Open on GitHub and no Retry, and only `github_unavailable` (or anything else) offers Retry; nothing refetches it automatically, and a caller must not `refetch()` it while the link is dead. `Retry-After` is not honoured: `BackendApiError` carries no response headers.
 
-The product discussion page (`ProductDiscussionDetailPage.tsx`) reads and writes GitHub-flavoured Markdown, because
-comments are stored and sent to GitHub as Markdown. Bodies and the description render through `CsmCaseCommentBubble`
-with `bodyFormat: "markdown"` (`markdownToHtml`, `html: false`, then `sanitizeRichTextHtml`), never as raw HTML. The
+The product discussion page (`ProductDiscussionDetailPage.tsx`) reads and writes GitHub-flavoured Markdown. Comments
+are not stored by the portal: the body and the comments are read live from GitHub through `/content` and comments are
+sent to GitHub as Markdown. Bodies and comments render through `CsmCaseCommentBubble` with the `githubAssets` prop
+(`markdownToHtmlGitHub`: markdown-it with `html: true`, `linkify: true`, `breaks: true`, then `sanitizeGitHubHtml`; see
+the section "Product discussion bodies render raw GitHub HTML" below), not through `markdownToHtml` / `html: false`. The
 composer (`MarkdownCommentInput`) uses `Editor` with `format="markdown"`: `value`/`onChange` are Markdown (converted
 with `@lexical/markdown`, transformers in `markdownTransformers.ts`; tables export as GFM tables), the toolbar hides
 what Markdown cannot express, and the initial value is imported once per mount, so give the editor a new `key` to

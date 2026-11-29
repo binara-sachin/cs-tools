@@ -104,7 +104,6 @@ function useRefreshAfterLinkChange(caseId: string): () => void {
     for (const queryKey of [
       [ApiQueryKeys.CSM_CASE_PRODUCT_WORK_ITEMS],
       [ApiQueryKeys.CSM_PRODUCT_WORK_ITEM],
-      [ApiQueryKeys.CSM_MY_WOC_PRODUCT_DISCUSSIONS],
       [ApiQueryKeys.CSM_CASE_COMMENTS, caseId],
       [ApiQueryKeys.CSM_CASE_ACTIVITIES, caseId],
       [ApiQueryKeys.CSM_CASE_DETAIL, caseId],
