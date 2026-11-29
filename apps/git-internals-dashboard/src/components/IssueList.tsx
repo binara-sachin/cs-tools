@@ -22,19 +22,20 @@ interface IssueListProps {
   /** Accessible name of the table or list. */
   label: string;
   variant: IssueRowVariant;
-  /** The header row's cells, each a columnheader; only shown from md. */
+  /** The header row's cells, each a columnheader; only shown when laid out as a table (from md for compact, from lg for full). */
   header: ReactNode;
   /** The issue rows. */
   children?: ReactNode;
 }
 
 /**
- * The issue rows with their semantics: from md a table with a column header
- * row, below md a list of two-line items and no header row. Loading and empty
+ * The issue rows with their semantics: a table with a column header row (from
+ * md for compact, from lg for full), below that a list of two-line items and
+ * no header row. Loading and empty
  * states belong outside it.
  */
 export function IssueList({ label, variant, header, children }: IssueListProps) {
-  const layout = useRowLayout();
+  const layout = useRowLayout(variant);
   const hasRows = Children.count(children) > 0;
 
   if (layout === "stacked") {

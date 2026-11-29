@@ -46,7 +46,8 @@ function ResolutionState({ item, ackOnly }: { item: Item; ackOnly: boolean }) {
 }
 
 /**
- * The acknowledgement marker, shown once and only here: for an issue with a
+ * The acknowledgement marker, used by the compact variant only (the full
+ * variant has its own acknowledgement column): for an issue with a
  * resolution clock when its acknowledgement is overdue or at risk, for an
  * acknowledgement-only issue also while it is on track.
  */
@@ -106,17 +107,33 @@ function IssueLink({ item, stacked }: { item: Item; stacked: boolean }) {
 
 const mutedMono = { fontSize: 12, color: "var(--sla-fg3)", fontFamily: MONO } as const;
 
-/** One work item in a list: a table row from md, a two-line block below it. */
+/** One work item in a list: a table row (from md for compact, from lg for full), a two-line block below that. */
 export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }: IssueTimelineRowProps) {
-  const layout = useRowLayout();
+  const layout = useRowLayout(variant);
+  const full = variant === "full";
 
   if (layout === "stacked") {
     return (
       <Box role="listitem" sx={{ px: 2, py: 1.5, borderBottom: "1px solid var(--sla-border-soft)", "&:last-of-type": { borderBottom: "none" } }}>
         <IssueLink item={item} stacked />
         <Box sx={{ mt: 0.75, display: "flex", flexWrap: "wrap", alignItems: "center", gap: "4px 10px", fontSize: 12.5, color: "var(--sla-fg2)" }}>
-          <ResolutionState item={item} ackOnly={ackOnly} />
-          <AckMarker item={item} ackOnly={ackOnly} />
+          {full ? (
+            <>
+              <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <Box component="span" sx={{ fontSize: 11, color: "var(--sla-fg3)" }}>Resolution</Box>
+                <ResolutionState item={item} ackOnly={ackOnly} />
+              </Box>
+              <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                <Box component="span" sx={{ fontSize: 11, color: "var(--sla-fg3)" }}>Acknowledgement</Box>
+                <SlaBadge standing={item.acknowledgement} clock="acknowledgement" />
+              </Box>
+            </>
+          ) : (
+            <>
+              <ResolutionState item={item} ackOnly={ackOnly} />
+              <AckMarker item={item} ackOnly={ackOnly} />
+            </>
+          )}
           <Box component="span" sx={{ borderRadius: "6px", border: "1px solid var(--sla-border)", px: 0.75, fontSize: 11, fontWeight: 600, fontFamily: MONO }}>
             {tierLabel(item.priority)}
           </Box>
@@ -146,8 +163,14 @@ export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }:
 
       <Box role="cell" data-clock="resolution" sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "2px", minWidth: 0 }}>
         <ResolutionState item={item} ackOnly={ackOnly} />
-        <AckMarker item={item} ackOnly={ackOnly} />
+        {!full && <AckMarker item={item} ackOnly={ackOnly} />}
       </Box>
+
+      {full && (
+        <Box role="cell" data-clock="acknowledgement" sx={{ minWidth: 0 }}>
+          <SlaBadge standing={item.acknowledgement} clock="acknowledgement" />
+        </Box>
+      )}
 
       <Box role="cell" sx={{ fontSize: 11, fontWeight: 600, color: "var(--sla-fg2)", fontFamily: MONO }}>
         {item.priority == null ? "—" : tierLabel(item.priority)}
@@ -167,17 +190,15 @@ export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }:
         </Box>
       </Box>
 
-      {/* Age (compact) / Created, then Updated from lg (full) */}
+      {/* Age (compact) / Created and Updated (full) */}
       {variant === "full" ? (
         <>
           <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
             <RelativeTime iso={item.openedOn} />
           </Box>
-          {layout === "wide" && (
-            <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
-              <RelativeTime iso={item.updatedOn} />
-            </Box>
-          )}
+          <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
+            <RelativeTime iso={item.updatedOn} />
+          </Box>
         </>
       ) : (
         <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>

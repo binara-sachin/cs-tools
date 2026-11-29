@@ -18,6 +18,7 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Item } from "@api/types";
 import type { IssueRowVariant } from "@lib/grid";
+import { bucketLabel } from "@lib/sla";
 import { makeItems } from "@/testing/fixtures";
 import { setViewportWidth } from "@/testing/viewport";
 import { IssueTimelineRow } from "./IssueTimelineRow";
@@ -138,11 +139,41 @@ describe("IssueTimelineRow", () => {
     expect(screen.getAllByText(/ago$/).length).toBe(2);
   });
 
-  it("between md and lg shows Created but not Updated", () => {
-    setViewportWidth(1024);
+  it("full table row has Issue, Resolution, Acknowledgement, Priority, Product, Status, Created, Updated cells", () => {
     renderRow(PRIORITISED, "full");
-    expect(screen.getAllByText(/ago$/).length).toBe(1);
-    expect(screen.getAllByRole("cell")).toHaveLength(6);
+    expect(screen.getAllByRole("cell")).toHaveLength(8);
+  });
+
+  it("full table row shows the acknowledgement badge in its own cell, and no acknowledgement marker in the resolution cell", () => {
+    const { container } = renderRow(PRIORITISED, "full");
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    const ack = container.querySelector('[data-clock="acknowledgement"]') as HTMLElement;
+    expect(res.nextElementSibling).toBe(ack);
+    expect(within(ack).getByText(bucketLabel("violated", "acknowledgement"))).toBeTruthy();
+    expect(within(res).getByText("At risk")).toBeTruthy();
+    expect(within(res).queryByText(/^Ack( due| overdue|:)/)).toBeNull();
+    expect(screen.queryByText(/^Ack( due| overdue|:)/)).toBeNull();
+  });
+
+  it("full table row for an acknowledgement-only item shows 'No resolution SLA' and the acknowledgement badge in its own cell", () => {
+    const { container } = renderRow(ACK_ONLY, "full", true);
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    const ack = container.querySelector('[data-clock="acknowledgement"]') as HTMLElement;
+    expect(within(res).getByText("No resolution SLA")).toBeTruthy();
+    expect(within(ack).getByText(bucketLabel("atRisk", "acknowledgement"))).toBeTruthy();
+  });
+
+  it("full is stacked between md and lg, with both clocks labelled, while compact is still a table row", () => {
+    setViewportWidth(1000);
+    renderRow(PRIORITISED, "full");
+    const item = screen.getByRole("listitem");
+    expect(screen.queryByRole("row")).toBeNull();
+    expect(within(item).getByText("Resolution")).toBeTruthy();
+    expect(within(item).getByText("Acknowledgement")).toBeTruthy();
+    cleanup();
+    renderRow(PRIORITISED, "compact");
+    expect(screen.getByRole("row")).toBeTruthy();
+    expect(screen.queryByRole("listitem")).toBeNull();
   });
 
   it('variant="compact" (the default) shows the Age cell with the same relative-time text as the full variant\'s Created cell', () => {
@@ -169,7 +200,7 @@ describe("IssueTimelineRow", () => {
   describe("below md", () => {
     it("is a list item: line 1 the number and title link, line 2 the badge and time, the ack marker, the priority chip and the product", () => {
       setViewportWidth(390);
-      renderRow(PRIORITISED, "full");
+      renderRow(PRIORITISED, "compact");
       const item = screen.getByRole("listitem");
       expect(screen.queryByRole("row")).toBeNull();
       expect(screen.queryAllByRole("cell")).toHaveLength(0);
@@ -179,9 +210,19 @@ describe("IssueTimelineRow", () => {
       expect(within(item).queryByText(/ago$/)).toBeNull();
     });
 
+    it("full variant shows labelled Resolution and Acknowledgement badges, the priority chip and the product", () => {
+      setViewportWidth(390);
+      renderRow(PRIORITISED, "full");
+      const item = screen.getByRole("listitem");
+      for (const text of ["Resolution", "Acknowledgement", "At risk", "5h left", bucketLabel("violated", "acknowledgement"), "P1", "Alpha"]) {
+        expect(within(item).getByText(text)).toBeTruthy();
+      }
+      expect(within(item).queryByText(/^Ack( due| overdue|:)/)).toBeNull();
+    });
+
     it("shows muted 'No resolution SLA' and the marker for an acknowledgement-only issue", () => {
       setViewportWidth(390);
-      renderRow(ACK_ONLY, "full", true);
+      renderRow(ACK_ONLY, "compact", true);
       const item = screen.getByRole("listitem");
       expect(within(item).getByText("No resolution SLA")).toBeTruthy();
       expect(within(item).getAllByText(/^Ack( due| overdue|:)/)).toHaveLength(1);

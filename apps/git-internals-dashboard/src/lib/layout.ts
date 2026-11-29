@@ -23,15 +23,20 @@ export function useBreakpointUp(key: Breakpoint): boolean {
   return useMediaQuery(theme.breakpoints.up(key));
 }
 
+/** Which issue list a row belongs to: the /issues page (full) or the dashboard's attention list (compact). */
+export type IssueRowVariant = "full" | "compact";
+
 /**
- * How issue rows are laid out: stacked two-line blocks below md, a table
- * from md, a table with the extra Updated column from lg.
+ * How issue rows are laid out. Compact: stacked two-line blocks below md, a
+ * table from md, the wide table from lg. Full (eight columns): stacked below
+ * lg, the wide table from lg, never "table".
  */
 export type RowLayout = "stacked" | "table" | "wide";
 
-export function useRowLayout(): RowLayout {
+export function useRowLayout(variant: IssueRowVariant = "compact"): RowLayout {
   const md = useBreakpointUp("md");
   const lg = useBreakpointUp("lg");
+  if (variant === "full") return lg ? "wide" : "stacked";
   if (!md) return "stacked";
   return lg ? "wide" : "table";
 }

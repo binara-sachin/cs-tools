@@ -13,22 +13,26 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 
-import type { RowLayout } from "@lib/layout";
+import type { IssueRowVariant, RowLayout } from "@lib/layout";
 
 // Shared grid templates so issue-list headers and rows stay aligned.
-export type IssueRowVariant = "full" | "compact";
+export type { IssueRowVariant };
 
 /** Space between the grid's columns. */
 export const ROW_COLUMN_GAP = "12px";
 
-// From md the Issue column keeps at least 240px and takes the spare width;
-// Created/Updated/Age are 72px; Product and Status shrink before anything
-// overlaps. Between md and lg the Updated column is left out.
-// full    = Issue | Resolution | Priority | Product | Status | Created (| Updated from lg)  (/issues)
-// compact = Issue | Resolution | Priority | Product | Status | Age                          (attention list)
+// The Issue column keeps at least 240px and takes the spare width; Created/
+// Updated/Age are 72px; Product and Status shrink before anything overlaps.
+// full    = Issue | Resolution | Acknowledgement | Priority | Product | Status | Created | Updated
+//           (/issues; eight columns, only laid out as a table from lg, so always "wide")
+// compact = Issue | Resolution | Priority | Product | Status | Age
+//           (attention list; "table" from md, "wide" from lg, with narrower columns in "table")
 export const gridTemplate = (variant: IssueRowVariant, layout: Exclude<RowLayout, "stacked">): string => {
+  if (variant === "full") {
+    return "minmax(240px, 1fr) 190px 190px 80px minmax(0, 150px) minmax(0, 170px) 72px 72px";
+  }
   const wide = layout === "wide";
   const lead = wide ? "minmax(240px, 1fr) 210px 80px minmax(0, 150px)" : "minmax(240px, 1fr) 180px 64px minmax(0, 120px)";
   const status = wide ? "minmax(0, 170px)" : "minmax(0, 130px)";
-  return `${lead} ${status} 72px${variant === "full" && wide ? " 72px" : ""}`;
+  return `${lead} ${status} 72px`;
 };

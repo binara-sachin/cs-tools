@@ -54,10 +54,11 @@ function slaBucketOptions(clock: SlaClock): { value: SlaBucket; label: string }[
   return SLA_BUCKETS.map((b) => ({ value: b, label: bucketLabel(b, clock) }));
 }
 
-// The sort choices below md, where the list has no header row to click.
+// The sort choices below lg, where the list has no header row to click.
 const SORT_OPTIONS: { field: IssueSortField; order: IssueSortOrder; label: string }[] = [
   { field: "resolutionPercentage", order: "desc", label: "Resolution: most urgent" },
   { field: "resolutionPercentage", order: "asc", label: "Resolution: least urgent" },
+  { field: "acknowledgementPercentage", order: "desc", label: "Acknowledgement: most urgent" },
   { field: "created", order: "desc", label: "Newest" },
   { field: "created", order: "asc", label: "Oldest" },
   { field: "updated", order: "desc", label: "Recently updated" },
@@ -203,9 +204,9 @@ export default function IssuesPage() {
   const noResolution = tiersWithoutResolution(overview?.options.priorities);
 
   const title = bucket ? BUCKET_TITLES[bucket] : "Open issues";
-  const layout = useRowLayout();
+  const layout = useRowLayout("full");
   const searching = Boolean(params.get("q"));
-  // Below sm the filters collapse behind a button; below md the sort moves from the column headers to a select.
+  // Below sm the filters collapse behind a button; below lg the sort moves from the column headers to a select.
   const roomy = useBreakpointUp("sm");
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -250,7 +251,7 @@ export default function IssuesPage() {
         </Box>
       )}
 
-      {/* Below sm: the Filters toggle, with the sort select beside it (below md); Clear filters stays visible while collapsed. */}
+      {/* Below sm: the Filters toggle, with the sort select beside it (below lg); Clear filters stays visible while collapsed. */}
       {(!roomy || layout === "stacked") && (
         <Box sx={{ mb: 1.25, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1.25 }}>
           {!roomy && (
@@ -315,13 +316,12 @@ export default function IssuesPage() {
             <>
               <span role="columnheader">Issue</span>
               <SortHeaderCell label="Resolution" field="resolutionPercentage" sort={sort} order={order} onSort={handleSortClick} />
+              <SortHeaderCell label="Acknowledgement" field="acknowledgementPercentage" sort={sort} order={order} onSort={handleSortClick} />
               <span role="columnheader">Priority</span>
               <span role="columnheader">Product</span>
               <span role="columnheader">Status</span>
               <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} align="right" />
-              {layout === "wide" && (
-                <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
-              )}
+              <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
             </>
           }
         >

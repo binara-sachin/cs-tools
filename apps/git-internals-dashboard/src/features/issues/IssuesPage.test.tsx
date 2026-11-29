@@ -78,6 +78,20 @@ describe("IssuesPage", () => {
     expect(router.state.location.search).toContain(`sort=${field}`);
   });
 
+  it("clicking the Acknowledgement header sorts by acknowledgementPercentage, descending first", async () => {
+    const router = renderIssuesPage();
+    await settle();
+
+    act(() => {
+      fireEvent.click(screen.getAllByText("Acknowledgement").at(-1)!);
+    });
+    await settle();
+
+    expect(router.state.location.search).toBe("?sort=acknowledgementPercentage");
+    expect(callsTo("/items").at(-1)!.searchParams.get("sort")).toBe("acknowledgementPercentage");
+    expect(callsTo("/items").at(-1)!.searchParams.get("order")).toBe("desc");
+  });
+
   it("clicking the Resolution header, already the default sort, toggles it to ascending", async () => {
     const router = renderIssuesPage();
     await settle();
@@ -103,30 +117,29 @@ describe("IssuesPage", () => {
     expect(router.state.location.search).toBe("");
   });
 
-  it("offers sorting by Resolution, Created and Updated only, with Resolution as the active default", async () => {
+  it("offers sorting by Resolution, Acknowledgement, Created and Updated only, with Resolution as the active default", async () => {
     renderIssuesPage();
     await settle();
 
     const sortable = document.querySelectorAll("[aria-sort]");
-    expect([...sortable].map((el) => el.textContent)).toEqual(["Resolution", "Created", "Updated"]);
+    expect([...sortable].map((el) => el.textContent)).toEqual(["Resolution", "Acknowledgement", "Created", "Updated"]);
     expect(screen.getByText("Resolution").closest("[aria-sort]")?.getAttribute("aria-sort")).toBe("descending");
   });
 
-  it("shows the column headers Issue, Resolution, Priority, Product, Status, Created, Updated, in that order, with no Acknowledgement column and no Opened by", async () => {
+  it("shows the column headers Issue, Resolution, Acknowledgement, Priority, Product, Status, Created, Updated, in that order, with no Opened by", async () => {
     renderIssuesPage();
     await settle();
 
     // Product, Status, Priority and Resolution are also filter labels (or part of one), so a header is among the matches.
-    const labels = ["Issue", "Resolution", "Priority", "Product", "Status", "Created", "Updated"];
+    const labels = ["Issue", "Resolution", "Acknowledgement", "Priority", "Product", "Status", "Created", "Updated"];
     const headers = labels.map((label) => screen.getAllByText(label).at(-1)!);
     for (let i = 1; i < headers.length; i++) {
       expect(headers[i - 1].compareDocumentPosition(headers[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
-    expect(screen.queryByText("Acknowledgement")).toBeNull();
     expect(screen.queryByText("Opened by")).toBeNull();
   });
 
-  it("renders each item's row: title, product, tier label, status, and the resolution clock in hours with an ack marker", async () => {
+  it("renders each item's row: title, product, tier label, status, and the resolution clock in hours with the acknowledgement in its own column", async () => {
     renderIssuesPage();
     await settle();
 
@@ -139,8 +152,11 @@ describe("IssuesPage", () => {
     expect(screen.getByText("Waiting on product team")).toBeTruthy();
     expect(screen.getByText("Waiting on CS")).toBeTruthy();
     expect(screen.getByText("5h left")).toBeTruthy();
-    expect(screen.getByText("Ack overdue by 3h")).toBeTruthy();
-    expect(screen.getByText("Ack due in 6m")).toBeTruthy();
+    // Acknowledgement is its own column badge, with no marker under the resolution badge.
+    expect(screen.queryByText(/^Ack( due| overdue|:)/)).toBeNull();
+    expect(document.querySelectorAll('[data-clock="acknowledgement"]')).toHaveLength(makeItems(FIVE_TIERS).items.length);
+    expect(screen.getByText("Overdue by 3h")).toBeTruthy();
+    expect(screen.getByText("6m left")).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/\d+%/);
   });
 
@@ -399,18 +415,20 @@ describe("IssuesPage", () => {
       const table = screen.getByRole("table", { name: "Open issues" });
       expect(within(table).getAllByRole("rowgroup")).toHaveLength(2);
       const headers = within(table).getAllByRole("columnheader");
-      expect(headers.map((h) => h.textContent)).toEqual(["Issue", "Resolution", "Priority", "Product", "Status", "Created", "Updated"]);
-      expect(headers.filter((h) => h.hasAttribute("aria-sort")).map((h) => h.textContent)).toEqual(["Resolution", "Created", "Updated"]);
+      expect(headers.map((h) => h.textContent)).toEqual(["Issue", "Resolution", "Acknowledgement", "Priority", "Product", "Status", "Created", "Updated"]);
+      expect(headers.filter((h) => h.hasAttribute("aria-sort")).map((h) => h.textContent)).toEqual(["Resolution", "Acknowledgement", "Created", "Updated"]);
       expect(headers[1].getAttribute("aria-sort")).toBe("descending");
       expect(within(table).getAllByRole("row")).toHaveLength(1 + makeItems(FIVE_TIERS).items.length);
       expect(within(table).getAllByRole("link").map((l) => l.getAttribute("aria-label"))).toContain("#101 Fix the widget");
     });
 
-    it("between md and lg leaves out the Updated column", async () => {
-      setViewportWidth(1024);
+    it("below lg is a list of items with no column header row", async () => {
+      setViewportWidth(1000);
       renderIssuesPage();
       await settle();
-      expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Issue", "Resolution", "Priority", "Product", "Status", "Created"]);
+      expect(screen.getByRole("list", { name: "Open issues" })).toBeTruthy();
+      expect(screen.queryByRole("table")).toBeNull();
+      expect(screen.queryAllByRole("columnheader")).toHaveLength(0);
     });
 
     it("below md is a list of items with no column header row", async () => {
@@ -481,7 +499,7 @@ describe("IssuesPage", () => {
     });
   });
 
-  describe("the sort select below md", () => {
+  describe("the sort select below lg", () => {
     const chooseSort = (label: string) => {
       act(() => {
         fireEvent.mouseDown(screen.getByRole("combobox", { name: "Sort" }));
@@ -491,7 +509,7 @@ describe("IssuesPage", () => {
       });
     };
 
-    it("offers the five sort choices and writes the same sort and order URL state as the column headers", async () => {
+    it("offers the six sort choices and writes the same sort and order URL state as the column headers", async () => {
       setViewportWidth(390);
       const router = renderIssuesPage();
       await settle();
@@ -502,6 +520,7 @@ describe("IssuesPage", () => {
       expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
         "Resolution: most urgent",
         "Resolution: least urgent",
+        "Acknowledgement: most urgent",
         "Newest",
         "Oldest",
         "Recently updated",
@@ -529,7 +548,20 @@ describe("IssuesPage", () => {
       expect(screen.getByRole("combobox", { name: "Sort" }).textContent).toBe("Newest");
     });
 
-    it("is not rendered from md up", async () => {
+    it("is shown at 1000px, between md and lg, and offers Acknowledgement: most urgent", async () => {
+      setViewportWidth(1000);
+      const router = renderIssuesPage();
+      await settle();
+      act(() => {
+        fireEvent.mouseDown(screen.getByRole("combobox", { name: "Sort" }));
+      });
+      act(() => {
+        fireEvent.click(screen.getByRole("option", { name: "Acknowledgement: most urgent" }));
+      });
+      expect(router.state.location.search).toBe("?sort=acknowledgementPercentage");
+    });
+
+    it("is not rendered from lg up", async () => {
       renderIssuesPage();
       await settle();
       expect(screen.queryByRole("combobox", { name: "Sort" })).toBeNull();
