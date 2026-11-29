@@ -15,12 +15,13 @@
 // under the License.
 
 import { Box } from "@mui/material";
-import type { Item, SlaClock } from "@api/types";
+import type { Item } from "@api/types";
 import { RelativeTime } from "@components/RelativeTime";
+import { SlaBadge } from "@components/SlaBadge";
 import { productLabel } from "@lib/filters";
 import { gridTemplate, type IssueRowVariant } from "@lib/grid";
 import { tierLabel } from "@lib/palette";
-import { bucketColor, bucketLabel, fmtAge, prettifyStatus, tintOf } from "@lib/sla";
+import { ackMarker, bucketColor, fmtAge, prettifyStatus, slaDetail } from "@lib/sla";
 import { safeHttpUrl } from "@lib/url";
 
 const MONO = "var(--font-mono)";
@@ -28,30 +29,32 @@ const MONO = "var(--font-mono)";
 interface IssueTimelineRowProps {
   item: Item;
   variant?: IssueRowVariant;
+  /** The item's tier has no resolution SLA: the acknowledgement clock stands in the Resolution cell. */
+  ackOnly?: boolean;
 }
 
-/** One clock's state badge with its elapsed percentage. */
-function ClockCell({ item, clock }: { item: Item; clock: SlaClock }) {
-  const { bucket, sla } = item[clock];
-  const color = bucketColor(bucket);
-  const hasClock = bucket !== "none";
+/** The Resolution cell: the resolution state badge with its time, or for an acknowledgement-only tier the acknowledgement's. */
+function ResolutionCell({ item, ackOnly }: { item: Item; ackOnly: boolean }) {
   return (
-    <Box sx={{ display: "flex", alignItems: "center", gap: "10px", pr: 1.75 }} data-clock={clock}>
-      <Box component="span" sx={{ borderRadius: "6px", px: 1.25, py: "3px", fontSize: 11.5, fontWeight: 600, bgcolor: tintOf(color), color, whiteSpace: "nowrap" }}>
-        {bucketLabel(bucket, clock)}
-      </Box>
-      <Box component="span" sx={{ fontWeight: 600, lineHeight: 1, fontFamily: MONO, fontSize: 11.5, color: hasClock ? color : "var(--sla-fg3)" }}>
-        {hasClock ? `${Math.round(sla.percentage)}%` : "—"}
-      </Box>
+    <Box sx={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "2px", pr: 1.75 }} data-clock={ackOnly ? "acknowledgement" : "resolution"}>
+      {ackOnly ? (
+        <>
+          <SlaBadge standing={item.acknowledgement} clock="acknowledgement" />
+          <Box component="span" sx={{ fontSize: 10.5, color: "var(--sla-fg3)" }}>Ack SLA only</Box>
+        </>
+      ) : (
+        <SlaBadge standing={item.resolution} clock="resolution" />
+      )}
     </Box>
   );
 }
 
-/** One work item's row in a list: both SLA clocks side by side. */
-export function IssueTimelineRow({ item, variant = "compact" }: IssueTimelineRowProps) {
+/** One work item's row in a list: the resolution clock, with an acknowledgement marker only when that clock is overdue or at risk. */
+export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }: IssueTimelineRowProps) {
   const cols = gridTemplate(variant);
   const href = safeHttpUrl(item.htmlUrl);
   const linked = href !== "#";
+  const marker = ackMarker(item.acknowledgement);
 
   return (
     <Box sx={{ borderBottom: "1px solid var(--sla-border-soft)", "&:last-of-type": { borderBottom: "none" } }}>
@@ -68,15 +71,26 @@ export function IssueTimelineRow({ item, variant = "compact" }: IssueTimelineRow
           <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 13 }}>
             {item.title}
           </Box>
+          {marker && (
+            <Box
+              component="span"
+              title={slaDetail(item.acknowledgement.bucket, item.acknowledgement.sla) || undefined}
+              sx={{ flexShrink: 0, fontSize: 11, fontWeight: 600, color: bucketColor(item.acknowledgement.bucket) }}
+            >
+              {marker}
+            </Box>
+          )}
+        </Box>
+
+        <ResolutionCell item={item} ackOnly={ackOnly} />
+
+        {/* Priority */}
+        <Box component="span" sx={{ fontSize: 11, fontWeight: 600, color: "var(--sla-fg2)", fontFamily: MONO }}>
+          {item.priority == null ? "—" : tierLabel(item.priority)}
         </Box>
 
         {/* Product */}
         <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg2)" }}>{productLabel(item)}</Box>
-
-        {/* Pri */}
-        <Box component="span" sx={{ fontSize: 11, fontWeight: 600, color: "var(--sla-fg2)", fontFamily: MONO }}>
-          {item.priority == null ? "—" : tierLabel(item.priority)}
-        </Box>
 
         {/* Status */}
         <span>
@@ -84,9 +98,6 @@ export function IssueTimelineRow({ item, variant = "compact" }: IssueTimelineRow
             {prettifyStatus(item.status)}
           </Box>
         </span>
-
-        <ClockCell item={item} clock="acknowledgement" />
-        <ClockCell item={item} clock="resolution" />
 
         {/* Age (compact) / Created + Updated (full) */}
         {variant === "full" ? (

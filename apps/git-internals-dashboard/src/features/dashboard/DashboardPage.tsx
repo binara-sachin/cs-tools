@@ -17,7 +17,7 @@
 import { useNavigate, useSearchParams } from "react-router";
 import { Box, Skeleton } from "@mui/material";
 import { useOverview } from "@api/hooks";
-import type { ItemBucket, SlaBucket, SlaClock } from "@api/types";
+import type { ItemBucket, SlaClock } from "@api/types";
 import { ErrorState } from "@components/ErrorState";
 import { StaleDataAlert } from "@components/StaleDataAlert";
 import { errorMessage } from "@lib/apiError";
@@ -25,19 +25,16 @@ import { useReportFetchProgress } from "@lib/fetchProgress";
 import {
   CLOCK_BUCKETS_KEY,
   productFilterValue,
-  productLabel,
   SCOPE_BUCKETS,
   toFilterList,
   useClock,
   useGlobalFilters,
 } from "@lib/filters";
 import { makeTierColorOf, NEUTRAL_TIER_COLOR, NO_PRIORITY_LABEL } from "@lib/palette";
-import { SLA_CLOCK_LABEL } from "@lib/sla";
+import { AcknowledgementStrip } from "@components/AcknowledgementStrip";
 import { HeroCard } from "@components/HeroCard";
-import { ProjectCard } from "@components/ProjectCard";
-import { PriorityTierCard } from "@components/PriorityTierCard";
+import { ProductTable } from "@components/ProductTable";
 import { PriorityStateMatrix } from "@components/PriorityStateMatrix";
-import { Segmented } from "@components/Segmented";
 import { TimeseriesChart } from "@components/TimeseriesChart";
 import { VolumePanel } from "@components/VolumePanel";
 import { AttentionSet } from "@components/AttentionSet";
@@ -82,8 +79,6 @@ function buildDrillUrl(opts: DrillOptions, currentSearch: string): string {
 
 const sectionLabelSx = { px: "2px", fontSize: 11, fontWeight: 600, textTransform: "uppercase" as const, letterSpacing: "0.1em", color: "var(--sla-fg3)" };
 
-const heroGroupSx = { display: "grid", gap: 1.75, gridTemplateColumns: "1fr 1fr" };
-
 /** The SLA overview page: hero metrics, per-product/priority breakdowns, trends, and volume. */
 export default function DashboardPage() {
   const [params] = useSearchParams();
@@ -110,26 +105,16 @@ export default function DashboardPage() {
   if (isLoading || !overview) {
     return (
       <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
-        {/* Hero attention bar: two clock groups + the product-side tile */}
-        <Box sx={{ display: "grid", gap: "18px", gridTemplateColumns: { lg: "1fr 1fr .5fr" } }}>
-          <Skeleton variant="rounded" sx={{ height: 144, borderRadius: "16px" }} />
-          <Skeleton variant="rounded" sx={{ height: 144, borderRadius: "16px" }} />
-          <Skeleton variant="rounded" sx={{ height: 144, borderRadius: "16px" }} />
-        </Box>
-
-        {/* Per-product comparison */}
-        <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { md: "repeat(3, 1fr)" } }}>
+        {/* Hero: three tiles, then the acknowledgement strip */}
+        <Box sx={{ display: "grid", gap: "18px", gridTemplateColumns: { lg: "repeat(3, 1fr)" } }}>
           {[0, 1, 2].map((i) => (
-            <Skeleton key={i} variant="rounded" sx={{ height: 176, borderRadius: "14px" }} />
+            <Skeleton key={i} variant="rounded" sx={{ height: 104, borderRadius: "16px" }} />
           ))}
         </Box>
+        <Skeleton variant="rounded" sx={{ height: 40, borderRadius: "12px" }} />
 
-        {/* Priority breakdown */}
-        <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 1.75 }}>
-          {[0, 1, 2, 3].map((i) => (
-            <Skeleton key={i} variant="rounded" sx={{ height: 192, borderRadius: "16px" }} />
-          ))}
-        </Box>
+        {/* Needs attention */}
+        <Skeleton variant="rounded" sx={{ height: 420, borderRadius: "16px" }} />
 
         {/* Priority × SLA-state matrix + trend chart */}
         <Box sx={{ display: "grid", gap: "18px", gridTemplateColumns: { lg: ".92fr 1.08fr" } }}>
@@ -137,11 +122,11 @@ export default function DashboardPage() {
           <Skeleton variant="rounded" sx={{ height: 300, borderRadius: "16px" }} />
         </Box>
 
+        {/* Product breakdown */}
+        <Skeleton variant="rounded" sx={{ height: 160, borderRadius: "16px" }} />
+
         {/* New-issue volume */}
         <Skeleton variant="rounded" sx={{ height: 340, borderRadius: "16px" }} />
-
-        {/* Attention set */}
-        <Skeleton variant="rounded" sx={{ height: 420, borderRadius: "16px" }} />
       </Box>
     );
   }
@@ -149,16 +134,12 @@ export default function DashboardPage() {
   const tiers = overview.options.priorities;
   const colorOf = makeTierColorOf(tiers);
   const allClear = CLOCKS.every((c) => overview.hero.violated[c].n + overview.hero.atRisk[c].n === 0);
-  const worst = overview.byProduct.find((p) => p.worst);
   const volMax = Math.max(1, ...overview.volume.flatMap((v) => v.weeks.map((w) => w.total)));
   const hasUnprioritisedVolume = overview.volume.some((v) => v.weeks.some((w) => w.byPriority.some((b) => b.priority == null && b.n > 0)));
   const volumeLegend = [
     ...tiers.map((t) => ({ key: t.priority, label: t.priority, color: colorOf(t.priority) })),
     ...(hasUnprioritisedVolume ? [{ key: "none", label: NO_PRIORITY_LABEL, color: NEUTRAL_TIER_COLOR }] : []),
   ];
-  // The tier cards: one per tier in the API's tier list (as in the matrix and
-  // the volume legend), with that tier's counts when the API returned a row.
-  const tierCards = tiers.map((tier) => ({ tier, row: overview.byPriority.find((r) => r.priority === tier.priority) }));
 
   return (
     <Box aria-busy={isPlaceholderData}>
@@ -179,119 +160,82 @@ export default function DashboardPage() {
         </Box>
       )}
 
-      {/* Hero attention bar */}
-      <Box component="section" sx={{ mb: "26px", display: "grid", gap: 1.75, gridTemplateColumns: { lg: "1fr 1fr .5fr" } }}>
-        {CLOCKS.map((c) => (
-          <Box key={c} role="group" aria-label={`${SLA_CLOCK_LABEL[c]} SLA`}>
-            <Box sx={{ ...sectionLabelSx, mb: 1 }}>{SLA_CLOCK_LABEL[c]} SLA</Box>
-            <Box sx={heroGroupSx}>
-              <HeroCard
-                label="Violated"
-                drillTitle={`View violated ${c} issues`}
-                n={overview.hero.violated[c].n}
-                delta={overview.hero.violated[c].delta}
-                spark={overview.hero.violated[c].spark}
-                accent="var(--sla-violated)"
-                onClick={() => drill({ bucket: "violated", clock: c })}
-              />
-              <HeroCard
-                label="At risk"
-                drillTitle={`View at risk ${c} issues`}
-                n={overview.hero.atRisk[c].n}
-                delta={overview.hero.atRisk[c].delta}
-                spark={overview.hero.atRisk[c].spark}
-                accent="var(--sla-at-risk)"
-                onClick={() => drill({ bucket: "atRisk", clock: c })}
-              />
-            </Box>
-          </Box>
-        ))}
-        <Box>
-          <Box sx={{ ...sectionLabelSx, mb: 1 }}>&nbsp;</Box>
-          <HeroCard
-            label="On product side"
-            n={overview.hero.productSide.n}
-            delta={overview.hero.productSide.delta}
-            spark={overview.hero.productSide.spark}
-            accent="var(--sla-primary)"
-            neutralDelta
-            onClick={() => drill({ bucket: "productSide" })}
-          />
-        </Box>
-      </Box>
-
-      {/* Per-product comparison */}
-      <Box component="section" sx={{ mb: "30px" }}>
-        <Box sx={{ mb: 1.5, display: "flex", alignItems: "baseline", justifyContent: "space-between" }}>
-          <Box sx={sectionLabelSx}>SLA load by product</Box>
-          {worst && (
-            <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg3)" }}>
-              Needs attention: <Box component="b" sx={{ color: "var(--sla-violated)" }}>{productLabel(worst)}</Box>
-            </Box>
-          )}
-        </Box>
-        <Box sx={{ display: "grid", gap: 2, gridTemplateColumns: { md: "repeat(3, 1fr)" } }}>
-          {overview.byProduct.map((p) => {
-            const value = productFilterValue(p);
-            return (
-              <ProjectCard
-                key={`${p.owner}/${p.repository}`}
-                product={p}
-                focused={product === value}
-                dim={!!product && product !== value}
-                onFocus={() => setFilter("products", product === value ? "" : value)}
-                onDrill={(target) => drill({ product: value, ...target })}
-              />
-            );
-          })}
-        </Box>
-      </Box>
-
-      {/* Priority breakdown */}
-      <Box component="section" sx={{ mb: "14px" }}>
-        <Box sx={{ ...sectionLabelSx, mb: 1.25 }}>SLA load by priority</Box>
-        <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 1.75 }}>
-          {tierCards.map(({ row, tier }) => (
-            <PriorityTierCard
-              key={tier.priority}
-              tier={tier}
-              row={row}
-              color={colorOf(tier.priority)}
-              focused={priority === tier.priority}
-              dim={!!priority && priority !== tier.priority}
-              onFocusToggle={() => setFilter("priorities", priority === tier.priority ? "" : tier.priority)}
-              onDrill={(bucket: SlaBucket, c: SlaClock) => drill({ priority: tier.priority, bucket, clock: c })}
-            />
-          ))}
-        </Box>
-      </Box>
-
-      {/* Clock switch, shared by the matrix and the trend chart */}
-      <Box sx={{ mb: 1.25, display: "flex", alignItems: "center", gap: 1.5 }}>
-        <Box sx={sectionLabelSx}>SLA clock</Box>
-        <Segmented
-          ariaLabel="SLA clock"
-          options={CLOCKS.map((c) => ({ value: c, label: SLA_CLOCK_LABEL[c] }))}
-          value={clock}
-          onChange={setClock}
+      {/* Hero: Resolution is the main subject; the product side is the third tile */}
+      <Box component="section" aria-label="Resolution SLA" sx={{ mb: "14px", display: "grid", gap: 1.75, gridTemplateColumns: { md: "repeat(3, 1fr)" } }}>
+        <HeroCard
+          label="Resolution violated"
+          drillTitle="View violated resolution issues"
+          n={overview.hero.violated.resolution.n}
+          delta={overview.hero.violated.resolution.delta}
+          spark={overview.hero.violated.resolution.spark}
+          accent="var(--sla-violated)"
+          onClick={() => drill({ bucket: "violated", clock: "resolution" })}
+        />
+        <HeroCard
+          label="Resolution at risk"
+          drillTitle="View at risk resolution issues"
+          n={overview.hero.atRisk.resolution.n}
+          delta={overview.hero.atRisk.resolution.delta}
+          spark={overview.hero.atRisk.resolution.spark}
+          accent="var(--sla-at-risk)"
+          onClick={() => drill({ bucket: "atRisk", clock: "resolution" })}
+        />
+        <HeroCard
+          label="On product side"
+          n={overview.hero.productSide.n}
+          delta={overview.hero.productSide.delta}
+          spark={overview.hero.productSide.spark}
+          accent="var(--sla-primary)"
+          neutralDelta
+          onClick={() => drill({ bucket: "productSide" })}
         />
       </Box>
 
-      {/* Matrix + trend */}
+      {/* Acknowledgement: a secondary signal */}
+      <Box sx={{ mb: "18px" }}>
+        <AcknowledgementStrip
+          overdue={overview.hero.violated.acknowledgement.n}
+          dueSoon={overview.hero.atRisk.acknowledgement.n}
+          onDrill={(bucket) => drill({ bucket, clock: "acknowledgement" })}
+        />
+      </Box>
+
+      {/* Needs attention */}
+      <Box component="section" sx={{ mb: "22px" }}>
+        <AttentionSet tiers={tiers} products={toFilterList(product)} priorities={toFilterList(priority)} />
+      </Box>
+
+      {/* Matrix + trend. The matrix is by design not narrowed by the header
+          Priority filter, so its drills do not apply it either (priority:
+          null clears it); the header Product filter narrows it, so that one
+          is carried. */}
       <Box component="section" sx={{ mb: "22px", display: "grid", gap: "18px", gridTemplateColumns: { lg: ".92fr 1.08fr" } }}>
         <PriorityStateMatrix
           tiers={tiers}
           rows={overview.byPriority}
-          clock={clock}
           colorOf={colorOf}
-          onDrill={(bucket, pValue) => drill({ bucket, clock, priority: pValue })}
+          activePriority={priority}
+          onDrill={(bucket, pValue) => drill({ bucket, clock: "resolution", priority: pValue ?? null })}
+          onAckDrill={(bucket, pValue) => drill({ bucket, clock: "acknowledgement", priority: pValue })}
         />
         <TimeseriesChart
           products={toFilterList(product)}
           clock={clock}
+          onClockChange={setClock}
           colorOf={colorOf}
           activePriority={priority}
           onPriorityFilter={(value) => setFilter("priorities", value)}
+        />
+      </Box>
+
+      {/* Product breakdown */}
+      <Box component="section" sx={{ mb: "22px" }}>
+        <Box sx={{ ...sectionLabelSx, mb: 1 }}>Product breakdown</Box>
+        <ProductTable
+          products={overview.byProduct}
+          activeProduct={product}
+          onFocus={(value) => setFilter("products", product === value ? "" : value)}
+          onDrill={(value, target) => drill({ product: value, ...target })}
         />
       </Box>
 
@@ -325,9 +269,6 @@ export default function DashboardPage() {
           </Box>
         </Box>
       )}
-
-      {/* Attention set */}
-      <AttentionSet products={toFilterList(product)} priorities={toFilterList(priority)} />
 
       {/* Footer */}
       <Box sx={{ mt: 3, textAlign: "center", fontSize: 11.5, color: "var(--sla-no-sla)" }}>

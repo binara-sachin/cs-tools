@@ -1,0 +1,83 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import { Box } from "@mui/material";
+import type { SlaBucket } from "@api/types";
+import { acrylicSurfaceSx } from "@lib/surfaces";
+
+const MONO = "var(--font-mono)";
+
+interface AcknowledgementStripProps {
+  overdue: number;
+  dueSoon: number;
+  onDrill: (bucket: Extract<SlaBucket, "violated" | "atRisk">) => void;
+}
+
+/** One count of the strip: a drill button, or plain muted text at zero. */
+function StripCount({ n, label, color, onClick }: { n: number; label: string; color: string; onClick: () => void }) {
+  if (n === 0) {
+    return (
+      <Box component="span" sx={{ fontSize: 13, color: "var(--sla-fg3)" }}>
+        0 {label}
+      </Box>
+    );
+  }
+  return (
+    <Box
+      component="button"
+      type="button"
+      onClick={onClick}
+      sx={{ background: "none", border: "none", p: 0, font: "inherit", fontSize: 13, fontWeight: 600, color, cursor: "pointer", "&:hover": { textDecoration: "underline" }, "&:focus-visible": { outline: "2px solid var(--sla-primary)", outlineOffset: 2, borderRadius: "4px" } }}
+    >
+      <Box component="span" sx={{ fontFamily: MONO }}>{n}</Box> {label}
+    </Box>
+  );
+}
+
+/** The secondary acknowledgement signal under the hero: prominent only when something is overdue or about to be. */
+export function AcknowledgementStrip({ overdue, dueSoon, onDrill }: AcknowledgementStripProps) {
+  const quiet = overdue + dueSoon === 0;
+  const accent = overdue > 0 ? "var(--sla-violated)" : "var(--sla-at-risk)";
+  return (
+    <Box
+      component="section"
+      aria-label="Acknowledgement"
+      sx={{
+        ...acrylicSurfaceSx,
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: "14px",
+        borderRadius: "12px",
+        px: "18px",
+        py: "9px",
+        fontSize: 13,
+        border: `1px solid ${quiet ? "var(--sla-border)" : `color-mix(in srgb, ${accent} 35%, transparent)`}`,
+        ...(!quiet && { bgcolor: overdue > 0 ? "var(--sla-violated-tint)" : "var(--sla-at-risk-tint)" }),
+      }}
+    >
+      {quiet ? (
+        <Box component="span" sx={{ color: "var(--sla-fg3)" }}>All open issues acknowledged on time</Box>
+      ) : (
+        <>
+          <Box component="span" sx={{ fontWeight: 600, color: "var(--sla-fg2)" }}>Awaiting acknowledgement:</Box>
+          <StripCount n={overdue} label="overdue" color="var(--sla-violated)" onClick={() => onDrill("violated")} />
+          <StripCount n={dueSoon} label="due soon" color="var(--sla-at-risk)" onClick={() => onDrill("atRisk")} />
+        </>
+      )}
+    </Box>
+  );
+}

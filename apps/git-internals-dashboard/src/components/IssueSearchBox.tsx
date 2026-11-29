@@ -28,7 +28,14 @@ import { Box } from "@mui/material";
 export function IssueSearchBox() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
-  const [qInput, setQInput] = useState(params.get("q") ?? "");
+  const urlQ = params.get("q") ?? "";
+  const [qInput, setQInput] = useState(urlQ);
+  // The URL's search changed elsewhere (e.g. Clear filters): show it.
+  const [seenUrlQ, setSeenUrlQ] = useState(urlQ);
+  if (urlQ !== seenUrlQ) {
+    setSeenUrlQ(urlQ);
+    setQInput(urlQ);
+  }
 
   useEffect(() => {
     const t = setTimeout(() => {

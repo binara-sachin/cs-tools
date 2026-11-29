@@ -15,7 +15,7 @@
 // under the License.
 
 import { describe, expect, it } from "vitest";
-import { formatAbsoluteTimestamp, formatRelativeTime } from "./time";
+import { formatAbsoluteTimestamp, formatRelativeTime, formatShortDate } from "./time";
 
 const NOW = Date.parse("2026-01-01T12:00:00Z");
 
@@ -83,5 +83,18 @@ describe("formatAbsoluteTimestamp", () => {
     expect(formatAbsoluteTimestamp(undefined)).toBeNull();
     expect(formatAbsoluteTimestamp("")).toBeNull();
     expect(formatAbsoluteTimestamp("not-a-date")).toBeNull();
+  });
+});
+
+describe("formatShortDate", () => {
+  it("formats a calendar date or a timestamp as a short UTC month and day", () => {
+    expect(formatShortDate("2026-11-01")).toBe("Nov 1");
+    expect(formatShortDate("2026-11-26T23:30:00Z")).toBe("Nov 26");
+  });
+
+  it("returns a dash for null, empty, or unparseable input", () => {
+    expect(formatShortDate(null)).toBe("—");
+    expect(formatShortDate("")).toBe("—");
+    expect(formatShortDate("not-a-date")).toBe("—");
   });
 });

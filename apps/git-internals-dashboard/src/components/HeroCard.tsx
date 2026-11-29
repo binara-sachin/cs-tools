@@ -21,8 +21,8 @@ import { acrylicSurfaceSx } from "@lib/surfaces";
 const MONO = "var(--font-mono)";
 
 interface HeroCardProps {
-  label: string; // "Violated" | "At risk" | "On product side"
-  /** Tooltip of the clickable count, e.g. "View violated acknowledgement issues". */
+  label: string; // e.g. "Resolution violated"
+  /** Tooltip of the clickable tile, e.g. "View violated resolution issues". */
   drillTitle?: string;
   /** A count where up is not bad (e.g. on product side): the delta takes a neutral colour. */
   neutralDelta?: boolean;
@@ -51,7 +51,7 @@ function Delta({ delta, neutral }: { delta: number; neutral?: boolean }) {
   );
 }
 
-/** One hero-bar stat tile: a big number, its spark line, and yesterday's delta. */
+/** One hero-bar stat tile: a big number, its spark line, and yesterday's delta. With onClick the whole tile is the button. */
 export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, accent, onClick }: HeroCardProps) {
   const isZero = n === 0;
   const numColor = isZero ? "var(--sla-ok)" : accent;
@@ -59,42 +59,39 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
 
   return (
     <Box
+      component={onClick ? "button" : "div"}
+      type={onClick ? "button" : undefined}
+      onClick={onClick}
+      title={onClick ? (drillTitle ?? `View ${label.toLowerCase()} issues`) : undefined}
       sx={{
         ...acrylicSurfaceSx,
+        display: "block",
+        width: "100%",
+        font: "inherit",
+        color: "inherit",
+        textAlign: "left",
         borderRadius: "16px",
         border: "1px solid var(--sla-border)",
-        p: "18px",
+        p: "12px 16px",
         boxShadow: "0 1px 2px rgba(17,24,39,.04)",
         borderTopWidth: 3,
         borderTopColor: topBorder,
         borderTopStyle: "solid",
+        ...(onClick && {
+          cursor: "pointer",
+          transition: "box-shadow 0.15s",
+          "&:hover": { boxShadow: "0 2px 8px rgba(17,24,39,.12)" },
+          "&:focus-visible": { outline: "2px solid var(--sla-primary)", outlineOffset: 2 },
+        }),
       }}
     >
-      <Box component="span" sx={{ whiteSpace: "nowrap", fontSize: 13, fontWeight: 600, color: "var(--sla-fg2)" }}>
+      <Box component="span" sx={{ display: "block", whiteSpace: "nowrap", fontSize: 13, fontWeight: 600, color: "var(--sla-fg2)" }}>
         {label}
       </Box>
 
-      <Box sx={{ mt: 1, display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
-        <Box sx={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
-          <Box
-            component={onClick ? "button" : "span"}
-            type={onClick ? "button" : undefined}
-            onClick={onClick}
-            title={onClick ? (drillTitle ?? `View ${label.toLowerCase()} issues`) : undefined}
-            sx={{
-              lineHeight: 0.9,
-              letterSpacing: "-0.02em",
-              transition: "opacity 0.15s",
-              fontFamily: MONO,
-              fontSize: 52,
-              fontWeight: 600,
-              color: numColor,
-              background: "none",
-              border: "none",
-              p: 0,
-              ...(onClick && { cursor: "pointer", "&:hover": { opacity: 0.6 } }),
-            }}
-          >
+      <Box component="span" sx={{ mt: 0.5, display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
+        <Box component="span" sx={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
+          <Box component="span" sx={{ lineHeight: 0.9, letterSpacing: "-0.02em", fontFamily: MONO, fontSize: 40, fontWeight: 600, color: numColor }}>
             {n}
           </Box>
           {isZero && (
@@ -109,7 +106,7 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
         <SparkLine points={spark} color={numColor} />
       </Box>
 
-      <Box sx={{ mt: 1, display: "flex", alignItems: "center", gap: 0.75, fontSize: 12, color: "var(--sla-fg3)" }}>
+      <Box component="span" sx={{ mt: 0.75, display: "flex", alignItems: "center", gap: 0.75, fontSize: 12, color: "var(--sla-fg3)" }}>
         <Delta delta={delta} neutral={neutralDelta} />
         <span>vs. yesterday</span>
       </Box>

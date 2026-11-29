@@ -14,20 +14,31 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { Chip } from "@mui/material";
-import { badgeSx, bucketLabel } from "@lib/sla";
-import type { SlaClock } from "@api/types";
+import { Box, Chip } from "@mui/material";
+import type { ClockStanding, SlaClock } from "@api/types";
+import { badgeSx, bucketColor, bucketLabel, fmtSlaTime, slaDetail } from "@lib/sla";
 
-/** A colored chip for a clock's SLA bucket, or an em dash for none. */
-export function SlaBadge({ bucket, clock }: { bucket: string | null | undefined; clock: SlaClock }) {
-  if (!bucket) return <span style={{ color: "var(--sla-fg3)" }}>—</span>;
+const MONO = "var(--font-mono)";
+
+/** A clock's state badge with its time text in SLA hours ("Overdue by 36h"); the percentage and budget are in its tooltip. An em dash when there is no standing. */
+export function SlaBadge({ standing, clock }: { standing: ClockStanding | null | undefined; clock: SlaClock }) {
+  if (!standing) return <span style={{ color: "var(--sla-fg3)" }}>—</span>;
+  const { bucket, sla } = standing;
   const sx = badgeSx(bucket);
+  const time = fmtSlaTime(bucket, sla);
   return (
-    <Chip
-      label={bucketLabel(bucket, clock)}
-      variant="outlined"
-      size="small"
-      sx={{ fontWeight: 500, borderColor: sx.borderColor, backgroundColor: sx.backgroundColor, color: sx.color }}
-    />
+    <Box component="span" title={slaDetail(bucket, sla) || undefined} sx={{ display: "inline-flex", alignItems: "center", gap: "8px", whiteSpace: "nowrap" }}>
+      <Chip
+        label={bucketLabel(bucket, clock)}
+        variant="outlined"
+        size="small"
+        sx={{ fontWeight: 500, borderColor: sx.borderColor, backgroundColor: sx.backgroundColor, color: sx.color }}
+      />
+      {time && (
+        <Box component="span" sx={{ fontFamily: MONO, fontSize: 11.5, fontWeight: 600, color: bucketColor(bucket) }}>
+          {time}
+        </Box>
+      )}
+    </Box>
   );
 }

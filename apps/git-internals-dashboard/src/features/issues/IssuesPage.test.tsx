@@ -15,10 +15,10 @@
 // under the License.
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FIVE_TIERS, fetchMockFor } from "@/testing/fixtures";
+import { FIVE_TIERS, fetchMockFor, makeItems } from "@/testing/fixtures";
 import IssuesPage from "./IssuesPage";
 
 /** Renders IssuesPage under a fresh QueryClient and a memory router at /issues. */
@@ -66,8 +66,6 @@ describe("IssuesPage", () => {
   it.each([
     ["Created", "created"],
     ["Updated", "updated"],
-    ["Acknowledgement", "acknowledgementPercentage"],
-    ["Resolution", "resolutionPercentage"],
   ])("clicking the sortable %s column header sets sort=%s", async (label, field) => {
     const router = renderIssuesPage();
     await settle();
@@ -79,40 +77,79 @@ describe("IssuesPage", () => {
     expect(router.state.location.search).toContain(`sort=${field}`);
   });
 
-  it("sorts by slaPercentage descending by default, without sort or order in the URL", async () => {
+  it("clicking the Resolution header, already the default sort, toggles it to ascending", async () => {
+    const router = renderIssuesPage();
+    await settle();
+
+    act(() => {
+      fireEvent.click(screen.getByText("Resolution"));
+    });
+
+    await settle();
+
+    expect(router.state.location.search).toBe("?order=asc");
+    expect(callsTo("/items").at(-1)!.searchParams.get("sort")).toBe("resolutionPercentage");
+    expect(callsTo("/items").at(-1)!.searchParams.get("order")).toBe("asc");
+  });
+
+  it("sorts by resolutionPercentage descending by default, without sort or order in the URL", async () => {
     const router = renderIssuesPage();
     await settle();
 
     const items = callsTo("/items")[0];
-    expect(items.searchParams.get("sort")).toBe("slaPercentage");
+    expect(items.searchParams.get("sort")).toBe("resolutionPercentage");
     expect(items.searchParams.get("order")).toBe("desc");
     expect(router.state.location.search).toBe("");
   });
 
-  it("shows the column headers Issue, Product, Pri, Status, Acknowledgement, Resolution, Created, Updated and no Opened by", async () => {
+  it("offers sorting by Resolution, Created and Updated only, with Resolution as the active default", async () => {
     renderIssuesPage();
     await settle();
 
-    // Product and Status are also filter labels, so a header is only known to be among the matches.
-    for (const label of ["Issue", "Product", "Pri", "Status", "Acknowledgement", "Resolution", "Created", "Updated"]) {
-      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    const sortable = document.querySelectorAll("[aria-sort]");
+    expect([...sortable].map((el) => el.textContent)).toEqual(["Resolution", "Created", "Updated"]);
+    expect(screen.getByText("Resolution").closest("[aria-sort]")?.getAttribute("aria-sort")).toBe("descending");
+  });
+
+  it("shows the column headers Issue, Resolution, Priority, Product, Status, Created, Updated, in that order, with no Acknowledgement column and no Opened by", async () => {
+    renderIssuesPage();
+    await settle();
+
+    // Product, Status, Priority and Resolution are also filter labels (or part of one), so a header is among the matches.
+    const labels = ["Issue", "Resolution", "Priority", "Product", "Status", "Created", "Updated"];
+    const headers = labels.map((label) => screen.getAllByText(label).at(-1)!);
+    for (let i = 1; i < headers.length; i++) {
+      expect(headers[i - 1].compareDocumentPosition(headers[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
+    expect(screen.queryByText("Acknowledgement")).toBeNull();
     expect(screen.queryByText("Opened by")).toBeNull();
   });
 
-  it("renders each item's row: title, product, tier label, status, and both clocks", async () => {
+  it("renders each item's row: title, product, tier label, status, and the resolution clock in hours with an ack marker", async () => {
     renderIssuesPage();
     await settle();
 
     expect(screen.getByText("Fix the widget")).toBeTruthy();
     expect(screen.getByText("Untitled thing")).toBeTruthy();
-    expect(screen.getByText("Alpha")).toBeTruthy();
+    expect(screen.getAllByText("Alpha")).toHaveLength(2);
     expect(screen.getByText("org/gamma")).toBeTruthy();
     // The first item is at the last tier.
     expect(screen.getByText("P4")).toBeTruthy();
-    expect(screen.getByText("Waiting On Product Team")).toBeTruthy();
-    expect(screen.getByText("130%")).toBeTruthy();
-    expect(screen.getByText("80%")).toBeTruthy();
+    expect(screen.getByText("Waiting on product team")).toBeTruthy();
+    expect(screen.getByText("Waiting on CS")).toBeTruthy();
+    expect(screen.getByText("5h left")).toBeTruthy();
+    expect(screen.getByText("Ack overdue by 3h")).toBeTruthy();
+    expect(screen.getByText("Ack due in 6m")).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/\d+%/);
+  });
+
+  it("shows 'Ack SLA only' for an item whose tier has no resolution SLA, taking the tier from the overview's options", async () => {
+    renderIssuesPage();
+    await settle();
+
+    expect(screen.getAllByText("Ack SLA only")).toHaveLength(1);
+    // The unprioritised item has no resolution SLA either, but no tier to say so.
+    expect(screen.getAllByText("No SLA")).toHaveLength(1);
   });
 
   it("talks only to the overview and items routes", async () => {
@@ -133,10 +170,10 @@ describe("IssuesPage", () => {
       "filter-products",
       "filter-priorities",
       "filter-statuses",
-      "filter-acknowledgementBuckets",
       "filter-resolutionBuckets",
+      "filter-acknowledgementBuckets",
     ]);
-    for (const label of ["Product", "Priority", "Status", "Acknowledgement SLA", "Resolution SLA"]) {
+    for (const label of ["Product", "Priority", "Status", "Resolution SLA", "Acknowledgement SLA"]) {
       expect(screen.getByLabelText(label)).toBeTruthy();
     }
     expect(screen.queryByLabelText("ABT Team")).toBeNull();
@@ -173,12 +210,12 @@ describe("IssuesPage", () => {
     act(() => {
       fireEvent.mouseDown(screen.getByLabelText("Status"));
     });
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Open", "Waiting On Cs", "Waiting On Product Team"]);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Open", "Waiting on CS", "Waiting on product team"]);
     act(() => {
       fireEvent.click(screen.getByRole("option", { name: "Open" }));
     });
     act(() => {
-      fireEvent.click(screen.getByRole("option", { name: "Waiting On Cs" }));
+      fireEvent.click(screen.getByRole("option", { name: "Waiting on CS" }));
     });
 
     expect(new URLSearchParams(router.state.location.search).getAll("statuses")).toEqual(["OPEN", "WAITING_ON_CS"]);
@@ -209,7 +246,7 @@ describe("IssuesPage", () => {
     expect(items.searchParams.getAll("acknowledgementBuckets")).toEqual(["violated", "atRisk"]);
     expect(items.searchParams.getAll("resolutionBuckets")).toEqual(["paused"]);
     // An SLA bucket has a dropdown, so it never shows a scope chip.
-    expect(document.querySelector(".MuiChip-root")).toBeNull();
+    expect(document.querySelector(".MuiChip-deleteIcon")).toBeNull();
     expect(router.state.location.search).toContain("resolutionBuckets=paused");
   });
 
@@ -236,6 +273,25 @@ describe("IssuesPage", () => {
     expect(search).not.toContain("bucket=");
   });
 
+  it("counts the search in 'Clear filters (n)' and clears it too", async () => {
+    const router = renderIssuesPage(["/issues?statuses=OPEN&q=12"]);
+    await settle();
+
+    // 1 dropdown with a selection + 1 for the search = 2.
+    act(() => {
+      fireEvent.click(screen.getByText("Clear filters (2)"));
+    });
+
+    expect(router.state.location.search).toBe("");
+  });
+
+  it("shows 'Clear filters (1)' for a search alone", async () => {
+    renderIssuesPage(["/issues?q=12"]);
+    await settle();
+
+    expect(screen.getByText("Clear filters (1)")).toBeTruthy();
+  });
+
   it.each([
     ["productSide", "On product side"],
     ["attention", "Needs attention"],
@@ -258,7 +314,57 @@ describe("IssuesPage", () => {
     await settle();
 
     expect(callsTo("/items").at(-1)!.searchParams.has("bucket")).toBe(false);
-    expect(document.querySelector(".MuiChip-root")).toBeNull();
+    expect(document.querySelector(".MuiChip-deleteIcon")).toBeNull();
+  });
+
+  describe("the match count and the empty state", () => {
+    const withItems = (items: unknown[], total: number) => {
+      const base = fetchMockFor(FIVE_TIERS);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: RequestInfo | URL) =>
+          new URL(String(input)).pathname.endsWith("/items")
+            ? Promise.resolve(new Response(JSON.stringify({ items, total, limit: 10, offset: 0 }), { status: 200, headers: { "Content-Type": "application/json" } }))
+            : base(input),
+        ),
+      );
+    };
+
+    it("says 'matching open issues' for several and 'matching open issue' for exactly one", async () => {
+      renderIssuesPage();
+      await settle();
+      expect(screen.getByText(/matching open issues ·/)).toBeTruthy();
+      cleanup();
+
+      withItems(makeItems(FIVE_TIERS).items.slice(0, 1), 1);
+      renderIssuesPage();
+      await settle();
+      expect(screen.getByText(/matching open issue ·/)).toBeTruthy();
+      expect(screen.queryByText(/matching open issues/)).toBeNull();
+    });
+
+    it("shows a neutral empty state without a success tick, and a Clear filters button when a filter is active", async () => {
+      withItems([], 0);
+      const router = renderIssuesPage(["/issues?statuses=OPEN"]);
+      await settle();
+
+      expect(screen.getByText("No issues match these filters")).toBeTruthy();
+      expect(screen.queryByText("✓")).toBeNull();
+      expect(screen.queryByText("No matching issues")).toBeNull();
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+      });
+      expect(router.state.location.search).toBe("");
+    });
+
+    it("offers no Clear filters button in the empty state when no filter is active", async () => {
+      withItems([], 0);
+      renderIssuesPage();
+      await settle();
+
+      expect(screen.getByText("No issues match these filters")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Clear filters/ })).toBeNull();
+    });
   });
 
   describe("paging from the URL", () => {
@@ -281,12 +387,12 @@ describe("IssuesPage", () => {
     });
 
     it("moves to the last page when the total shrinks below the current page, instead of showing no matches", async () => {
-      // The fixture's total is 2, so page 3 (offset 30) is past the end.
+      // The fixture's total is 3, so page 3 (offset 30) is past the end.
       const router = renderIssuesPage(["/issues?page=3"]);
       await settle();
 
       expect(router.state.location.search).not.toContain("page=");
-      expect(screen.queryByText("No matching issues")).toBeNull();
+      expect(screen.queryByText("No issues match these filters")).toBeNull();
       expect(screen.getByText("Fix the widget")).toBeTruthy();
     });
   });

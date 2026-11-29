@@ -85,4 +85,16 @@ describe("IssueSearchBox", () => {
 
     expect(router.state.location.search).not.toContain("q=");
   });
+
+  it("empties the input when the URL's q is cleared elsewhere, such as by Clear filters", async () => {
+    const router = renderSearchBox(["/issues?q=42"]);
+    const input = screen.getByPlaceholderText("Search by issue #…") as HTMLInputElement;
+    expect(input.value).toBe("42");
+
+    await act(async () => {
+      await router.navigate("/issues");
+    });
+
+    expect(input.value).toBe("");
+  });
 });

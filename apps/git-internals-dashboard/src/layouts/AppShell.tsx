@@ -133,7 +133,7 @@ function AppShellContent({ children }: { children?: ReactNode }) {
             <Box>
               <Box sx={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em" }}>Git Internals Dashboard</Box>
               <Box sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>
-                For GitHub issues Opened by CS Team
+                Product issues raised by CS: SLA status
               </Box>
             </Box>
           </Box>

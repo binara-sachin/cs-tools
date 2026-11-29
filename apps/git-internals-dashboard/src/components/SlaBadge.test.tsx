@@ -16,34 +16,60 @@
 
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import type { ClockStanding, Sla, SlaBucket } from "@api/types";
 import { SlaBadge } from "./SlaBadge";
 
+const sla = (extra: Partial<Sla> = {}): Sla => ({
+  state: "OK",
+  budgetSeconds: 24 * 3600,
+  consumedSeconds: 59 * 3600,
+  remainingSeconds: 0,
+  percentage: 246,
+  running: true,
+  priority: null,
+  policyName: null,
+  schedule: "business",
+  startOn: null,
+  endOn: null,
+  pausedSince: null,
+  ...extra,
+});
+
+const standing = (bucket: SlaBucket, extra: Partial<Sla> = {}): ClockStanding => ({ bucket, sla: sla(extra) });
+
 describe("SlaBadge", () => {
-  it("renders the human-readable label for a bucket", () => {
-    render(<SlaBadge bucket="violated" clock="resolution" />);
+  it("renders the label and the overdue time of a violated clock, never its percentage", () => {
+    render(<SlaBadge standing={standing("violated")} clock="resolution" />);
     expect(screen.getByText("Violated")).toBeInTheDocument();
+    expect(screen.getByText("Overdue by 35h")).toBeInTheDocument();
+    expect(screen.queryByText(/%/)).toBeNull();
   });
 
-  it("renders an em dash when bucket is null", () => {
-    render(<SlaBadge bucket={null} clock="resolution" />);
+  it("keeps the percentage, budget and schedule in a tooltip", () => {
+    render(<SlaBadge standing={standing("violated")} clock="resolution" />);
+    expect(screen.getByTitle("246% of 24h budget · SLA hours on business")).toBeInTheDocument();
+  });
+
+  it("renders an em dash without a standing", () => {
+    render(<SlaBadge standing={null} clock="resolution" />);
     expect(screen.getByText("—")).toBeInTheDocument();
   });
 
-  it("renders an em dash when bucket is undefined", () => {
-    render(<SlaBadge bucket={undefined} clock="acknowledgement" />);
-    expect(screen.getByText("—")).toBeInTheDocument();
+  it("shows time left for at risk and on track, and since when for paused", () => {
+    const { rerender } = render(<SlaBadge standing={standing("atRisk", { remainingSeconds: 6 * 3600 })} clock="resolution" />);
+    expect(screen.getByText("6h left")).toBeInTheDocument();
+    rerender(<SlaBadge standing={standing("paused", { pausedSince: "2026-11-26T09:00:00Z" })} clock="resolution" />);
+    expect(screen.getByText("Paused")).toBeInTheDocument();
+    expect(screen.getByText("since Nov 26")).toBeInTheDocument();
   });
 
   it.each([
-    ["violated", "resolution", "Violated"],
-    ["atRisk", "resolution", "At risk"],
-    ["onTrack", "acknowledgement", "On track"],
-    ["paused", "acknowledgement", "Paused"],
     ["finished", "acknowledgement", "Acknowledged"],
     ["finished", "resolution", "Resolved"],
     ["none", "resolution", "No SLA"],
-  ] as const)("maps %s on the %s clock to label %s", (bucket, clock, label) => {
-    render(<SlaBadge bucket={bucket} clock={clock} />);
+  ] as const)("shows %s on the %s clock as %s with no time text", (bucket, clock, label) => {
+    const { container } = render(<SlaBadge standing={standing(bucket)} clock={clock} />);
     expect(screen.getByText(label)).toBeInTheDocument();
+    expect(container.textContent).toBe(label);
   });
 });

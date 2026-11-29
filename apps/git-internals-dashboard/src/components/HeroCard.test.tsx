@@ -48,23 +48,36 @@ describe("HeroCard", () => {
     expect(screen.getByText("• 0")).toBeInTheDocument();
   });
 
-  it("invokes onClick when the count is clickable", () => {
+  it("is a button as a whole tile, and invokes onClick from any part of it", () => {
     const onClick = vi.fn();
     render(<HeroCard label="Violated" n={3} delta={0} spark={[1, 2, 3]} accent="var(--sla-violated)" onClick={onClick} />);
+    const tile = screen.getByRole("button");
+    expect(tile).toContainElement(screen.getByText("3"));
+    expect(tile).toContainElement(screen.getByText("Violated"));
+    fireEvent.click(screen.getByText("vs. yesterday"));
     fireEvent.click(screen.getByText("3"));
-    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledTimes(2);
   });
 
-  it("renders the count as plain text (not a button) when onClick is omitted", () => {
+  it("puts the focus ring on the tile, not on the digit", () => {
+    render(<HeroCard label="Violated" n={3} delta={0} spark={[1]} accent="var(--sla-violated)" onClick={vi.fn()} />);
+    const css = Array.from(document.querySelectorAll("style")).map((style) => style.textContent ?? "").join("");
+    const hasFocusRing = (el: Element) => [...el.classList].some((cls) => css.includes(`.${cls}:focus-visible{outline:`));
+    expect(hasFocusRing(screen.getByRole("button"))).toBe(true);
+    expect(hasFocusRing(screen.getByText("3"))).toBe(false);
+    expect(screen.getByText("3").closest("button")).toBe(screen.getByRole("button"));
+  });
+
+  it("renders as plain content (not a button) when onClick is omitted", () => {
     render(<HeroCard label="Violated" n={3} delta={0} spark={[1, 2, 3]} accent="var(--sla-violated)" />);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("uses drillTitle as the clickable count's tooltip when given", () => {
+  it("uses drillTitle as the tile's tooltip when given", () => {
     render(
       <HeroCard label="Violated" drillTitle="View violated resolution issues" n={3} delta={0} spark={[1]} accent="var(--sla-violated)" onClick={vi.fn()} />,
     );
-    expect(screen.getByTitle("View violated resolution issues")).toBeInTheDocument();
+    expect(screen.getByTitle("View violated resolution issues")).toBe(screen.getByRole("button"));
   });
 
   it("colours an up delta red by default and neutrally when neutralDelta is set", () => {

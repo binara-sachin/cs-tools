@@ -14,17 +14,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { Item } from "@api/types";
 import type { IssueRowVariant } from "@lib/grid";
 import { makeItems } from "@/testing/fixtures";
 import { IssueTimelineRow } from "./IssueTimelineRow";
 
-const [PRIORITISED, UNPRIORITISED] = makeItems(["P0", "P1"]).items;
+const [PRIORITISED, UNPRIORITISED, ACK_ONLY] = makeItems(["P0", "P1"]).items;
 
-function renderRow(item: Item, variant?: IssueRowVariant) {
-  return render(<IssueTimelineRow item={item} variant={variant} />);
+function renderRow(item: Item, variant?: IssueRowVariant, ackOnly?: boolean) {
+  return render(<IssueTimelineRow item={item} variant={variant} ackOnly={ackOnly} />);
 }
 
 describe("IssueTimelineRow", () => {
@@ -39,31 +39,70 @@ describe("IssueTimelineRow", () => {
     renderRow(PRIORITISED);
     expect(screen.getByText("Alpha")).toBeTruthy();
     expect(screen.getByText("P1")).toBeTruthy();
-    expect(screen.getByText("Waiting On Product Team")).toBeTruthy();
+    expect(screen.getByText("Waiting on product team")).toBeTruthy();
   });
 
   it("shows an unmapped repository as owner/repository and no priority as a dash", () => {
     renderRow(UNPRIORITISED);
     expect(screen.getByText("org/gamma")).toBeTruthy();
-    // The priority cell, and the resolution clock's (no SLA) percentage.
-    expect(screen.getAllByText("—")).toHaveLength(2);
+    expect(screen.getAllByText("—")).toHaveLength(1);
   });
 
-  it("shows both clocks, each with its state badge and elapsed percentage", () => {
+  it("lists the cells in the order Issue, Resolution, Priority, Product, Status, Age", () => {
     const { container } = renderRow(PRIORITISED);
-    const ack = container.querySelector('[data-clock="acknowledgement"]') as HTMLElement;
-    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
-    expect(within(ack).getByText("Violated")).toBeTruthy();
-    expect(within(ack).getByText("130%")).toBeTruthy();
-    expect(within(res).getByText("At risk")).toBeTruthy();
-    expect(within(res).getByText("80%")).toBeTruthy();
+    const cells = [...(container.querySelector("div > div > div") as HTMLElement).children].map((c) => c.textContent ?? "");
+    expect(cells[0]).toContain("Fix the widget");
+    expect(cells[1]).toContain("At risk");
+    expect(cells[2]).toBe("P1");
+    expect(cells[3]).toBe("Alpha");
+    expect(cells[4]).toBe("Waiting on product team");
+    expect(cells[5]).toMatch(/^\d+[hd]$/);
+    expect(cells).toHaveLength(6);
   });
 
-  it("shows a clock with no SLA as 'No SLA' with a dash instead of a percentage", () => {
+  it("shows the resolution clock as a state badge with time in SLA hours, never a percentage, and has no Acknowledgement cell", () => {
+    const { container } = renderRow(PRIORITISED);
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    expect(within(res).getByText("At risk")).toBeTruthy();
+    expect(within(res).getByText("5h left")).toBeTruthy();
+    expect(container.textContent).not.toContain("%");
+    expect(container.querySelector('[data-clock="acknowledgement"]')).toBeNull();
+  });
+
+  it("keeps the percentage and budget in the resolution cell's tooltip", () => {
+    renderRow(PRIORITISED);
+    expect(screen.getByTitle("80% of 24h budget · SLA hours on business")).toBeTruthy();
+  });
+
+  it("marks an overdue acknowledgement inline after the title", () => {
+    renderRow(PRIORITISED);
+    const marker = screen.getByText("Ack overdue by 3h");
+    expect(marker.previousElementSibling?.textContent).toBe("Fix the widget");
+  });
+
+  it("marks an at-risk acknowledgement as due in, and an on-track one not at all", () => {
+    renderRow(ACK_ONLY);
+    expect(screen.getByText("Ack due in 6m")).toBeTruthy();
+    cleanup();
+    renderRow(UNPRIORITISED);
+    expect(screen.queryByText(/^Ack /)).toBeNull();
+  });
+
+  it("shows a resolution bucket of none as 'No SLA' with no time text", () => {
     const { container } = renderRow(UNPRIORITISED);
     const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
     expect(within(res).getByText("No SLA")).toBeTruthy();
-    expect(within(res).getByText("—")).toBeTruthy();
+    expect(res.textContent).toBe("No SLA");
+  });
+
+  it("for a tier with no resolution SLA shows 'Ack SLA only' and the acknowledgement state in the badge's place", () => {
+    const { container } = renderRow(ACK_ONLY, "compact", true);
+    const cell = container.querySelector('[data-clock="acknowledgement"]') as HTMLElement;
+    expect(within(cell).getByText("At risk")).toBeTruthy();
+    expect(within(cell).getByText("6m left")).toBeTruthy();
+    expect(within(cell).getByText("Ack SLA only")).toBeTruthy();
+    expect(container.querySelector('[data-clock="resolution"]')).toBeNull();
+    expect(within(cell).queryByText("No SLA")).toBeNull();
   });
 
   it('variant="full" shows Created and Updated as relative times, not the Age cell', () => {

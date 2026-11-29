@@ -16,7 +16,8 @@
 
 // SLA display formatting shared by SlaBadge, IssueTimelineRow, and every
 // card that shows a bucket or a budget.
-import type { SlaBucket, SlaClock } from "@api/types";
+import type { ClockStanding, Item, PriorityTier, Sla, SlaBucket, SlaClock } from "@api/types";
+import { formatShortDate } from "@lib/time";
 
 export const SLA_BUCKETS: SlaBucket[] = ["violated", "atRisk", "onTrack", "paused", "finished", "none"];
 
@@ -54,11 +55,6 @@ export function bucketColor(bucket: string): string {
   return Object.hasOwn(SLA_BUCKET_COLOR, bucket) ? SLA_BUCKET_COLOR[bucket as SlaBucket] : SLA_BUCKET_COLOR.none;
 }
 
-/** Tinted background for a badge or dot in `color`. */
-export function tintOf(color: string): string {
-  return `color-mix(in srgb, ${color} 14%, transparent)`;
-}
-
 /** sx-prop style bundle for a badge of the given bucket. */
 export function badgeSx(bucket: string): { borderColor: string; backgroundColor: string; color: string } {
   const color = bucketColor(bucket);
@@ -69,13 +65,17 @@ export function badgeSx(bucket: string): { borderColor: string; backgroundColor:
   };
 }
 
-/** Title-cases an open status string, underscores to spaces ("WAITING_ON_CS" -> "Waiting On Cs"). */
+const ACRONYMS = new Set(["CS", "SLA"]);
+
+/** Sentence-cases an open status string, underscores to spaces, known acronyms upper-case ("WAITING_ON_CS" -> "Waiting on CS"). */
 export function prettifyStatus(status: string): string {
-  return status
+  const words = status
     .split("_")
     .filter((w) => w !== "")
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
-    .join(" ");
+    .map((w) => (ACRONYMS.has(w.toUpperCase()) ? w.toUpperCase() : w.toLowerCase()));
+  const [first, ...rest] = words;
+  if (first === undefined) return "";
+  return [ACRONYMS.has(first) ? first : first.charAt(0).toUpperCase() + first.slice(1), ...rest].join(" ");
 }
 
 /** Budget seconds -> display in hours ("60h"), or minutes when under one hour ("30m"). */
@@ -91,4 +91,54 @@ export function fmtAge(iso: string | null | undefined): string {
   const h = (Date.now() - new Date(iso).getTime()) / 3_600_000;
   if (h < 48) return `${Math.max(0, Math.round(h))}h`;
   return `${Math.round(h / 24)}d`;
+}
+
+/** A span of SLA time in the schedule's hours: whole hours ("118h"), or minutes under one hour ("30m"). */
+export function fmtDuration(seconds: number): string {
+  const s = Math.max(0, seconds);
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  return `${Math.round(s / 3600)}h`;
+}
+
+/**
+ * The time text beside a clock's state badge, in SLA hours: "Overdue by 36h",
+ * "6h left", or "since Nov 26" for a paused clock. A finished clock, a clock
+ * with no SLA and a bucket this code does not know have none.
+ */
+export function fmtSlaTime(bucket: string, sla: Sla): string {
+  switch (bucket) {
+    case "violated":
+      return `Overdue by ${fmtDuration(sla.consumedSeconds - sla.budgetSeconds)}`;
+    case "atRisk":
+    case "onTrack":
+      return `${fmtDuration(sla.remainingSeconds)} left`;
+    case "paused":
+      return sla.pausedSince ? `since ${formatShortDate(sla.pausedSince)}` : "";
+    default:
+      return "";
+  }
+}
+
+/** Tooltip detail of a clock: "246% of 24h budget · SLA hours on business". Empty when there is no SLA. */
+export function slaDetail(bucket: string, sla: Sla): string {
+  if (bucket === "none") return "";
+  const pct = `${Math.round(sla.percentage)}% of ${fmtBudget(sla.budgetSeconds)} budget`;
+  return sla.schedule ? `${pct} · SLA hours on ${sla.schedule}` : pct;
+}
+
+/** The inline acknowledgement marker of an issue row: only an overdue or at-risk acknowledgement has one. */
+export function ackMarker(ack: ClockStanding): string | null {
+  if (ack.bucket === "violated") return `Ack overdue by ${fmtDuration(ack.sla.consumedSeconds - ack.sla.budgetSeconds)}`;
+  if (ack.bucket === "atRisk") return `Ack due in ${fmtDuration(ack.sla.remainingSeconds)}`;
+  return null;
+}
+
+/** The tiers that have no resolution clock, by the API's own tier list. */
+export function tiersWithoutResolution(tiers: PriorityTier[] | undefined): Set<string> {
+  return new Set((tiers ?? []).filter((t) => t.resolution == null).map((t) => t.priority));
+}
+
+/** Whether the item's tier has no resolution SLA, so only its acknowledgement clock applies. */
+export function isAckOnly(item: Item, noResolution: Set<string>): boolean {
+  return item.resolution.bucket === "none" && item.priority != null && noResolution.has(item.priority);
 }

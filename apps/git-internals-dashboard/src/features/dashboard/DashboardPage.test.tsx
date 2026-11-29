@@ -18,9 +18,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Overview } from "@api/types";
+import type { Overview, SlaBucket } from "@api/types";
 import { FetchProgressBar, FetchProgressProvider } from "@components/FetchProgressBar";
 import { useFetchProgressActive } from "@lib/fetchProgress";
+import { priorityFilterValue } from "@lib/filters";
 import { FIVE_TIERS, fetchMockFor, jsonResponse, makeOverview, makeTimeseries } from "@/testing/fixtures";
 import DashboardPage from "./DashboardPage";
 
@@ -120,36 +121,70 @@ describe("DashboardPage", () => {
   });
 
   describe("with five tiers, P0 to P4", () => {
-    it("shows an Acknowledgement SLA and a Resolution SLA hero group, each with Violated and At risk, plus On product side", async () => {
+    it("shows three hero tiles, each a whole-tile button: Resolution violated, Resolution at risk and On product side, and no Acknowledgement hero group", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
 
-      for (const clock of ["acknowledgement", "resolution"]) {
-        const group = await screen.findByRole("group", { name: clock === "acknowledgement" ? "Acknowledgement SLA" : "Resolution SLA" });
-        expect(within(group).getByTitle(`View violated ${clock} issues`)).toBeInTheDocument();
-        expect(within(group).getByTitle(`View at risk ${clock} issues`)).toBeInTheDocument();
-      }
-      expect(screen.getByText("On product side")).toBeInTheDocument();
+      const tiles = (await screen.findAllByTitle(/^View .* issues$/)).filter((el) => el.tagName === "BUTTON");
+      expect(tiles.map((t) => t.getAttribute("title"))).toEqual([
+        "View violated resolution issues",
+        "View at risk resolution issues",
+        "View on product side issues",
+      ]);
+      expect(screen.getByTitle("View violated resolution issues")).toContainElement(screen.getByText("Resolution violated"));
+      expect(screen.getByTitle("View at risk resolution issues")).toContainElement(screen.getByText("Resolution at risk"));
+      expect(screen.getByTitle("View on product side issues")).toContainElement(screen.getByText("On product side"));
+      expect(screen.queryByTitle("View violated acknowledgement issues")).not.toBeInTheDocument();
+      expect(screen.queryByRole("group", { name: "Acknowledgement SLA" })).not.toBeInTheDocument();
       expect(screen.queryByText(/CS/)).not.toBeInTheDocument();
     });
 
-    it("renders a priority card for every tier, P4 included, and 'No resolution SLA' for the tier without that clock", async () => {
+    it("shows the acknowledgement strip from hero.violated/atRisk.acknowledgement: 4 overdue as a button, 0 due soon as plain text", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
 
-      for (const tier of FIVE_TIERS) {
-        expect(await screen.findByRole("button", { name: `Toggle focus on ${tier}` })).toBeInTheDocument();
-      }
-      expect(screen.getAllByText("No resolution SLA")).toHaveLength(1);
-      expect(screen.queryByText("No acknowledgement SLA")).not.toBeInTheDocument();
+      const strip = await screen.findByRole("region", { name: "Acknowledgement" });
+      expect(within(strip).getByText("Awaiting acknowledgement:")).toBeInTheDocument();
+      expect(within(strip).getByRole("button", { name: "4 overdue" })).toBeInTheDocument();
+      expect(within(strip).queryByRole("button", { name: /due soon/ })).not.toBeInTheDocument();
+      expect(within(strip).getByText("0 due soon")).toBeInTheDocument();
     });
 
-    it("renders a matrix row for every tier, P4 included, plus No priority", async () => {
+    it("orders the page: hero, acknowledgement strip, Needs attention, matrix and trend, product breakdown, volume", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
 
-      await screen.findByRole("button", { name: "Toggle focus on P4" });
-      for (const tier of FIVE_TIERS) {
+      await screen.findByText("Fix the widget");
+      const marks = [
+        screen.getByTitle("View violated resolution issues"),
+        screen.getByRole("region", { name: "Acknowledgement" }),
+        screen.getByRole("heading", { name: /^Needs attention/ }),
+        screen.getByRole("heading", { name: "Resolution SLA by priority" }),
+        screen.getByRole("heading", { name: /over time, by priority/ }),
+        screen.getByText("Product breakdown"),
+        screen.getByRole("region", { name: "New-issue volume" }),
+      ];
+      for (let i = 1; i < marks.length; i++) {
+        expect(marks[i - 1].compareDocumentPosition(marks[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+    });
+
+    it("has no 'SLA load by priority' section and no priority cards: the matrix carries the budgets and counts", async () => {
+      renderDashboardPage(fetchMockFor(FIVE_TIERS));
+
+      await screen.findByRole("button", { name: "P4 violated" });
+      expect(screen.queryByText("SLA load by priority")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^Toggle focus on/ })).not.toBeInTheDocument();
+      expect(screen.queryByText("SLA load by product")).not.toBeInTheDocument();
+    });
+
+    it("renders a matrix row for every tier, P4 included, plus No priority, and 'No resolution SLA' once, for the tier without that clock", async () => {
+      renderDashboardPage(fetchMockFor(FIVE_TIERS));
+
+      await screen.findByRole("button", { name: "P4 violated" });
+      for (const tier of FIVE_TIERS.slice(1)) {
         expect(screen.getByRole("button", { name: `${tier} violated` })).toBeInTheDocument();
       }
-      expect(screen.getByRole("button", { name: "No priority violated" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "No priority no sla" })).toBeInTheDocument();
+      expect(screen.getAllByText("No resolution SLA")).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "P0 violated" })).not.toBeInTheDocument();
     });
 
     it("lists every tier in the volume legend, P4 included, and No priority when some volume has none", async () => {
@@ -167,25 +202,34 @@ describe("DashboardPage", () => {
       }
     });
 
-    it("switches the matrix and the trend chart between clocks, stored in the URL's clock parameter (default resolution)", async () => {
+    it("has no global clock switch: the matrix always shows Resolution, and the trend chart's own toggle (stored in the URL's clock parameter) only changes the trend", async () => {
       const fetchMock = fetchMockFor(FIVE_TIERS);
       const router = renderDashboardPage(fetchMock);
 
       // Resolution by default: P4 violated = 24.
       expect((await screen.findByRole("button", { name: "P4 violated" })).textContent).toBe("24");
+      expect(screen.queryByRole("group", { name: "SLA clock" })).not.toBeInTheDocument();
       await waitFor(() => expect(callsTo(fetchMock, "/timeseries").map((u) => u.searchParams.get("clock"))).toContain("resolution"));
 
-      const clockSwitch = screen.getByRole("group", { name: "SLA clock" });
-      fireEvent.click(within(clockSwitch).getByRole("button", { name: "Acknowledgement" }));
+      const toggle = screen.getByRole("group", { name: "Trend SLA clock" });
+      expect(within(toggle).getAllByRole("button").map((b) => b.textContent)).toEqual(["Resolution", "Acknowledgement"]);
+      expect(within(toggle).getByRole("button", { name: "Resolution" }).getAttribute("aria-pressed")).toBe("true");
+      fireEvent.click(within(toggle).getByRole("button", { name: "Acknowledgement" }));
 
       expect(router.state.location.search).toContain("clock=acknowledgement");
-      await waitFor(() => expect(screen.getByRole("button", { name: "P4 violated" }).textContent).toBe("5"));
       await waitFor(() => expect(callsTo(fetchMock, "/timeseries").map((u) => u.searchParams.get("clock"))).toContain("acknowledgement"));
+      expect(screen.getByRole("button", { name: "P4 violated" }).textContent).toBe("24");
+      expect(screen.getByRole("heading", { name: /Acknowledgement SLA/ })).toBeInTheDocument();
+
+      fireEvent.click(within(toggle).getByRole("button", { name: "Resolution" }));
+      expect(router.state.location.search).not.toContain("clock=");
     });
 
-    it("reads the clock from the URL", async () => {
-      renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?clock=acknowledgement"]);
-      expect((await screen.findByRole("button", { name: "P4 violated" })).textContent).toBe("5");
+    it("reads the trend's clock from the URL, leaving the matrix on Resolution", async () => {
+      const fetchMock = fetchMockFor(FIVE_TIERS);
+      renderDashboardPage(fetchMock, ["/?clock=acknowledgement"]);
+      expect((await screen.findByRole("button", { name: "P4 violated" })).textContent).toBe("24");
+      await waitFor(() => expect(callsTo(fetchMock, "/timeseries").map((u) => u.searchParams.get("clock"))).toEqual(["acknowledgement"]));
     });
 
     it("requests the overview and timeseries scoped to the product filter in the URL", async () => {
@@ -200,27 +244,64 @@ describe("DashboardPage", () => {
       expect(callsTo(fetchMock, "/timeseries")[0].searchParams.getAll("products")).toEqual(["Alpha"]);
     });
 
-    it("lists the attention set's items with both clocks", async () => {
+    it("lists the Needs attention items with the resolution clock, and 'Ack SLA only' for a tier without a resolution SLA", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
       expect(await screen.findByText("Fix the widget")).toBeInTheDocument();
+      expect(screen.getByText("Ack overdue by 3h")).toBeInTheDocument();
+      expect(screen.getByText("Ack SLA only")).toBeInTheDocument();
+    });
+
+    it("shows the product table, worst first, with an Ack overdue marker only where acknowledgement is violated", async () => {
+      renderDashboardPage(fetchMockFor(FIVE_TIERS));
+
+      await screen.findByRole("button", { name: "Focus product Alpha" });
+      expect(screen.getAllByRole("button", { name: /^Focus product / }).map((b) => b.getAttribute("aria-label"))).toEqual([
+        "Focus product Alpha",
+        "Focus product org/gamma",
+      ]);
+      expect(screen.getAllByText(/^Ack overdue \d/).map((m) => m.textContent)).toEqual(["Ack overdue 3"]);
     });
   });
 
   describe("drills", () => {
-    it("drills a hero card to /issues through the clock's SLA bucket filter", async () => {
+    it("drills a hero tile to /issues through the resolution bucket filter", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
-      fireEvent.click(await screen.findByTitle("View violated acknowledgement issues"));
+      fireEvent.click(await screen.findByTitle("View violated resolution issues"));
 
       const search = await drilledSearch(router);
-      expect(search.getAll("acknowledgementBuckets")).toEqual(["violated"]);
-      expect(search.has("resolutionBuckets")).toBe(false);
+      expect(search.getAll("resolutionBuckets")).toEqual(["violated"]);
+      expect(search.has("acknowledgementBuckets")).toBe(false);
     });
 
-    it("drills the At risk resolution card to the resolution filter", async () => {
+    it("drills the At risk tile to the resolution filter", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
       fireEvent.click(await screen.findByTitle("View at risk resolution issues"));
 
       expect((await drilledSearch(router)).getAll("resolutionBuckets")).toEqual(["atRisk"]);
+    });
+
+    it("drills the acknowledgement strip's overdue count to the acknowledgement filter, carrying the header filters", async () => {
+      const router = renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?products=Alpha&priorities=P2"]);
+      fireEvent.click(await screen.findByRole("button", { name: "4 overdue" }));
+
+      const search = await drilledSearch(router);
+      expect(search.getAll("acknowledgementBuckets")).toEqual(["violated"]);
+      expect(search.has("resolutionBuckets")).toBe(false);
+      expect(search.getAll("products")).toEqual(["Alpha"]);
+      expect(search.getAll("priorities")).toEqual(["P2"]);
+    });
+
+    it("drills the strip's due soon count to acknowledgement at risk", async () => {
+      const base = fetchMockFor(FIVE_TIERS);
+      const overview = makeOverview(FIVE_TIERS);
+      overview.hero.atRisk.acknowledgement = { n: 6, delta: 0, spark: [] };
+      const fetchMock = vi.fn((input: RequestInfo | URL) =>
+        new URL(String(input)).pathname.endsWith("/overview") ? Promise.resolve(jsonResponse(overview)) : base(input),
+      );
+      const router = renderDashboardPage(fetchMock);
+      fireEvent.click(await screen.findByRole("button", { name: "6 due soon" }));
+
+      expect((await drilledSearch(router)).getAll("acknowledgementBuckets")).toEqual(["atRisk"]);
     });
 
     it("drills On product side to the productSide scope", async () => {
@@ -239,7 +320,7 @@ describe("DashboardPage", () => {
       expect(search.getAll("resolutionBuckets")).toEqual(["violated"]);
     });
 
-    it("drills a product card's count with the product's filter value", async () => {
+    it("drills a product table count with the product's filter value", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
       fireEvent.click(await screen.findByRole("button", { name: "Resolution violated for Alpha" }));
       const alpha = await drilledSearch(router);
@@ -247,23 +328,31 @@ describe("DashboardPage", () => {
       expect(alpha.getAll("resolutionBuckets")).toEqual(["violated"]);
     });
 
-    it("drills an unmapped product card with Unmapped:<owner>/<repository>", async () => {
+    it("drills an unmapped product's count with Unmapped:<owner>/<repository>", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
-      fireEvent.click(await screen.findByRole("button", { name: "Acknowledgement on track for org/gamma" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Resolution on track for org/gamma" }));
       const search = await drilledSearch(router);
       expect(search.getAll("products")).toEqual(["Unmapped:org/gamma"]);
-      expect(search.getAll("acknowledgementBuckets")).toEqual(["onTrack"]);
+      expect(search.getAll("resolutionBuckets")).toEqual(["onTrack"]);
     });
 
-    it("drills a priority card's count with the tier, bucket and clock", async () => {
+    it("drills a product's Ack overdue marker to acknowledgement violated for that product", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
-      fireEvent.click(await screen.findByRole("button", { name: "P4 acknowledgement at risk" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Acknowledgement overdue for Alpha" }));
       const search = await drilledSearch(router);
-      expect(search.getAll("priorities")).toEqual(["P4"]);
-      expect(search.getAll("acknowledgementBuckets")).toEqual(["atRisk"]);
+      expect(search.getAll("products")).toEqual(["Alpha"]);
+      expect(search.getAll("acknowledgementBuckets")).toEqual(["violated"]);
     });
 
-    it("drills a matrix cell with the selected clock, the bucket and the tier", async () => {
+    it("toggles the header Product filter from a product name", async () => {
+      const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
+      fireEvent.click(await screen.findByRole("button", { name: "Focus product Alpha" }));
+      await waitFor(() => expect(router.state.location.search).toContain("products=Alpha"));
+      fireEvent.click(screen.getByRole("button", { name: "Focus product Alpha" }));
+      await waitFor(() => expect(router.state.location.search).not.toContain("products="));
+    });
+
+    it("drills a matrix cell with the resolution bucket and the tier", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
       fireEvent.click(await screen.findByRole("button", { name: "P4 paused" }));
       const search = await drilledSearch(router);
@@ -273,18 +362,69 @@ describe("DashboardPage", () => {
 
     it("drills the No priority matrix row with the none priority value", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS));
-      fireEvent.click(await screen.findByRole("button", { name: "No priority violated" }));
+      fireEvent.click(await screen.findByRole("button", { name: "No priority no sla" }));
       expect((await drilledSearch(router)).getAll("priorities")).toEqual(["none"]);
+    });
+
+    it("drills a tier without a resolution SLA's ack buttons to that tier's acknowledgement bucket, carrying the product filter", async () => {
+      const router = renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?products=Alpha"]);
+      fireEvent.click(await screen.findByRole("button", { name: "P0 ack due soon" }));
+      const search = await drilledSearch(router);
+      expect(search.getAll("priorities")).toEqual(["P0"]);
+      expect(search.getAll("acknowledgementBuckets")).toEqual(["atRisk"]);
+      expect(search.getAll("products")).toEqual(["Alpha"]);
+      expect(search.has("resolutionBuckets")).toBe(false);
     });
   });
 
   describe("matrix drills with an active header filter", () => {
-    it("inherits the header priority filter for the All row and the Total cell, so the list matches the cell", async () => {
+    // The matrix counts (byPriority) are not narrowed by the header Priority
+    // filter, so a drill must not apply it either: the list's total is what
+    // the cell shows. The fixture's byPriority rows say what a URL selects.
+    const selectedBy = (search: URLSearchParams): number => {
+      const priorities = search.getAll("priorities");
+      const buckets = search.getAll("resolutionBuckets") as SlaBucket[];
+      return makeOverview(FIVE_TIERS)
+        .byPriority.filter((r) => priorities.length === 0 || priorities.includes(priorityFilterValue(r.priority)))
+        .reduce((sum, r) => sum + (buckets.length === 0 ? r.open : buckets.reduce((n, b) => n + r.sla.resolution[b], 0)), 0);
+    };
+
+    it.each([
+      ["All violated"],
+      ["All at risk"],
+      ["All paused"],
+      ["All no sla"],
+      ["All open"],
+      ["P3 violated"],
+      ["P2 open"],
+      ["P4 on track"],
+      ["No priority no sla"],
+      ["No priority open"],
+    ])("with ?priorities=P1, the %s cell's count equals what its drill URL selects", async (name) => {
+      const router = renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?products=Alpha&priorities=P1"]);
+      const button = await screen.findByRole("button", { name });
+      const shown = Number(button.textContent);
+      expect(shown).toBeGreaterThan(0);
+      fireEvent.click(button);
+
+      const search = await drilledSearch(router);
+      expect(selectedBy(search)).toBe(shown);
+      // The header Product filter narrows the matrix's data, so it is carried.
+      expect(search.getAll("products")).toEqual(["Alpha"]);
+    });
+
+    it("sends no priorities from the All row and All open even though the header filter is set", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?priorities=P1"]);
       fireEvent.click(await screen.findByRole("button", { name: "All violated" }));
       const search = await drilledSearch(router);
-      expect(search.getAll("priorities")).toEqual(["P1"]);
+      expect(search.has("priorities")).toBe(false);
       expect(search.getAll("resolutionBuckets")).toEqual(["violated"]);
+    });
+
+    it("sends no priorities from All open", async () => {
+      const router = renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?priorities=P1"]);
+      fireEvent.click(await screen.findByRole("button", { name: "All open" }));
+      expect((await drilledSearch(router)).has("priorities")).toBe(false);
     });
 
     it("sends the row's own tier from a tier row even when the header filter differs", async () => {
@@ -295,13 +435,20 @@ describe("DashboardPage", () => {
 
     it("sends none only from the No priority row", async () => {
       const router = renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?priorities=P1"]);
-      fireEvent.click(await screen.findByRole("button", { name: "No priority violated" }));
+      fireEvent.click(await screen.findByRole("button", { name: "No priority no sla" }));
       expect((await drilledSearch(router)).getAll("priorities")).toEqual(["none"]);
+    });
+
+    it("emphasises the header-filtered tier's row and dims the others", async () => {
+      renderDashboardPage(fetchMockFor(FIVE_TIERS), ["/?priorities=P1"]);
+      await screen.findByRole("button", { name: "P1 violated" });
+      expect(screen.getByTitle("P1").getAttribute("aria-current")).toBe("true");
+      expect(screen.getByTitle("P3").getAttribute("aria-current")).toBeNull();
     });
   });
 
   describe("tiers without counts", () => {
-    it("still renders a priority card for a tier in the options that has no byPriority row", async () => {
+    it("still renders a matrix row for a tier in the options that has no byPriority row, with zeros", async () => {
       const base = fetchMockFor(FIVE_TIERS);
       const overview = makeOverview(FIVE_TIERS);
       overview.byPriority = overview.byPriority.filter((r) => r.priority !== "P3");
@@ -310,8 +457,8 @@ describe("DashboardPage", () => {
       );
       renderDashboardPage(fetchMock);
 
-      expect(await screen.findByRole("button", { name: "Toggle focus on P3" })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: "P3 resolution violated" }).textContent).toContain("0");
+      expect(await screen.findByTitle("P3")).toBeInTheDocument();
+      expect(document.querySelector('[data-cell="P3 violated"]')?.textContent).toBe("0");
     });
   });
 
@@ -332,7 +479,7 @@ describe("DashboardPage", () => {
       await screen.findByRole("button", { name: "Trend series P4" });
       expect(document.querySelector('[aria-busy="true"]')).toBeNull();
 
-      fireEvent.click(within(screen.getByRole("group", { name: "SLA clock" })).getByRole("button", { name: "Acknowledgement" }));
+      fireEvent.click(within(screen.getByRole("group", { name: "Trend SLA clock" })).getByRole("button", { name: "Acknowledgement" }));
 
       await waitFor(() => expect(document.querySelector('[aria-busy="true"]')).not.toBeNull());
       resolveSeries?.(jsonResponse(makeTimeseries(FIVE_TIERS)));
@@ -361,9 +508,21 @@ describe("DashboardPage", () => {
       expect(screen.queryByText(/CS/)).not.toBeInTheDocument();
     });
 
+    it("shows the strip's single muted line when nothing is awaiting acknowledgement", async () => {
+      const base = fetchMockFor(FIVE_TIERS);
+      const fetchMock = vi.fn((input: RequestInfo | URL) =>
+        new URL(String(input)).pathname.endsWith("/overview") ? Promise.resolve(jsonResponse(zeroed())) : base(input),
+      );
+      renderDashboardPage(fetchMock);
+
+      const strip = await screen.findByRole("region", { name: "Acknowledgement" });
+      expect(within(strip).getByText("All open issues acknowledged on time")).toBeInTheDocument();
+      expect(within(strip).queryByRole("button")).not.toBeInTheDocument();
+    });
+
     it("hides the banner when either clock has a violated or at-risk item", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
-      await screen.findByRole("button", { name: "Toggle focus on P4" });
+      await screen.findByRole("button", { name: "P4 violated" });
       expect(screen.queryByText("Violated and at risk are at zero.")).not.toBeInTheDocument();
     });
   });

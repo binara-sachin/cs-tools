@@ -32,7 +32,7 @@ const ISSUE_SORT_FIELDS: readonly IssueSortField[] = [
 ];
 
 export const DEFAULT_ISSUE_SORT: { field: IssueSortField; order: IssueSortOrder } = {
-  field: "slaPercentage",
+  field: "resolutionPercentage",
   order: "desc",
 };
 

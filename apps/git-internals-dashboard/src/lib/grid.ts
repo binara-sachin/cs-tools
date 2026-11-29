@@ -16,9 +16,9 @@
 
 // Shared grid templates so issue-list headers and rows stay aligned.
 export type IssueRowVariant = "full" | "compact";
-// full    = Issue | Product | Pri | Status | Acknowledgement | Resolution | Created | Updated (/issues)
-// compact = Issue | Product | Pri | Status | Acknowledgement | Resolution | Age               (attention set)
+// full    = Issue | Resolution | Priority | Product | Status | Created | Updated (/issues)
+// compact = Issue | Resolution | Priority | Product | Status | Age                (attention list)
 export const gridTemplate = (variant: IssueRowVariant): string =>
   variant === "full"
-    ? "minmax(0,1fr) 150px 80px 170px 170px 170px 96px 96px"
-    : "minmax(0,1fr) 150px 80px 160px 170px 170px 56px";
+    ? "minmax(0,1fr) 210px 80px 150px 170px 96px 96px"
+    : "minmax(0,1fr) 210px 80px 150px 160px 56px";

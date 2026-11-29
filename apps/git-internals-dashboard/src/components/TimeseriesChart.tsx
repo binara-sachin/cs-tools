@@ -23,6 +23,7 @@ import { ErrorState } from "@components/ErrorState";
 import { Segmented } from "@components/Segmented";
 import { errorMessage } from "@lib/apiError";
 import { SLA_CLOCK_LABEL } from "@lib/sla";
+import { formatShortDate } from "@lib/time";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
@@ -33,6 +34,10 @@ const METRICS: { value: TimeseriesMetric; label: string }[] = [
   { value: "open", label: "All" },
 ];
 const WINDOWS = [30, 60, 90] as const;
+const CLOCK_OPTIONS: { value: SlaClock; label: string }[] = [
+  { value: "resolution", label: SLA_CLOCK_LABEL.resolution },
+  { value: "acknowledgement", label: SLA_CLOCK_LABEL.acknowledgement },
+];
 
 const TITLE: Record<TimeseriesMetric, string> = {
   violated: "Violated",
@@ -43,14 +48,15 @@ const TITLE: Record<TimeseriesMetric, string> = {
 interface TimeseriesChartProps {
   products?: string[];
   clock: SlaClock;
+  onClockChange: (clock: SlaClock) => void;
   /** A series' colour by its key (a tier), from the tier's position in the API's tier list. */
   colorOf: (priority: string | null) => string;
   activePriority?: string;
   onPriorityFilter: (priority: string) => void;
 }
 
-/** Per-priority SLA metric line chart, with metric/window toggles and a clickable legend. */
-export function TimeseriesChart({ products, clock, colorOf, activePriority, onPriorityFilter }: TimeseriesChartProps) {
+/** Per-priority SLA metric line chart, with clock/metric/window toggles and a clickable legend. */
+export function TimeseriesChart({ products, clock, onClockChange, colorOf, activePriority, onPriorityFilter }: TimeseriesChartProps) {
   const [metric, setMetric] = useState<TimeseriesMetric>("violated");
   const [days, setDays] = useState<number>(30);
 
@@ -65,7 +71,7 @@ export function TimeseriesChart({ products, clock, colorOf, activePriority, onPr
 
   const chartData =
     data?.dates.map((date, i) => {
-      const row: Record<string, string | number> = { date: date.slice(5) };
+      const row: Record<string, string | number> = { date: formatShortDate(date) };
       for (const s of data.series) row[s.key] = s.points[i] ?? 0;
       return row;
     }) ?? [];
@@ -82,7 +88,8 @@ export function TimeseriesChart({ products, clock, colorOf, activePriority, onPr
         <Box component="h2" sx={{ m: 0, fontSize: 15, fontWeight: 600, lineHeight: 1.2, letterSpacing: "-0.01em" }}>
           {TITLE[metric]} over time, by priority{metric === "open" ? "" : ` · ${SLA_CLOCK_LABEL[clock]} SLA`}
         </Box>
-        <Box sx={{ display: "flex", gap: 1 }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+          <Segmented ariaLabel="Trend SLA clock" options={CLOCK_OPTIONS} value={clock} onChange={onClockChange} />
           <Segmented options={METRICS} value={metric} onChange={(v) => setMetric(v)} />
           <Segmented options={WINDOWS.map((w) => ({ value: w, label: `${w}d` }))} value={days} onChange={(v) => setDays(v)} />
         </Box>
@@ -100,7 +107,7 @@ export function TimeseriesChart({ products, clock, colorOf, activePriority, onPr
           </Box>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <LineChart data={chartData} margin={{ top: 6, right: 6, bottom: 0, left: -22 }}>
+            <LineChart data={chartData} margin={{ top: 6, right: 22, bottom: 0, left: -22 }}>
               <CartesianGrid horizontal vertical={false} stroke="var(--sla-border-soft)" />
               <ReferenceLine y={0} stroke="var(--sla-border)" />
               <XAxis
@@ -109,6 +116,7 @@ export function TimeseriesChart({ products, clock, colorOf, activePriority, onPr
                 axisLine={false}
                 tickLine={false}
                 minTickGap={40}
+                interval="preserveStartEnd"
               />
               <YAxis
                 allowDecimals={false}

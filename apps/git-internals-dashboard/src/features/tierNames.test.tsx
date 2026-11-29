@@ -68,22 +68,42 @@ describe("tiers named T1 and T2", () => {
     delete window.config;
   });
 
-  it("renders the dashboard's priority cards, matrix rows, volume legend and trend series with the tiers' own names", async () => {
+  it("renders the dashboard's matrix rows (budget, counts, and the tier with no resolution SLA), volume legend, product table and trend series with the tiers' own names", async () => {
     renderAt("/");
 
+    // T1 is the tier with no resolution option; T2 has one.
+    expect(await screen.findByRole("button", { name: "T2 violated" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "T1 ack overdue" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "T1 violated" })).not.toBeInTheDocument();
+    expect(screen.getAllByText("No resolution SLA")).toHaveLength(1);
+    // T2: 2 * 24h resolution budget.
+    expect(document.querySelector('[data-row="T2"]')?.textContent).toContain("48h");
     for (const tier of RENAMED_TIERS) {
-      expect(await screen.findByRole("button", { name: `Toggle focus on ${tier}` })).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: `${tier} violated` })).toBeInTheDocument();
       expect(await screen.findByRole("button", { name: `Trend series ${tier}` })).toBeInTheDocument();
     }
     const legend = screen.getByRole("list", { name: "Volume legend" });
     expect(within(legend).getAllByRole("listitem").map((li) => li.textContent)).toEqual([...RENAMED_TIERS, "No priority"]);
+    expect(screen.getByRole("button", { name: "Focus product Alpha" })).toBeInTheDocument();
+  });
+
+  it("adds each matrix row up to its total, and sorts the product table, with renamed tiers", async () => {
+    renderAt("/");
+
+    await screen.findByRole("button", { name: "T2 violated" });
+    const count = (name: string) => Number(document.querySelector(`[data-cell="${name}"]`)?.textContent);
+    const states = ["violated", "at risk", "on track", "paused", "resolved", "no sla"];
+    expect(states.reduce((sum, state) => sum + count(`T2 ${state}`), 0)).toBe(count("T2 open"));
+    expect(states.reduce((sum, state) => sum + count(`No priority ${state}`), 0)).toBe(count("No priority open"));
+    expect(screen.getAllByRole("button", { name: /^Focus product / }).map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Focus product Alpha",
+      "Focus product org/gamma",
+    ]);
   });
 
   it("colours each tier from the palette by its position, and no priority neutrally", async () => {
     renderAt("/");
 
-    const badge = (await screen.findByRole("button", { name: "Toggle focus on T2" })).querySelector("span") as HTMLElement;
+    const badge = await screen.findByTitle("T2");
     expect(badge.textContent).toBe("T2");
     expect(declaredStyle(badge)).toContain(`background-color:${TIER_PALETTE[1]}`);
 
@@ -94,13 +114,15 @@ describe("tiers named T1 and T2", () => {
     expect(swatches[0]).toContain(`background-color:${TIER_PALETTE[0]}`);
     expect(swatches[1]).toContain(`background-color:${TIER_PALETTE[1]}`);
     expect(swatches[2]).toContain(`background-color:${NEUTRAL_TIER_COLOR}`);
+    expect(declaredStyle(screen.getByTitle("No priority"))).toContain(`background-color:${NEUTRAL_TIER_COLOR}`);
   });
 
-  it("renders the issues page with the tiers as priority options and an item's tier label", async () => {
+  it("renders the issues page with the tiers as priority options, an item's tier label, and 'Ack SLA only' for the tier with no resolution option", async () => {
     renderAt("/issues");
 
-    // The first item is at the last tier.
+    // The first item is at the last tier; the third is at the first, which has no resolution option.
     expect(await screen.findByText("T2")).toBeInTheDocument();
+    expect(await screen.findByText("Ack SLA only")).toBeInTheDocument();
   });
 
   it("renders a tier past the end of the palette neutrally, without error", async () => {
@@ -109,9 +131,9 @@ describe("tiers named T1 and T2", () => {
     renderAt("/");
 
     const last = names[names.length - 1];
-    const badge = (await screen.findByRole("button", { name: `Toggle focus on ${last}` })).querySelector("span") as HTMLElement;
+    const badge = await screen.findByTitle(last);
     expect(declaredStyle(badge)).toContain(`background-color:${NEUTRAL_TIER_COLOR}`);
-    const inPalette = (await screen.findByRole("button", { name: `Toggle focus on ${names[TIER_PALETTE.length - 1]}` })).querySelector("span") as HTMLElement;
+    const inPalette = await screen.findByTitle(names[TIER_PALETTE.length - 1]);
     expect(declaredStyle(inPalette)).toContain(`background-color:${TIER_PALETTE[TIER_PALETTE.length - 1]}`);
   });
 });

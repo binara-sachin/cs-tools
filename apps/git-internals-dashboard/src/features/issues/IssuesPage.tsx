@@ -38,13 +38,14 @@ import {
 import { useReportFetchProgress } from "@lib/fetchProgress";
 import { IssueTimelineRow } from "@components/IssueTimelineRow";
 import { gridTemplate } from "@lib/grid";
-import { bucketLabel, prettifyStatus, SLA_BUCKETS, SLA_CLOCK_LABEL } from "@lib/sla";
+import { bucketLabel, isAckOnly, prettifyStatus, SLA_BUCKETS, SLA_CLOCK_LABEL, tiersWithoutResolution } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const ROWS_PER_PAGE_OPTIONS = [10, 20, 50, 100];
 const DEFAULT_ROWS_PER_PAGE = 10;
 
-const CLOCKS: SlaClock[] = ["acknowledgement", "resolution"];
+// Resolution is the main subject, so its filter comes first.
+const CLOCKS: SlaClock[] = ["resolution", "acknowledgement"];
 
 /** A clock's SLA dropdown options: every bucket, worst to best, named for that clock. */
 function slaBucketOptions(clock: SlaClock): { value: SlaBucket; label: string }[] {
@@ -132,6 +133,7 @@ export default function IssuesPage() {
     const next = new URLSearchParams(params);
     for (const key of ISSUE_LIST_FILTER_KEYS) next.delete(key);
     next.delete("bucket");
+    next.delete("q");
     next.delete("page");
     setParams(next, { replace: true });
   };
@@ -184,7 +186,9 @@ export default function IssuesPage() {
 
   const activeFilterCount =
     [products, priorities, statuses, acknowledgementBuckets, resolutionBuckets].filter((vs) => vs.length > 0).length +
-    (bucket ? 1 : 0);
+    (bucket ? 1 : 0) +
+    (params.get("q") ? 1 : 0);
+  const noResolution = tiersWithoutResolution(overview?.options.priorities);
 
   const title = bucket ? BUCKET_TITLES[bucket] : "Open issues";
   const cols = gridTemplate("full");
@@ -203,7 +207,7 @@ export default function IssuesPage() {
           <Box component="b" sx={{ fontWeight: 600, color: "var(--sla-fg2)", fontFamily: "var(--font-mono)" }}>
             {total}
           </Box>{" "}
-          matching open issues · click any row to open it on GitHub
+          matching open {total === 1 ? "issue" : "issues"} · click any row to open it on GitHub
         </Box>
       </Box>
 
@@ -256,11 +260,10 @@ export default function IssuesPage() {
           }}
         >
           <span>Issue</span>
-          <span>Product</span>
-          <span>Pri</span>
-          <span>Status</span>
-          <SortHeaderCell label="Acknowledgement" field="acknowledgementPercentage" sort={sort} order={order} onSort={handleSortClick} />
           <SortHeaderCell label="Resolution" field="resolutionPercentage" sort={sort} order={order} onSort={handleSortClick} />
+          <span>Priority</span>
+          <span>Product</span>
+          <span>Status</span>
           <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} align="right" />
           <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
         </Box>
@@ -275,12 +278,20 @@ export default function IssuesPage() {
           </Box>
         ) : (items?.length ?? 0) === 0 ? (
           <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, px: 2.5, py: 6 }}>
-            <Box component="span" sx={{ display: "flex", height: 40, width: 40, alignItems: "center", justifyContent: "center", borderRadius: "50%", bgcolor: "var(--sla-ok-tint)", fontSize: 20, fontWeight: 700, color: "var(--sla-ok)" }}>✓</Box>
-            <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-ok)" }}>No matching issues</Box>
-            <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg3)" }}>Nothing matches this filter combination right now.</Box>
+            <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-fg2)" }}>No issues match these filters</Box>
+            {activeFilterCount > 0 && (
+              <Button
+                variant="outlined"
+                size="small"
+                onClick={clearFilters}
+                sx={{ borderColor: "var(--sla-border)", color: "var(--sla-fg2)", textTransform: "none" }}
+              >
+                Clear filters
+              </Button>
+            )}
           </Box>
         ) : (
-          items!.map((item) => <IssueTimelineRow key={item.id} item={item} variant="full" />)
+          items!.map((item) => <IssueTimelineRow key={item.id} item={item} variant="full" ackOnly={isAckOnly(item, noResolution)} />)
         )}
 
         {total > 0 && (

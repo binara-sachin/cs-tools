@@ -58,3 +58,11 @@ export function formatAbsoluteTimestamp(iso: string | null | undefined): string 
     timeZoneName: "shortOffset",
   }).format(new Date(t));
 }
+
+/** Formats a calendar date ("YYYY-MM-DD") or an ISO timestamp as a short "Nov 1" label in UTC. Returns "—" for null, empty, or unparseable input. */
+export function formatShortDate(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const t = Date.parse(iso.length === 10 ? `${iso}T00:00:00Z` : iso);
+  if (Number.isNaN(t)) return "—";
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" }).format(new Date(t));
+}

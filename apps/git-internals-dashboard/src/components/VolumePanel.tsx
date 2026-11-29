@@ -18,17 +18,9 @@ import { Box } from "@mui/material";
 import type { PriorityTier, VolumeEntry } from "@api/types";
 import { productLabel } from "@lib/filters";
 import { tierLabel } from "@lib/palette";
+import { formatShortDate } from "@lib/time";
 
 const MONO = "var(--font-mono)";
-
-/** Formats a week-start date ("YYYY-MM-DD") as a short "Mon D" label, UTC. */
-function weekLabel(iso: string): string {
-  return new Date(iso + "T00:00:00Z").toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    timeZone: "UTC",
-  });
-}
 
 interface VolumePanelProps {
   item: VolumeEntry;
@@ -73,7 +65,7 @@ export function VolumePanel({ item, tiers, colorOf, maxWeek, onFilter }: VolumeP
             {item.weeks.map((w, i) => (
               <Box
                 key={i}
-                title={`Week of ${weekLabel(w.weekStart)} · ${w.total} created`}
+                title={`Week of ${formatShortDate(w.weekStart)} · ${w.total} created`}
                 sx={{ display: "flex", height: "100%", flex: 1, flexDirection: "column-reverse", overflow: "hidden", borderTopLeftRadius: "3px", borderTopRightRadius: "3px" }}
               >
                 {stack.map((priority) => {
@@ -94,7 +86,7 @@ export function VolumePanel({ item, tiers, colorOf, maxWeek, onFilter }: VolumeP
           <Box sx={{ mt: 0.75, display: "flex", gap: 0.5 }}>
             {item.weeks.map((w, i) => (
               <Box key={i} component="span" sx={{ flex: 1, textAlign: "center", fontSize: 9, lineHeight: 1.2, color: "var(--sla-no-sla)", fontFamily: MONO }}>
-                {i % 3 === 0 || i === item.weeks.length - 1 ? weekLabel(w.weekStart) : ""}
+                {i % 3 === 0 || i === item.weeks.length - 1 ? formatShortDate(w.weekStart) : ""}
               </Box>
             ))}
           </Box>

@@ -39,15 +39,18 @@ const stat = (n: number, delta = 0) => ({ n, delta, spark: Array.from({ length: 
 
 const counts = (c: Partial<SlaCounts>): SlaCounts => ({ violated: 0, atRisk: 0, onTrack: 0, paused: 0, finished: 0, none: 0, ...c });
 
-/** An overview whose tiers are `names`; every tier and "no priority" has counts and volume. */
+/**
+ * An overview whose tiers are `names`; every tier and "no priority" has counts and volume.
+ * Each clock's counts of a row add up to its `open`, as the API's do.
+ */
 export function makeOverview(names: string[]): Overview {
   const byPriority: ByPriorityRow[] = [
     ...names.map((priority, i) => ({
       priority,
-      open: 10 + i,
+      open: 27 + i,
       sla: {
-        acknowledgement: counts({ violated: 1 + i, atRisk: 1, onTrack: 2, paused: 1 }),
-        resolution: i === 0 ? counts({ none: 10 }) : counts({ violated: 20 + i, atRisk: 2, onTrack: 3, paused: 1 }),
+        acknowledgement: counts({ violated: 1 + i, atRisk: 1, onTrack: 2, paused: 1, finished: 22 }),
+        resolution: i === 0 ? counts({ none: 27 }) : counts({ violated: 20 + i, atRisk: 2, onTrack: 3, paused: 1, none: 1 }),
       },
     })),
     { priority: null, open: 3, sla: { acknowledgement: counts({ none: 3 }), resolution: counts({ none: 3 }) } },
@@ -80,7 +83,7 @@ export function makeOverview(names: string[]): Overview {
         owner: "org",
         repository: "alpha",
         open: 12,
-        sla: { acknowledgement: counts({ violated: 3, atRisk: 1, onTrack: 5 }), resolution: counts({ violated: 6, atRisk: 2, onTrack: 4 }) },
+        sla: { acknowledgement: counts({ violated: 3, atRisk: 1, onTrack: 8 }), resolution: counts({ violated: 6, atRisk: 2, onTrack: 4 }) },
         worst: true,
       },
       {
@@ -121,25 +124,30 @@ export function makeTimeseries(names: string[]): Timeseries {
   };
 }
 
-const standing = (bucket: "violated" | "atRisk" | "onTrack" | "none", percentage: number) => ({
-  bucket,
-  sla: {
-    state: bucket === "violated" ? ("BREACHED" as const) : bucket === "atRisk" ? ("AT_RISK" as const) : bucket === "none" ? ("NONE" as const) : ("OK" as const),
-    budgetSeconds: 3600,
-    consumedSeconds: Math.round(36 * percentage),
-    remainingSeconds: 0,
-    percentage,
-    running: true,
-    priority: null,
-    policyName: null,
-    schedule: null,
-    startOn: null,
-    endOn: null,
-    pausedSince: null,
-  },
-});
+/** A clock's standing: `percentage` of a budget of `budgetHours` is consumed. */
+const standing = (bucket: "violated" | "atRisk" | "onTrack" | "none", percentage: number, budgetHours = 1) => {
+  const budgetSeconds = budgetHours * HOUR;
+  const consumedSeconds = Math.round((budgetSeconds * percentage) / 100);
+  return {
+    bucket,
+    sla: {
+      state: bucket === "violated" ? ("BREACHED" as const) : bucket === "atRisk" ? ("AT_RISK" as const) : bucket === "none" ? ("NONE" as const) : ("OK" as const),
+      budgetSeconds,
+      consumedSeconds,
+      remainingSeconds: Math.max(0, budgetSeconds - consumedSeconds),
+      percentage,
+      running: true,
+      priority: null,
+      policyName: null,
+      schedule: "business",
+      startOn: null,
+      endOn: null,
+      pausedSince: null,
+    },
+  };
+};
 
-/** Two items: one at the last tier (acknowledgement violated, resolution at risk), one unprioritised and unmapped. */
+/** Three items: one at the last tier (acknowledgement violated, resolution at risk), one unprioritised and unmapped, one at the first tier (no resolution SLA; acknowledgement at risk). */
 export function makeItems(names: string[]): ItemsResponse {
   return {
     items: [
@@ -158,8 +166,8 @@ export function makeItems(names: string[]): ItemsResponse {
         priority: names[names.length - 1],
         openedOn: "2026-01-01T00:00:00Z",
         updatedOn: "2026-01-01T12:00:00Z",
-        acknowledgement: standing("violated", 130),
-        resolution: standing("atRisk", 80),
+        acknowledgement: standing("violated", 130, 10),
+        resolution: standing("atRisk", 80, 24),
       },
       {
         id: "22222222-2222-2222-2222-222222222222",
@@ -179,8 +187,26 @@ export function makeItems(names: string[]): ItemsResponse {
         acknowledgement: standing("onTrack", 20),
         resolution: standing("none", 0),
       },
+      {
+        id: "33333333-3333-3333-3333-333333333333",
+        number: "PD0000103",
+        title: "Ack only thing",
+        productName: "Alpha",
+        owner: "org",
+        repository: "alpha",
+        issueNumber: 103,
+        htmlUrl: "https://github.com/org/alpha/issues/103",
+        status: "WAITING_ON_CS",
+        boardStatusRaw: null,
+        waitsOn: "CS_TEAM",
+        priority: names[0],
+        openedOn: "2026-01-01T00:00:00Z",
+        updatedOn: "2026-01-01T12:00:00Z",
+        acknowledgement: standing("atRisk", 90),
+        resolution: standing("none", 0),
+      },
     ],
-    total: 2,
+    total: 3,
     limit: 20,
     offset: 0,
   };

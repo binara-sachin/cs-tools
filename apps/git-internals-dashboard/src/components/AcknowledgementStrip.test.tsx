@@ -1,0 +1,59 @@
+// Copyright (c) 2026 WSO2 LLC. (https://www.wso2.com).
+//
+// WSO2 LLC. licenses this file to you under the Apache License,
+// Version 2.0 (the "License"); you may not use this file except
+// in compliance with the License.
+// You may obtain a copy of the License at
+//
+// http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { declaredStyle } from "@/testing/declaredStyle";
+import { AcknowledgementStrip } from "./AcknowledgementStrip";
+
+describe("AcknowledgementStrip", () => {
+  it("shows 'Awaiting acknowledgement:' with overdue and due soon as two separate buttons that drill", () => {
+    const onDrill = vi.fn();
+    render(<AcknowledgementStrip overdue={4} dueSoon={2} onDrill={onDrill} />);
+    expect(screen.getByText("Awaiting acknowledgement:")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "4 overdue" }));
+    expect(onDrill).toHaveBeenLastCalledWith("violated");
+    fireEvent.click(screen.getByRole("button", { name: "2 due soon" }));
+    expect(onDrill).toHaveBeenLastCalledWith("atRisk");
+  });
+
+  it("uses the violated tint when something is overdue", () => {
+    render(<AcknowledgementStrip overdue={1} dueSoon={3} onDrill={vi.fn()} />);
+    expect(declaredStyle(screen.getByRole("region", { name: "Acknowledgement" }))).toContain("var(--sla-violated-tint)");
+  });
+
+  it("uses the at-risk tint when nothing is overdue, and shows the zero as plain muted text, not a button", () => {
+    render(<AcknowledgementStrip overdue={0} dueSoon={3} onDrill={vi.fn()} />);
+    expect(declaredStyle(screen.getByRole("region", { name: "Acknowledgement" }))).toContain("var(--sla-at-risk-tint)");
+    expect(screen.getByText("0 overdue").tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: "0 overdue" })).toBeNull();
+    expect(screen.getByRole("button", { name: "3 due soon" })).toBeInTheDocument();
+  });
+
+  it("shows a zero due soon as plain text beside an overdue button", () => {
+    render(<AcknowledgementStrip overdue={4} dueSoon={0} onDrill={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "4 overdue" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "0 due soon" })).toBeNull();
+    expect(screen.getByText("0 due soon")).toBeInTheDocument();
+  });
+
+  it("shows one muted line when both are zero", () => {
+    render(<AcknowledgementStrip overdue={0} dueSoon={0} onDrill={vi.fn()} />);
+    expect(screen.getByText("All open issues acknowledged on time")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByText("Awaiting acknowledgement:")).toBeNull();
+  });
+});
