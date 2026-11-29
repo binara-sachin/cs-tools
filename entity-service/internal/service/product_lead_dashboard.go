@@ -271,7 +271,6 @@ type leadModel struct {
 	statuses []domain.ProductLeadStatus
 	// statusOptions are the effective states an open discussion can carry.
 	statusOptions []domain.ProductLeadStatusOption
-	lastSynced    *time.Time
 }
 
 func newLeadModel(rows []domain.ProductDiscussionDashboardRow, mappings []domain.ProductDiscussionDashboardMapping,
@@ -289,10 +288,6 @@ func newLeadModel(rows []domain.ProductDiscussionDashboardRow, mappings []domain
 		i := evaluateLeadIssue(r, mappings, m.tierSet, now)
 		m.byID[r.ID] = len(m.issues)
 		m.issues = append(m.issues, i)
-		if r.LastSyncedOn != nil && (m.lastSynced == nil || r.LastSyncedOn.After(*m.lastSynced)) {
-			t := *r.LastSyncedOn
-			m.lastSynced = &t
-		}
 	}
 	m.groups = leadGroups(m.issues, mappings)
 	m.statusOptions = leadStatusOptions(statuses, m.issues)
@@ -642,9 +637,9 @@ func leadWorstScore(r domain.ProductLeadProductRow) int {
 // byProduct, volume and options; priorities everything except byPriority and options.
 func (m *leadModel) overview(f leadFilter, snaps []domain.ProductLeadSnapshotRow) domain.ProductLeadDashboard {
 	out := domain.ProductLeadDashboard{
-		GeneratedOn: m.now.In(m.loc), LastSyncedOn: m.lastSynced,
-		Filters: domain.ProductLeadFilters{Products: f.productValues, Priorities: f.priorityValues},
-		Options: m.options(),
+		GeneratedOn: m.now.In(m.loc),
+		Filters:     domain.ProductLeadFilters{Products: f.productValues, Priorities: f.priorityValues},
+		Options:     m.options(),
 	}
 	live := m.open(leadApply, leadApply, f)
 	out.Open = len(live)

@@ -35271,10 +35271,9 @@ components:
 
     ProductLeadDashboard:
       type: object
-      required: [generatedOn, lastSyncedOn, filters, options, hero, open, byProduct, byPriority, volume]
+      required: [generatedOn, filters, options, hero, open, byProduct, byPriority, volume]
       properties:
         generatedOn: {type: string, format: date-time}
-        lastSyncedOn: {type: string, format: date-time, nullable: true, description: "The newest `last_synced_on` of any GitHub link."}
         filters:
           $ref: '#/components/schemas/ProductLeadFilters'
         options:

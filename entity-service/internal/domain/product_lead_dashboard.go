@@ -184,15 +184,14 @@ type ProductLeadVolume struct {
 
 // ProductLeadDashboard is the answer of GET /product-work-items/lead-dashboard.
 type ProductLeadDashboard struct {
-	GeneratedOn  time.Time                `json:"generatedOn"`
-	LastSyncedOn *time.Time               `json:"lastSyncedOn"`
-	Filters      ProductLeadFilters       `json:"filters"`
-	Options      ProductLeadOptions       `json:"options"`
-	Hero         ProductLeadHero          `json:"hero"`
-	Open         int                      `json:"open"`
-	ByProduct    []ProductLeadProductRow  `json:"byProduct"`
-	ByPriority   []ProductLeadPriorityRow `json:"byPriority"`
-	Volume       []ProductLeadVolume      `json:"volume"`
+	GeneratedOn time.Time                `json:"generatedOn"`
+	Filters     ProductLeadFilters       `json:"filters"`
+	Options     ProductLeadOptions       `json:"options"`
+	Hero        ProductLeadHero          `json:"hero"`
+	Open        int                      `json:"open"`
+	ByProduct   []ProductLeadProductRow  `json:"byProduct"`
+	ByPriority  []ProductLeadPriorityRow `json:"byPriority"`
+	Volume      []ProductLeadVolume      `json:"volume"`
 }
 
 // ProductLeadSeries is one line of the trend.

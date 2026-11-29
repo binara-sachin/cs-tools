@@ -161,9 +161,6 @@ func TestProductLeadDashboardIntegration(t *testing.T) {
 	if !statusFound {
 		t.Errorf("options.statuses = %+v", ov.Options.Statuses)
 	}
-	if ov.LastSyncedOn == nil {
-		t.Error("lastSyncedOn is null")
-	}
 
 	items, err := svc.Items(ctx, ProductLeadItemsRequest{Products: mine, Bucket: "violated", Clock: "resolution"})
 	if err != nil {
