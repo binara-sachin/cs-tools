@@ -3084,7 +3084,6 @@ components:
       type: object
       properties:
         generatedOn: {type: string, format: date-time}
-        lastSyncedOn: {type: string, format: date-time, nullable: true}
         filters:
           type: object
           properties:
@@ -3192,7 +3191,7 @@ components:
                         required: [priority, n]
                   required: [weekStart, total, byPriority]
             required: [productName, owner, repository, total, weeks]
-      required: [generatedOn, lastSyncedOn, filters, options, hero, open, byProduct, byPriority, volume]
+      required: [generatedOn, filters, options, hero, open, byProduct, byPriority, volume]
 
     ProductDashboardTimeseries:
       type: object
