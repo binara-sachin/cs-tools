@@ -78,6 +78,12 @@ recalculation cannot register a second one.
   clock (retired policies included) is never given new ones by a recalculate (closed discussions keep their results);
   a reopen still registers through the applicable path.
 - Product-discussion clocks are never published and never reach `/sla-status` (case-like types only).
+- **Product-lead dashboard** (`GET /product-work-items/lead-dashboard`, `/timeseries`, `/items`; `internal/service/product_lead_dashboard.go`)
+  reads both clocks of every open discussion through `computeProductDiscussionSLA` and buckets each one: `violated`
+  (breached, clock not finished), `atRisk`, `onTrack`, `paused`, `finished` (ACHIEVED or COMPLETED) or `none`. Priority tiers are
+  the `priority=X` terms of the active policies' `start_condition` (parsed with `internal/slacondition`), so a new tier is new
+  policy rows only. `POST /product-work-items/sla-snapshots` (daily, service credential) stores each open discussion's buckets in
+  `product_discussion_sla_snapshot` (0312; `?date=` may label it with today or yesterday in Asia/Kolkata, the state written is always the live one) for the trend; items and snapshots carry the effective state as `status`, and `options.statuses` lists the states an open discussion can have; rows older than 400 days are deleted. Nothing here changes a clock.
 
 ## Breach
 

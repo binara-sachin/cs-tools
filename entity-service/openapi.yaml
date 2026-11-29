@@ -10201,6 +10201,336 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
 
+  /product-work-items/lead-dashboard:
+    get:
+      summary: >-
+        Product-lead dashboard: open product discussions by SLA bucket on both clocks, by product and by
+        priority tier, with sparklines and opening volume (internal callers only; present only when
+        GIT_INTERNALS_ENABLED=true).
+      description: >-
+        Computed in Go from every product discussion that has a GitHub link which is not DELETED, in the
+        Asia/Kolkata calendar; a discussion's product, open state and waits-on are those of
+        `GET /product-work-items/dashboard`. Every figure counts open discussions and is given for the
+        Acknowledgement clock (the newest RESPONSE clock) and the Resolution clock (the newest RESOLUTION
+        clock). A discussion's bucket for a clock is `violated` (breached, not finished), `atRisk`,
+        `onTrack`, `paused` (waits on CS), `finished` (met, or breached with an end time) or `none` (no
+        clock of that kind); the six partition the open set per clock. Priority tiers are the `priority=X`
+        terms of the active `sla_policy` rows with `applies_to = PRODUCT_DISCUSSION`, in natural order
+        (P2 before P10); a discussion whose stored priority is not a tier has priority null. `products`
+        filters everything except `byProduct`, `volume` and `options`; `priorities` everything except
+        `byPriority` and `options`. `hero.*.spark` is the 15 newest snapshot days before today then today
+        computed live (a day without a snapshot is 0); `delta` is today minus yesterday. `worst` marks the
+        product with the highest `violated*3 + atRisk` summed over both clocks, when above 0. `volume` is
+        the discussions opened per week (Monday start) over the last 12 weeks, open or not. The loaded
+        rows are cached in process for `GIT_INTERNALS_LEAD_DASHBOARD_CACHE_TTL` (default 30s); the
+        standing is computed at request time. No case, account, team or opener appears.
+      operationId: getProductLeadDashboard
+      parameters:
+        - name: products
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+          description: >-
+            Repeatable (`?products=a&products=b`, never split on commas). A product name, matched
+            case-insensitively, or `Unmapped:<owner>/<repository>` for an unmapped repository. Empty or
+            omitted selects all.
+        - name: priorities
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+          description: Repeatable. A priority tier from `options.priorities`, or `none` for the untracked.
+      responses:
+        "200":
+          description: The dashboard.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductLeadDashboard'
+        "400":
+          description: A `products` value is neither a product name nor `Unmapped:<owner>/<repository>` of a known repository, or a `priorities` value is neither a tier nor `none`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: No valid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Not an internal caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /product-work-items/lead-dashboard/timeseries:
+    get:
+      summary: >-
+        Product-lead dashboard trend: open discussions per day in a bucket, per priority tier or in total
+        (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
+      description: >-
+        One point per day over the last `days` days, today last. Past days come from the daily SLA
+        snapshot (a day without one is 0), today is computed live. With `groupBy=priority` there is one
+        series per tier in natural order plus `none` (label "No priority"); with `groupBy=none` one series
+        with key `all`. `metric=open` counts every open discussion and needs no `clock`. Only `products`
+        filters.
+      operationId: getProductLeadTimeseries
+      parameters:
+        - name: clock
+          in: query
+          required: false
+          schema: {type: string, enum: [acknowledgement, resolution]}
+          description: Required unless `metric` is `open`.
+        - name: days
+          in: query
+          required: false
+          schema: {type: integer, minimum: 7, maximum: 365, default: 30}
+        - name: metric
+          in: query
+          required: false
+          schema: {type: string, enum: [violated, atRisk, open], default: violated}
+        - name: groupBy
+          in: query
+          required: false
+          schema: {type: string, enum: [priority, none], default: priority}
+        - name: products
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+          description: >-
+            Repeatable (`?products=a&products=b`, never split on commas). A product name, matched
+            case-insensitively, or `Unmapped:<owner>/<repository>` for an unmapped repository. Empty or
+            omitted selects all.
+      responses:
+        "200":
+          description: The series.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductLeadTimeseries'
+        "400":
+          description: An unknown `metric`, `groupBy`, `clock` or product, `clock` missing for a metric other than `open`, or `days` out of range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: No valid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Not an internal caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /product-work-items/lead-dashboard/items:
+    get:
+      summary: >-
+        Product-lead dashboard list: the open discussions behind a figure, with both SLA clocks (internal
+        callers only; present only when GIT_INTERNALS_ENABLED=true).
+      description: >-
+        Open discussions only, under the same definitions as `GET /product-work-items/lead-dashboard`, so a
+        count there equals `total` here for the matching `bucket`, `clock` and filters. `status` is
+        the discussion's effective state (the normalised board status, with a GitHub reopen applied;
+        OPEN when it is not on a board); `boardStatusRaw` is the board column as GitHub names it. `updatedOn` is the link's
+        `github_updated_on`, else its `last_synced_on`. `sort=slaPercentage` orders by the larger
+        percentage of the two clocks, counting unfinished clocks only; ties are broken by number.
+      operationId: listProductLeadItems
+      parameters:
+        - name: bucket
+          in: query
+          required: false
+          schema: {type: string, enum: [violated, atRisk, onTrack, paused, finished, none, productSide, attention, untracked]}
+          description: >-
+            The first six need `clock`. `productSide` is open and not waiting on CS; `attention` is violated
+            or at risk on either clock; `untracked` is priority null.
+        - name: clock
+          in: query
+          required: false
+          schema: {type: string, enum: [acknowledgement, resolution]}
+        - name: products
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+          description: >-
+            Repeatable (`?products=a&products=b`, never split on commas). A product name, matched
+            case-insensitively, or `Unmapped:<owner>/<repository>` for an unmapped repository. Empty or
+            omitted selects all.
+        - name: priorities
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+          description: Repeatable. A priority tier from `options.priorities`, or `none` for the untracked.
+        - name: statuses
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string}
+          description: Repeatable; an effective state from `options.statuses` of the overview (for example `WAITING_ON_CS`), matched exactly. Another value is a 400.
+        - name: acknowledgementBuckets
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string, enum: [violated, atRisk, onTrack, paused, finished, none]}
+        - name: resolutionBuckets
+          in: query
+          required: false
+          style: form
+          explode: true
+          schema:
+            type: array
+            items: {type: string, enum: [violated, atRisk, onTrack, paused, finished, none]}
+        - name: q
+          in: query
+          required: false
+          schema: {type: string}
+          description: A substring of the title (case-insensitive), the work item number, or a number equal to the GitHub issue number or to the work item's number (PD0000123 is 123).
+        - name: sort
+          in: query
+          required: false
+          schema: {type: string, enum: [slaPercentage, acknowledgementPercentage, resolutionPercentage, created, updated], default: slaPercentage}
+        - name: order
+          in: query
+          required: false
+          schema: {type: string, enum: [desc, asc], default: desc}
+        - name: limit
+          in: query
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - name: offset
+          in: query
+          required: false
+          schema: {type: integer, minimum: 0, default: 0}
+      responses:
+        "200":
+          description: One page of the matching discussions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductLeadItems'
+        "400":
+          description: An unknown product, priority, status, bucket, clock, sort or order, a `bucket` that needs a `clock` without one, or `limit` or `offset` out of range.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: No valid token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Not an internal caller.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /product-work-items/sla-snapshots:
+    post:
+      summary: >-
+        Write today's SLA snapshot of the open product discussions and prune old ones (service credential
+        only; present only when GIT_INTERNALS_ENABLED=true).
+      description: >-
+        Stores one `product_discussion_sla_snapshot` row per open discussion for the day named by
+        `date` (default today, Asia/Kolkata; priority as stored, effective status, waits on, the two buckets, on product side). A
+        second call for the same day replaces the first: rows are upserted on (date, work item) and the
+        day's other rows are removed. Rows older than 400 days are deleted. Reads the database, never the
+        dashboard's cache. For an internal service credential (a client in M2M_CLIENT_IDS); its caller is
+        csm-scheduled-tasks, once a day.
+      operationId: writeProductLeadSlaSnapshot
+      parameters:
+        - name: date
+          in: query
+          required: false
+          schema: {type: string, format: date}
+          description: >-
+            The day the snapshot is labelled with, YYYY-MM-DD (Asia/Kolkata): today or yesterday. Absent
+            means today. The state written is always the live state at call time. The 400-day retention
+            is counted from today whatever the label.
+      responses:
+        "200":
+          description: What the call wrote.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductLeadSnapshotResult'
+        "400":
+          description: '`date` is malformed, or is neither today nor yesterday in Asia/Kolkata.'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          description: No valid credential.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "403":
+          description: Caller is not an internal service credential (a user token is refused).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "500":
+          description: Internal server error.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
   /product-work-items/reconcile:
     post:
       summary: >-
@@ -34761,6 +35091,290 @@ components:
           description: Up to 20 open issues whose SLA is breached, highest SLA percentage first.
           items:
             $ref: '#/components/schemas/ProductDiscussionDashboardItem'
+
+    ProductLeadSlaCounts:
+      type: object
+      description: Open discussions by SLA bucket of one clock; the six add up to the open count.
+      required: [violated, atRisk, onTrack, paused, finished, none]
+      properties:
+        violated: {type: integer}
+        atRisk: {type: integer}
+        onTrack: {type: integer}
+        paused: {type: integer}
+        finished: {type: integer}
+        none: {type: integer}
+
+    ProductLeadSlaByClock:
+      type: object
+      required: [acknowledgement, resolution]
+      properties:
+        acknowledgement:
+          $ref: '#/components/schemas/ProductLeadSlaCounts'
+        resolution:
+          $ref: '#/components/schemas/ProductLeadSlaCounts'
+
+    ProductLeadStat:
+      type: object
+      required: [n, delta, spark]
+      properties:
+        n: {type: integer, description: "Today, computed live."}
+        delta: {type: integer, description: "Today minus yesterday."}
+        spark:
+          type: array
+          minItems: 16
+          maxItems: 16
+          description: The 15 newest snapshot days before today (a day without a snapshot is 0), then today.
+          items: {type: integer}
+
+    ProductLeadStatByClock:
+      type: object
+      required: [acknowledgement, resolution]
+      properties:
+        acknowledgement:
+          $ref: '#/components/schemas/ProductLeadStat'
+        resolution:
+          $ref: '#/components/schemas/ProductLeadStat'
+
+    ProductLeadClockBudget:
+      type: object
+      required: [budgetSeconds, schedule]
+      properties:
+        budgetSeconds: {type: integer, format: int64}
+        schedule: {type: string, description: "The SLA calendar name."}
+
+    ProductLeadProductOption:
+      type: object
+      required: [productName, owner, repository]
+      properties:
+        productName: {type: string, nullable: true, description: "Null for an unmapped repository, selected with `Unmapped:<owner>/<repository>`."}
+        owner: {type: string}
+        repository: {type: string}
+
+    ProductLeadPriorityOption:
+      type: object
+      required: [priority, acknowledgement, resolution]
+      properties:
+        priority: {type: string, description: "A priority tier."}
+        acknowledgement:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProductLeadClockBudget'
+          description: Null when the tier has no acknowledgement clock.
+        resolution:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/ProductLeadClockBudget'
+          description: Null when the tier has no resolution clock (P0 today).
+
+    ProductLeadStatusOption:
+      type: object
+      required: [status, waitsOn]
+      properties:
+        status: {type: string, description: "An effective state an open discussion can carry: OPEN, REOPENED, the non-terminal normalised statuses of the board status map, any state present among the open discussions, and OTHER last."}
+        waitsOn: {type: string, enum: [CS, PRODUCT_TEAM, CUSTOMER, NOBODY], description: "Who a discussion in that state waits on: CS for WAITING_ON_CS, else the map's value, else PRODUCT_TEAM."}
+
+    ProductLeadOptions:
+      type: object
+      required: [products, priorities, statuses]
+      properties:
+        products:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductLeadProductOption'
+        priorities:
+          type: array
+          description: The tier list, in natural order; the only source of priorities.
+          items:
+            $ref: '#/components/schemas/ProductLeadPriorityOption'
+        statuses:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductLeadStatusOption'
+
+    ProductLeadFilters:
+      type: object
+      required: [products, priorities]
+      properties:
+        products:
+          type: array
+          items: {type: string}
+        priorities:
+          type: array
+          items: {type: string}
+
+    ProductLeadHero:
+      type: object
+      required: [violated, atRisk, productSide]
+      properties:
+        violated:
+          $ref: '#/components/schemas/ProductLeadStatByClock'
+        atRisk:
+          $ref: '#/components/schemas/ProductLeadStatByClock'
+        productSide:
+          $ref: '#/components/schemas/ProductLeadStat'
+
+    ProductLeadProductRow:
+      type: object
+      required: [productName, owner, repository, open, sla, worst]
+      properties:
+        productName: {type: string, nullable: true}
+        owner: {type: string}
+        repository: {type: string}
+        open: {type: integer}
+        sla:
+          $ref: '#/components/schemas/ProductLeadSlaByClock'
+        worst: {type: boolean}
+
+    ProductLeadPriorityRow:
+      type: object
+      required: [priority, open, sla]
+      properties:
+        priority: {type: string, nullable: true, description: "Null for the untracked (no priority, or a value with no policy)."}
+        open: {type: integer}
+        sla:
+          $ref: '#/components/schemas/ProductLeadSlaByClock'
+
+    ProductLeadPriorityCount:
+      type: object
+      required: [priority, n]
+      properties:
+        priority: {type: string, nullable: true}
+        n: {type: integer}
+
+    ProductLeadVolumeWeek:
+      type: object
+      required: [weekStart, total, byPriority]
+      properties:
+        weekStart: {type: string, format: date, description: "The Monday of the week (Asia/Kolkata)."}
+        total: {type: integer}
+        byPriority:
+          type: array
+          description: Every tier in order, then null.
+          items:
+            $ref: '#/components/schemas/ProductLeadPriorityCount'
+
+    ProductLeadVolume:
+      type: object
+      required: [productName, owner, repository, total, weeks]
+      properties:
+        productName: {type: string, nullable: true}
+        owner: {type: string}
+        repository: {type: string}
+        total: {type: integer, description: "Discussions opened over the 12 weeks."}
+        weeks:
+          type: array
+          minItems: 12
+          maxItems: 12
+          description: The last 12 weeks, oldest first, this week last.
+          items:
+            $ref: '#/components/schemas/ProductLeadVolumeWeek'
+
+    ProductLeadDashboard:
+      type: object
+      required: [generatedOn, lastSyncedOn, filters, options, hero, open, byProduct, byPriority, volume]
+      properties:
+        generatedOn: {type: string, format: date-time}
+        lastSyncedOn: {type: string, format: date-time, nullable: true, description: "The newest `last_synced_on` of any GitHub link."}
+        filters:
+          $ref: '#/components/schemas/ProductLeadFilters'
+        options:
+          $ref: '#/components/schemas/ProductLeadOptions'
+        hero:
+          $ref: '#/components/schemas/ProductLeadHero'
+        open: {type: integer, description: "Open discussions under the filters."}
+        byProduct:
+          type: array
+          description: Every active product and every product or unmapped repository with a discussion; sorted by name (unmapped last).
+          items:
+            $ref: '#/components/schemas/ProductLeadProductRow'
+        byPriority:
+          type: array
+          description: Every tier in order, then the untracked (priority null).
+          items:
+            $ref: '#/components/schemas/ProductLeadPriorityRow'
+        volume:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductLeadVolume'
+
+    ProductLeadSeries:
+      type: object
+      required: [key, label, points]
+      properties:
+        key: {type: string, description: "A tier, `none` for the untracked, or `all`."}
+        label: {type: string}
+        points:
+          type: array
+          description: One count per entry of `dates`.
+          items: {type: integer}
+
+    ProductLeadTimeseries:
+      type: object
+      required: [days, metric, groupBy, clock, dates, series]
+      properties:
+        days: {type: integer}
+        metric: {type: string, enum: [violated, atRisk, open]}
+        groupBy: {type: string, enum: [priority, none]}
+        clock: {type: string, nullable: true, description: "acknowledgement or resolution, as asked; null for `metric=open` without a clock."}
+        dates:
+          type: array
+          description: The days, oldest first, today last (YYYY-MM-DD, Asia/Kolkata).
+          items: {type: string, format: date}
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductLeadSeries'
+
+    ProductLeadItemClock:
+      type: object
+      required: [bucket, sla]
+      properties:
+        bucket: {type: string, enum: [violated, atRisk, onTrack, paused, finished, none]}
+        sla:
+          $ref: '#/components/schemas/ProductDiscussionSla'
+
+    ProductLeadItem:
+      type: object
+      required: [id, number, title, productName, owner, repository, issueNumber, htmlUrl, status, boardStatusRaw, waitsOn, priority, openedOn, updatedOn, acknowledgement, resolution]
+      properties:
+        id: {type: string, format: uuid}
+        number: {type: string}
+        title: {type: string}
+        productName: {type: string, nullable: true}
+        owner: {type: string}
+        repository: {type: string}
+        issueNumber: {type: integer}
+        htmlUrl: {type: string, nullable: true}
+        boardStatus: {type: string, description: "The effective state (normalised board status, a GitHub reopen applied)."}
+        boardStatusRaw: {type: string, nullable: true, description: "The board column as GitHub names it."}
+        waitsOn: {type: string, enum: [CS, PRODUCT_TEAM, CUSTOMER, NOBODY]}
+        priority: {type: string, nullable: true, description: "A tier, or null when untracked."}
+        openedOn: {type: string, format: date-time}
+        updatedOn: {type: string, format: date-time, nullable: true}
+        acknowledgement:
+          $ref: '#/components/schemas/ProductLeadItemClock'
+        resolution:
+          $ref: '#/components/schemas/ProductLeadItemClock'
+
+    ProductLeadItems:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductLeadItem'
+        total: {type: integer}
+        limit: {type: integer}
+        offset: {type: integer}
+
+    ProductLeadSnapshotResult:
+      type: object
+      required: [snapshotDate, written, deleted]
+      properties:
+        snapshotDate: {type: string, format: date, description: "The day used: the `date` asked for, else today in Asia/Kolkata."}
+        written: {type: integer, description: "Rows now in the snapshot of that day."}
+        deleted: {type: integer, description: "Rows older than 400 days that were deleted."}
 
     ProductDiscussionRecipient:
       type: object

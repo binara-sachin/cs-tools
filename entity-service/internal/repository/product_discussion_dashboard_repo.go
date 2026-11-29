@@ -29,7 +29,7 @@ import (
 // are internal-only.
 type ProductDiscussionDashboardRepository interface {
 	// ListRows returns one row per PRODUCT_DISCUSSION work item with a github_issue_link
-	// that is not DELETED, each with its newest resolution clock.
+	// that is not DELETED, each with its newest resolution and response clock.
 	ListRows(ctx context.Context) ([]domain.ProductDiscussionDashboardRow, error)
 	// ListMappings returns every product_repo_mapping row, active or not.
 	ListMappings(ctx context.Context) ([]domain.ProductDiscussionDashboardMapping, error)
@@ -70,7 +70,8 @@ var productDiscussionDashboardRowsSQL = `
 	       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
 	         WHERE e.work_item_id = pwi.id AND e.raw_status IS NOT NULL AND e.to_status = 'CLOSED'),
 	       wi.id::TEXT, wi.number, wi.subject,
-	       COALESCE(wi.type = ANY(` + caseLikeWorkItemTypes + `) AND ` + caseLikeStateColumn + ` IS DISTINCT FROM 'CLOSED', FALSE)
+	       COALESCE(wi.type = ANY(` + caseLikeWorkItemTypes + `) AND ` + caseLikeStateColumn + ` IS DISTINCT FROM 'CLOSED', FALSE),
+	       g.github_updated_on, g.board_status_raw
 	  FROM work_item pwi
 	  JOIN product_discussion pd ON pd.id = pwi.id
 	  JOIN github_issue_link g ON g.work_item_id = pwi.id` + productDiscussionOriginLinkJoinFor("pwi") + `
@@ -99,7 +100,8 @@ func (r *productDiscussionDashboardRepo) ListRows(ctx context.Context) ([]domain
 			&d.OpenedOn, &d.GitHubClosedOn, &d.LastSyncedOn,
 			&d.Priority, &d.OpenedByEmail, &d.BoardWaitsOn,
 			&d.LatestBoardEventOn, &d.LatestReopenEventOn, &d.LatestWOCEventOn, &d.LatestResolvedEventOn, &d.LatestClosedEventOn,
-			&caseID, &caseNumber, &caseSubject, &caseOpen); err != nil {
+			&caseID, &caseNumber, &caseSubject, &caseOpen,
+			&d.GitHubUpdatedOn, &d.BoardStatusRaw); err != nil {
 			return nil, fmt.Errorf("scan product discussion dashboard row: %w", err)
 		}
 		d.Labels = []string{}
@@ -138,8 +140,13 @@ func (r *productDiscussionDashboardRepo) ListRows(ctx context.Context) ([]domain
 	if err != nil {
 		return nil, err
 	}
+	responseClocks, err := loadProductDiscussionClocks(ctx, r.db, ids, productDiscussionTargetResponse)
+	if err != nil {
+		return nil, err
+	}
 	for i := range out {
 		out[i].Clock = clocks[out[i].ID]
+		out[i].ResponseClock = responseClocks[out[i].ID]
 	}
 	return out, nil
 }

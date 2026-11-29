@@ -76,6 +76,12 @@ type ProductDiscussionDashboardRow struct {
 	// Cases are every case with an active AFFECTS link, the originating one first (Case is Cases[0] when set).
 	Cases []ProductDiscussionDashboardCase
 	Clock *ProductDiscussionClock
+	// GitHubUpdatedOn is github_issue_link.github_updated_on; BoardStatusRaw the board column
+	// as GitHub names it; ResponseClock the newest RESPONSE clock. The product-lead
+	// dashboard reads them; the phase 4 dashboard does not.
+	GitHubUpdatedOn *time.Time
+	BoardStatusRaw  *string
+	ResponseClock   *ProductDiscussionClock
 }
 
 // ProductDiscussionLead is one lead email of an active product_repo_mapping row.

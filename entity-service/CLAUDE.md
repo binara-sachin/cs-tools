@@ -70,6 +70,7 @@ The server loads `.env` automatically on startup (silently ignored if absent). P
 | `GIT_INTERNALS_WEBHOOK_HOOKS` | no | — | Comma-separated `org/hookId` pairs (for example `wso2-enterprise/123456789`) of the GitHub organisation webhooks whose failed deliveries `POST /product-work-items/webhook-redeliveries` asks GitHub to deliver again. Empty = not configured (that route answers `{"skipped":"not_configured"}`). Blank entries are ignored; an entry with no slash, a non-numeric or non-positive id, an empty org, or characters outside `[A-Za-z0-9._-]` in the org refuses to start when `GIT_INTERNALS_ENABLED=true`; with it off the value is ignored (startup WARN) |
 | `GIT_INTERNALS_COMMAND_INTERVAL` | no | `10s` | How often the git-internals write-back worker delivers queued portal actions (comment, move to WOW, close) to GitHub. Runs only where the git-internals routes are registered |
 | `GIT_INTERNALS_CONTENT_CACHE_TTL` | no | `15m` | How long `GET /product-work-items/{id}/content` keeps a discussion's live GitHub content (issue body, comments) in memory, per process. `0` turns the cache off (every read goes to GitHub, no stale fallback). Negative or unparseable gives the default with a startup WARN. Delivery and webhooks evict an entry early through `github_issue_link.content_changed_on` |
+| `GIT_INTERNALS_LEAD_DASHBOARD_CACHE_TTL` | no | `30s` | How long the product-lead dashboard reads (`GET /product-work-items/lead-dashboard` and its `/timeseries` and `/items`) reuse the product discussion rows, mappings, SLA policies and status map they loaded, per process. `0` turns the cache off. Negative or unparseable gives the default with a startup WARN. The SLA standing is computed per request and never cached; `POST /product-work-items/sla-snapshots` never reads the cache |
 | `ENGINEERING_ENTITY_BASE_URL` | no* | — | WSO2 engineering entity service base URL. *Required when the gate is on or any `ENGINEERING_ENTITY_*` var is set |
 | `ENGINEERING_ENTITY_TOKEN_URL` | no* | — | OAuth2 token endpoint. Token URL, client id and client secret are all-or-none; with none set the client sends no `Authorization` header (local use) and startup logs a WARN |
 | `ENGINEERING_ENTITY_CLIENT_ID` | no* | — | OAuth2 client id |
@@ -13642,6 +13643,25 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   name; none is "Unmapped". `product_repo_mapping.lead_emails` (migration 0310, set by SQL) feeds only the
   recipients route; it is deliberately not in `domain.ProductRepoMapping` or `GET /products/github-repo`, which has
   no access check. Test: `product_discussion_dashboard_test.go`, `..._integration_test.go`, `server/product_discussion_dashboard_routes_test.go`.
+- **Product-lead dashboard routes (same gate):** `GET /product-work-items/lead-dashboard`, `.../timeseries` and `.../items`
+  (`internalOnly`) and `POST /product-work-items/sla-snapshots` (`serviceOnly`; csm-scheduled-tasks, once a day).
+  Every definition is in `service/product_lead_dashboard.go` (`leadModel`, pure: `now` is passed in), fed by the phase 4
+  loader plus the RESPONSE clock, `github_updated_on` and `board_status_raw`, and by `repository/product_lead_dashboard_repo.go`
+  (tier policies, `board_status_map`, the snapshot table). Two clocks always: acknowledgement (RESPONSE) and resolution; a
+  discussion's bucket per clock is violated, atRisk, onTrack, paused, finished or none, and the six partition the open set.
+  **No priority is named in Go:** the tiers are the `priority=X` equality terms of the active `PRODUCT_DISCUSSION`
+  `sla_policy.start_condition` rows (read with `internal/slacondition`), natural order; a stored priority that is not a tier
+  reads as null. A new tier is new policy rows, nothing else. `products` filters all but `byProduct`/`volume`/`options`,
+  `priorities` all but `byPriority`/`options`; a count on the overview equals `total` of the matching `/items` call.
+  `product_discussion_sla_snapshot` (migration 0312, RLS 100031, not audited) holds one row per open discussion per
+  Asia/Kolkata day (`status` is the effective state: reopen applied, OPEN when off the board); the write replaces the day
+  (`?date=` today or yesterday only, so a run just after midnight can still label its own day; the state is always live) and
+  prunes rows older than 400 days from today. `options.statuses` is built in code (OPEN, REOPENED, the non-terminal map
+  statuses once each, states present in the open set, OTHER) and is what the items `statuses` filter validates against; the product is resolved at read time
+  from the current rows (a snapshot row whose discussion is gone has none, so a `products` filter drops it). The loaded rows
+  are cached `GIT_INTERNALS_LEAD_DASHBOARD_CACHE_TTL`; standing never is. Test: `product_lead_dashboard_test.go`,
+  `..._service_test.go`, `..._integration_test.go`, `repository/product_lead_dashboard_repo_integration_test.go`,
+  `server/product_lead_dashboard_routes_test.go`.
 - **`s_dip` is maintained by entity-service** (`service/product_discussion_case_tags.go`,
   `repository/product_discussion_case_tag_repo.go`; wired only with git internals active). A case that has at least one
   AFFECTS link from a product discussion carries `s_dip` exactly while one of its actively linked product discussions is open

@@ -879,6 +879,11 @@ type Config struct {
 	// kept in memory. 0 turns the cache off. A negative or unparseable value is the
 	// default, with a startup warning.
 	GitInternalsContentCacheTTL time.Duration
+	// GitInternalsLeadDashboardCacheTTL is GIT_INTERNALS_LEAD_DASHBOARD_CACHE_TTL (default
+	// 30s): how long the product-lead dashboard reuses the product discussions it loaded
+	// (rows, mappings, SLA policies, status map). 0 turns the cache off. A negative or
+	// unparseable value is the default, with a startup warning.
+	GitInternalsLeadDashboardCacheTTL time.Duration
 	// GitInternalsBotLogins is GIT_INTERNALS_BOT_LOGINS (comma-separated): the
 	// portal's own GitHub accounts. A comment they post on a product discussion is not
 	// mirrored back as a new comment. github-project-automation[bot] is never
@@ -1146,6 +1151,7 @@ func Load() *Config {
 		GitInternalsEnabled:                           os.Getenv("GIT_INTERNALS_ENABLED") == "true",
 		GitInternalsCommandInterval:                   envDuration("GIT_INTERNALS_COMMAND_INTERVAL", 10*time.Second),
 		GitInternalsContentCacheTTL:                   envDurationAllowZero("GIT_INTERNALS_CONTENT_CACHE_TTL", 15*time.Minute),
+		GitInternalsLeadDashboardCacheTTL:             envDurationAllowZero("GIT_INTERNALS_LEAD_DASHBOARD_CACHE_TTL", 30*time.Second),
 		GitInternalsBotLogins:                         splitLoginList(os.Getenv("GIT_INTERNALS_BOT_LOGINS")),
 		GitInternalsWebhookHooks:                      splitLoginList(os.Getenv("GIT_INTERNALS_WEBHOOK_HOOKS")),
 		EngineeringEntityBaseURL:                      strings.TrimSpace(os.Getenv("ENGINEERING_ENTITY_BASE_URL")),

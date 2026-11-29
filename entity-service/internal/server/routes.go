@@ -2901,6 +2901,15 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("GET /product-work-items/dashboard", internalOnly(accessSvc, productDashboardHandler.GetDashboard))
 		mux.HandleFunc("GET /reports/product-discussions", internalOnly(accessSvc, productDashboardHandler.GetReport))
 		mux.HandleFunc("GET /reports/product-discussions/recipients", internalOnly(accessSvc, productDashboardHandler.GetRecipients))
+		// Product-lead dashboard: three internal reads and the scheduler's daily snapshot. The
+		// literals win over "/product-work-items/{id}" like "/product-work-items/dashboard".
+		productLeadHandler := handler.NewProductLeadDashboardHandler(service.NewProductLeadDashboardService(
+			repository.NewProductDiscussionDashboardRepository(repository.NewScoped(db)),
+			repository.NewProductLeadDashboardRepository(repository.NewScoped(db)), nil, cfg.GitInternalsLeadDashboardCacheTTL))
+		mux.HandleFunc("GET /product-work-items/lead-dashboard", internalOnly(accessSvc, productLeadHandler.GetOverview))
+		mux.HandleFunc("GET /product-work-items/lead-dashboard/timeseries", internalOnly(accessSvc, productLeadHandler.GetTimeseries))
+		mux.HandleFunc("GET /product-work-items/lead-dashboard/items", internalOnly(accessSvc, productLeadHandler.GetItems))
+		mux.HandleFunc("POST /product-work-items/sla-snapshots", serviceOnly(accessSvc, productLeadHandler.WriteSnapshot))
 		mux.HandleFunc("POST /product-work-items/{id}/comments", internalOnly(accessSvc, productDiscussionWriteHandler.AddComment))
 		mux.HandleFunc("POST /product-work-items/{id}/board-status", internalOnly(accessSvc, productDiscussionWriteHandler.SetBoardStatus))
 		mux.HandleFunc("POST /product-work-items/{id}/close", internalOnly(accessSvc, productDiscussionWriteHandler.CloseProductWorkItem))
