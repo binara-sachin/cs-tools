@@ -213,7 +213,7 @@ func TestProductDiscussionUniqueConstraints(t *testing.T) {
 	}
 
 	// work_item_status_event: dedupe_key.
-	ev := `INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key)
+	ev := `INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key)
 		VALUES ($1, 'OPEN', 'PRODUCT_TEAM', NOW(), 'WEBHOOK', $2)`
 	pdExec(t, ctx, tx, ev, pd, "delivery-1")
 	pdExpectUnique(t, ctx, tx, "work_item_status_event_dedupe_key", ev, pd2, "delivery-1")
@@ -333,7 +333,7 @@ func TestProductDiscussionRowLevelSecurity(t *testing.T) {
 	pdExec(t, ctx, tx, `INSERT INTO product_discussion (id, priority) VALUES ($1, 'P2')`, pdID)
 	pdExec(t, ctx, tx, `INSERT INTO github_issue_link (work_item_id, owner, repository, issue_number, node_id) VALUES ($1, 'o', 'r', 1, 'I_rls')`, pdID)
 	pdExec(t, ctx, tx, `INSERT INTO work_item_link (from_id, to_id, kind, source, created_by, updated_by) VALUES ($1, $2, 'AFFECTS', 'CREATION', 't', 't')`, pdID, caseID)
-	pdExec(t, ctx, tx, `INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key) VALUES ($1, 'OPEN', 'PRODUCT_TEAM', NOW(), 'WEBHOOK', 'rls-1')`, pdID)
+	pdExec(t, ctx, tx, `INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key) VALUES ($1, 'OPEN', 'PRODUCT_TEAM', NOW(), 'WEBHOOK', 'rls-1')`, pdID)
 	pdExec(t, ctx, tx, `INSERT INTO work_item_creation_request (idempotency_key, case_id, request_hash, kind, created_by, updated_by) VALUES ('rls', $1, 'h', 'PRODUCT_DISCUSSION', 't', 't')`, caseID)
 	for _, id := range []string{caseID, pdID} {
 		pdExec(t, ctx, tx, `INSERT INTO comment (created_on, created_by, work_item_id, content) VALUES (NOW(), 'test', $1, 'c')`, id)

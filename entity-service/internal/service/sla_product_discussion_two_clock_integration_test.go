@@ -468,7 +468,7 @@ func TestProductDiscussionTwoClockIntegration_PriorityRoundTripOnAnAcknowledgedD
 }
 
 // A finished clock whose policy was deactivated and replaced by an active policy for the SAME
-// priority and kind keeps its result on a revise (the daily reconcile included): only a change
+// priority and kind keeps its result on a revise (the hourly reconcile included): only a change
 // of priority retires a finished clock.
 func TestProductDiscussionTwoClockIntegration_RetireKeepsAFinishedClockOfAReplacedPolicy(t *testing.T) {
 	e := newPDSLAEnv(t)

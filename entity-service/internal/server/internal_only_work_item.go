@@ -39,7 +39,7 @@ var newWorkItemTypeGuard = func(db *pgxpool.Pool) internalOnlyWorkItemRejecter {
 // as registering its routes), else the identity wrapper, so with the flag off
 // the wrapped routes are exactly the routes they were.
 func newCaseIDGuard(cfg *config.Config, db *pgxpool.Pool) func(http.HandlerFunc) http.HandlerFunc {
-	if !cfg.GitInternalsActive() || db == nil || cfg.DataSource == config.DataSourceServiceNow {
+	if !cfg.GitInternalsServed(db != nil) {
 		return func(h http.HandlerFunc) http.HandlerFunc { return h }
 	}
 	g := newWorkItemTypeGuard(db)

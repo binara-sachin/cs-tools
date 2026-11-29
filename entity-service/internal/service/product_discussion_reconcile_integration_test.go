@@ -107,7 +107,7 @@ func (e *rcEnv) mkLinked(n int, title, rawStatus string) string {
 
 func (e *rcEnv) seedEvent(wi, raw, key string, at time.Time) {
 	e.t.Helper()
-	e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+	e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 		VALUES ($1::uuid, 'OPEN', 'PRODUCT_TEAM', $2, 'WEBHOOK', $3, $4)`, wi, at, key, raw)
 }
 
@@ -678,7 +678,7 @@ func TestProductDiscussionReconcileIntegration_WebhookMoveAdoptsTheSyntheticEven
 	tSyn := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
 	real := tSyn.Add(-3 * time.Hour)
 	seedSyn := func(wi, raw string, at time.Time) {
-		e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+		e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 			VALUES ($1::uuid, 'WAITING_ON_CS', 'CS', $2, 'RECONCILE', $3, $4)`, wi, at, "reconcile:"+wi+":WAITING_ON_CS:"+at.Format("2006-01-02"), raw)
 	}
 	move := func(wi, key string, at time.Time) {
@@ -693,7 +693,7 @@ func TestProductDiscussionReconcileIntegration_WebhookMoveAdoptsTheSyntheticEven
 		From *string
 	}
 	events := func(wi string) []ev {
-		rows, err := e.pool.Query(e.ctx, `SELECT occurred_at, from_status FROM work_item_status_event WHERE work_item_id = $1::uuid AND to_status = 'WAITING_ON_CS' ORDER BY occurred_at`, wi)
+		rows, err := e.pool.Query(e.ctx, `SELECT occurred_on, from_status FROM work_item_status_event WHERE work_item_id = $1::uuid AND to_status = 'WAITING_ON_CS' ORDER BY occurred_on`, wi)
 		if err != nil {
 			t.Fatal(err)
 		}

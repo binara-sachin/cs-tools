@@ -240,8 +240,8 @@ type pwhEvent struct {
 
 func (e *pwhEnv) events(wi string) []pwhEvent {
 	e.t.Helper()
-	rows, err := e.pool.Query(e.ctx, `SELECT COALESCE(from_status, ''), to_status, waits_on, COALESCE(raw_status, ''), dedupe_key, source, occurred_at
-		FROM work_item_status_event WHERE work_item_id = $1::uuid ORDER BY occurred_at, created_on`, wi)
+	rows, err := e.pool.Query(e.ctx, `SELECT COALESCE(from_status, ''), to_status, waits_on, COALESCE(raw_status, ''), dedupe_key, source, occurred_on
+		FROM work_item_status_event WHERE work_item_id = $1::uuid ORDER BY occurred_on, created_on`, wi)
 	if err != nil {
 		e.t.Fatal(err)
 	}

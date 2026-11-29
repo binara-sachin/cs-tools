@@ -466,7 +466,7 @@ func InsertStatusEvent(ctx context.Context, tx pgx.Tx, in StatusEventInput) (boo
 		return false, errors.New("status event needs a dedupe key")
 	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO work_item_status_event (work_item_id, from_status, to_status, waits_on, occurred_at, actor, source, dedupe_key, raw_status)
+		INSERT INTO work_item_status_event (work_item_id, from_status, to_status, waits_on, occurred_on, actor, source, dedupe_key, raw_status)
 		VALUES ($1::uuid, $2, $3, $4, $5, NULLIF($6, ''), $7, $8, NULLIF($9, ''))
 		ON CONFLICT (dedupe_key) DO NOTHING`,
 		in.WorkItemID, in.From, in.To, in.WaitsOn, in.OccurredAt, in.Actor, in.Source, in.DedupeKey, in.RawStatus)
@@ -508,7 +508,7 @@ func recordStateFlipInTx(ctx context.Context, tx pgx.Tx, workItemID, toState str
 		at = now.Truncate(time.Second)
 	}
 	var latest *time.Time
-	if err := tx.QueryRow(ctx, `SELECT MAX(occurred_at) FROM work_item_status_event WHERE work_item_id = $1::uuid`, workItemID).Scan(&latest); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT MAX(occurred_on) FROM work_item_status_event WHERE work_item_id = $1::uuid`, workItemID).Scan(&latest); err != nil {
 		return false, at, fmt.Errorf("read latest status event: %w", err)
 	}
 	if latest != nil && at.Before(*latest) {
@@ -530,7 +530,7 @@ func recordStateFlipInTx(ctx context.Context, tx pgx.Tx, workItemID, toState str
 func isNewestStatusEvent(ctx context.Context, tx pgx.Tx, workItemID string, at time.Time) (bool, error) {
 	var newest bool
 	if err := tx.QueryRow(ctx, `
-		SELECT NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_at > $2::timestamptz)`,
+		SELECT NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_on > $2::timestamptz)`,
 		workItemID, at).Scan(&newest); err != nil {
 		return false, fmt.Errorf("read newest status event: %w", err)
 	}
@@ -568,14 +568,14 @@ func timelineBoardEventRecorded(ctx context.Context, tx pgx.Tx, workItemID, raw 
 		   WHERE e.work_item_id = $1::uuid AND e.raw_status IS NOT NULL
 		     AND e.source IN ($5, $6)
 		     AND lower(btrim(e.raw_status)) = lower(btrim($2))
-		     AND e.occurred_at BETWEEN $3::timestamptz - make_interval(secs => $4::float8)
+		     AND e.occurred_on BETWEEN $3::timestamptz - make_interval(secs => $4::float8)
 		                           AND $3::timestamptz + make_interval(secs => $4::float8)
 		     AND NOT EXISTS (
 		       SELECT 1 FROM work_item_status_event o
 		        WHERE o.work_item_id = e.work_item_id AND o.raw_status IS NOT NULL
 		          AND lower(btrim(o.raw_status)) <> lower(btrim($2))
-		          AND o.occurred_at > LEAST(e.occurred_at, $3::timestamptz)
-		          AND o.occurred_at < GREATEST(e.occurred_at, $3::timestamptz)))`,
+		          AND o.occurred_on > LEAST(e.occurred_on, $3::timestamptz)
+		          AND o.occurred_on < GREATEST(e.occurred_on, $3::timestamptz)))`,
 		workItemID, raw, at, statusEventTolerance.Seconds(), StatusSourceReconcile, StatusSourceBackfill).Scan(&ok)
 	if err != nil {
 		return false, fmt.Errorf("check timeline board event: %w", err)
@@ -604,7 +604,7 @@ func (r *productDiscussionSyncRepo) RecordBoardStatus(ctx context.Context, p Boa
 		// no raw status), to tell an out-of-order delivery from a new move.
 		var latest *time.Time
 		if err := tx.QueryRow(ctx, `
-			SELECT MAX(occurred_at) FROM work_item_status_event WHERE work_item_id = $1::uuid AND raw_status IS NOT NULL`,
+			SELECT MAX(occurred_on) FROM work_item_status_event WHERE work_item_id = $1::uuid AND raw_status IS NOT NULL`,
 			p.WorkItemID).Scan(&latest); err != nil {
 			return out, fmt.Errorf("read latest board event: %w", err)
 		}
@@ -617,8 +617,8 @@ func (r *productDiscussionSyncRepo) RecordBoardStatus(ctx context.Context, p Boa
 			var before string
 			err := tx.QueryRow(ctx, `
 				SELECT to_status FROM work_item_status_event
-				 WHERE work_item_id = $1::uuid AND raw_status IS NOT NULL AND occurred_at < $2
-				 ORDER BY occurred_at DESC, created_on DESC LIMIT 1`, p.WorkItemID, p.OccurredAt).Scan(&before)
+				 WHERE work_item_id = $1::uuid AND raw_status IS NOT NULL AND occurred_on < $2
+				 ORDER BY occurred_on DESC, created_on DESC LIMIT 1`, p.WorkItemID, p.OccurredAt).Scan(&before)
 			if err == nil {
 				from = &before
 			} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -697,8 +697,8 @@ func adoptSyntheticEvent(ctx context.Context, tx pgx.Tx, p BoardStatusParams, to
 		SELECT id::TEXT FROM work_item_status_event
 		 WHERE work_item_id = $1::uuid AND source = 'RECONCILE' AND dedupe_key LIKE 'reconcile:%'
 		   AND to_status = $2 AND raw_status IS NOT NULL AND lower(btrim(raw_status)) = lower(btrim($3))
-		   AND occurred_at > $4::timestamptz AND occurred_at <= $4::timestamptz + make_interval(secs => $5::float8)
-		 ORDER BY occurred_at LIMIT 1 FOR UPDATE`,
+		   AND occurred_on > $4::timestamptz AND occurred_on <= $4::timestamptz + make_interval(secs => $5::float8)
+		 ORDER BY occurred_on LIMIT 1 FOR UPDATE`,
 		p.WorkItemID, to, p.RawStatus, p.OccurredAt, syntheticEventWindow.Seconds()).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
@@ -707,7 +707,7 @@ func adoptSyntheticEvent(ctx context.Context, tx pgx.Tx, p BoardStatusParams, to
 		return false, fmt.Errorf("find synthetic board event: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE work_item_status_event SET occurred_at = $2, from_status = COALESCE($3, from_status) WHERE id = $1::uuid`,
+		UPDATE work_item_status_event SET occurred_on = $2, from_status = COALESCE($3, from_status) WHERE id = $1::uuid`,
 		id, p.OccurredAt, from); err != nil {
 		return false, fmt.Errorf("correct synthetic board event: %w", err)
 	}

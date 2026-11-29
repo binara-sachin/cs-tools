@@ -97,7 +97,7 @@ func TestProductDiscussionDashboardIntegration(t *testing.T) {
 	}
 	event := func(id, dedupe, to, waits string, raw *string, occurred time.Time) {
 		t.Helper()
-		exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+		exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 		      VALUES ($1::uuid, $2, $3, $4, 'WEBHOOK', $5, $6)`, id, to, waits, occurred, dedupe, raw)
 	}
 	clock := func(id, policy, stage string, start time.Time, paused, end *time.Time, breached bool) {

@@ -58,7 +58,7 @@ import (
 //     link. A link with no such reply stays NULL and is read again once its watermark is old.
 //   - An issue whose comments cannot be read to the end in one call (a call's whole budget,
 //     or the page cap) is skipped and counted in failed; only its first_response_checked_on is
-//     stamped, so it is read again by the daily / content rule, not every run. A link
+//     stamped, so it is read again by the 24-hour / content rule, not every run. A link
 //     that is not the call's first unit resumes in the next call instead.
 //   - After the boards, three phases work on links in no board's listing: boardless (ACTIVE
 //     links of repositories whose mapping has no board, refreshed daily), recover (INACCESSIBLE
@@ -141,8 +141,8 @@ type productDiscussionSyncEngineering interface {
 type productDiscussionSync struct {
 	eng  productDiscussionSyncEngineering
 	repo repository.ProductDiscussionReconcileRepository
-	// bots are the portal's own GitHub logins (lower case): backfill does not
-	// mirror their comments, as the webhook path does not.
+	// bots are the portal's own GitHub logins (lower case): the first-response read
+	// skips their comments, as the webhook path does.
 	bots map[string]bool
 	fx   productDiscussionEffects
 	// creations recovers unfinished creation requests; nil skips that phase.
@@ -1021,7 +1021,7 @@ func (s *productDiscussionSync) reconcileItem(ctx context.Context, run *reconcil
 // replayed, and an unchanged item is otherwise skipped) is repaired here. The
 // clocks of a priority that changed are cancelled and the new one registered
 // (revise), then every clock is rebuilt from the history (recalculate); the case
-// tag follows. A few queries per issue, in a daily job.
+// tag follows. A few queries per issue, in an hourly job.
 func (s *productDiscussionSync) afterReconcile(ctx context.Context, workItemID string) {
 	s.fx.converge(ctx, workItemID, s.now().UTC())
 }

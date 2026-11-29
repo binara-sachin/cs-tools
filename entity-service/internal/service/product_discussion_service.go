@@ -38,9 +38,8 @@ import (
 const (
 	msgProductDiscussionNotFound = "product discussion not found"
 	msgLinkRepoNotMapped         = "This repository is not mapped to a product."
-	msgGitHubIssueNotFound       = "GitHub issue not found."
+	msgGitHubIssueNotFound       = "GitHub issue not found (pull requests cannot be linked)."
 	msgLinkPatchRefused          = "Patch issues are not tracked as product discussions."
-	msgLinkPullRequest           = "A pull request cannot be linked to a case."
 	msgLinkCaseClosed            = "A closed case cannot be linked to a product discussion."
 	msgLinkIssueResolved         = "This product discussion is resolved or closed. Only an open discussion can be linked to another case."
 	msgUnlinkOriginating         = "This case is the one the product discussion was raised from; that link cannot be removed."
@@ -509,10 +508,6 @@ func (s *productDiscussionService) registerFromGitHub(ctx context.Context, req d
 	}
 	if isPatchIssue(detail.Labels) {
 		return "", &apierror.ValidationError{Msg: msgLinkPatchRefused}
-	}
-	// GitHub's issues API also lists pull requests, whose html_url has /pull/.
-	if strings.Contains(detail.HTMLURL, "/pull/") {
-		return "", &apierror.ValidationError{Msg: msgLinkPullRequest}
 	}
 	// A newly registered issue has no board status yet, so GitHub's state is its
 	// effective state.

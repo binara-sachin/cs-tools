@@ -225,7 +225,7 @@ func caseAlertPeople() *stubPagingRepo {
 		"cshead@wso2.com":   {Memberships: []repository.PagingCallerMembership{{TeamKey: "cre-leadership", Role: "cs_head"}}},
 		"portal@wso2.com":   {GlobalRoles: []string{"admin"}},
 		"crehead@wso2.com":  {Memberships: []repository.PagingCallerMembership{{TeamKey: "cre-leadership", Role: "cre_head"}}},
-		"lead@example.com":     {Memberships: []repository.PagingCallerMembership{{TeamKey: "apollo", Role: "lead"}}},
+		"lead@example.com":  {Memberships: []repository.PagingCallerMembership{{TeamKey: "apollo", Role: "lead"}}},
 		"eng@wso2.com":      {Memberships: []repository.PagingCallerMembership{{TeamKey: "apollo", Role: "engineer"}}},
 	}}
 }

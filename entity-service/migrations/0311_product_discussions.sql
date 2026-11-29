@@ -165,7 +165,7 @@ CREATE TABLE IF NOT EXISTS work_item_status_event (
     to_status    VARCHAR(30)  NOT NULL CHECK (to_status IN
         ('OPEN', 'IN_PROGRESS', 'WAITING_ON_PRODUCT_TEAM', 'WAITING_ON_CS', 'REOPENED', 'RESOLVED', 'CLOSED', 'OTHER')),
     waits_on     VARCHAR(20)  NOT NULL CHECK (waits_on IN ('CS', 'PRODUCT_TEAM', 'CUSTOMER', 'NOBODY')),
-    occurred_at  TIMESTAMPTZ  NOT NULL,
+    occurred_on  TIMESTAMPTZ  NOT NULL,
     actor        TEXT,
     source       VARCHAR(20)  NOT NULL CHECK (source IN ('WEBHOOK', 'RECONCILE', 'BACKFILL', 'PORTAL')),
     -- Same key, same event: a replayed delivery or a reconcile pass inserts nothing.
@@ -176,7 +176,7 @@ CREATE TABLE IF NOT EXISTS work_item_status_event (
 );
 
 CREATE INDEX IF NOT EXISTS idx_work_item_status_event_work_item_occurred
-    ON work_item_status_event (work_item_id, occurred_at);
+    ON work_item_status_event (work_item_id, occurred_on);
 
 CREATE TABLE IF NOT EXISTS board_status_map (
     id                UUID        PRIMARY KEY DEFAULT uuidv7(),
@@ -276,7 +276,6 @@ CREATE TABLE IF NOT EXISTS github_command (
     -- SET_BOARD_STATUS {"status": "WAITING_ON_PRODUCT_TEAM", "rawStatus": "WOW"};
     -- SET_STATE {"state": "closed", "stateReason": "completed"}.
     payload          JSONB       NOT NULL,
-    -- ADD_COMMENT only: the portal comment this command delivers.
     status           TEXT        NOT NULL DEFAULT 'PENDING'
                      CHECK (status IN ('PENDING', 'DELIVERED', 'FAILED', 'CANCELLED')),
     attempts         INTEGER     NOT NULL DEFAULT 0,
@@ -370,7 +369,7 @@ INSERT INTO sla_policy (
     id, created_on, updated_on, created_by, updated_by, name, is_active, target, duration,
     schedule, retroactive, when_to_cancel, when_to_resume, start_condition, stop_condition,
     pause_condition, source, applies_to)
-SELECT gen_random_uuid(), NOW(), NOW(), 'migration-0310', 'migration-0310',
+SELECT gen_random_uuid(), NOW(), NOW(), 'migration-0311', 'migration-0311',
        v.name, TRUE, v.target::sla_policy_target_enum, v.duration::interval,
        v.schedule, TRUE, 'NEVER'::sla_policy_when_to_cancel_enum,
        'PAUSE_CONDITIONS_ARE_NOT_MET'::sla_policy_when_to_resume_enum,
@@ -452,20 +451,6 @@ BEGIN
             'the s_dip rule''s record of its own tag adds; tag changes are on work_item_tag and in a work note');
     END IF;
 END $$;
-
--- A database that created these two tables before the columns below existed skips
--- the CREATE TABLE IF NOT EXISTS above; add them so a re-run converges.
-ALTER TABLE github_issue_link
-    ADD COLUMN IF NOT EXISTS first_response_on TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS first_response_by TEXT,
-    ADD COLUMN IF NOT EXISTS content_changed_on TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS status_history_checked_on TIMESTAMPTZ,
-    ADD COLUMN IF NOT EXISTS first_response_checked_on TIMESTAMPTZ;
-
-ALTER TABLE github_command
-    ADD COLUMN IF NOT EXISTS github_comment_id BIGINT,
-    ADD COLUMN IF NOT EXISTS expected JSONB,
-    ADD COLUMN IF NOT EXISTS leased_until TIMESTAMPTZ;
 
 -- One GitHub comment belongs to one command: two commands with the same text must
 -- never both claim the comment one of them posted.

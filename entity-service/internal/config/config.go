@@ -916,8 +916,8 @@ type Config struct {
 	// unparseable value is the default, with a startup warning.
 	GitInternalsLeadDashboardCacheTTL time.Duration
 	// GitInternalsBotLogins is GIT_INTERNALS_BOT_LOGINS (comma-separated): the
-	// portal's own GitHub accounts. A comment they post on a product discussion is not
-	// mirrored back as a new comment. github-project-automation[bot] is never
+	// portal's own GitHub accounts. A comment they post on a product discussion never
+	// counts as the product team's first response. github-project-automation[bot] is never
 	// ignored, even if listed (it sets every new issue's initial board status).
 	GitInternalsBotLogins []string
 	// GitInternalsWebhookHooks is GIT_INTERNALS_WEBHOOK_HOOKS: comma-separated
@@ -2119,8 +2119,6 @@ func (c *Config) applySREEventHubTopic() {
 	c.OutageEventHubTopic = c.SREEventHubTopic
 }
 
-// splitLoginList splits a comma-separated list of logins, trimming each and
-// dropping empty entries.
 // WebhookHook is one organisation webhook named in GIT_INTERNALS_WEBHOOK_HOOKS.
 type WebhookHook struct {
 	Org    string
@@ -2153,6 +2151,8 @@ func ParseWebhookHooks(entries []string) ([]WebhookHook, error) {
 	return out, nil
 }
 
+// splitLoginList splits a comma-separated list of logins, trimming each and
+// dropping empty entries.
 func splitLoginList(v string) []string {
 	var out []string
 	for _, p := range strings.Split(v, ",") {

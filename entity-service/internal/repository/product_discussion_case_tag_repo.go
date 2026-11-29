@@ -93,9 +93,9 @@ func productDiscussionEffectiveOpenSQL(wi, g string) string {
 	        COALESCE(CASE WHEN %[2]s.github_state = 'CLOSED' THEN 'CLOSED' ELSE %[2]s.board_status END, 'OPEN')
 	            NOT IN ('RESOLVED', 'CLOSED')
 	     OR (%[2]s.github_state = 'OPEN' AND %[2]s.board_status IN ('RESOLVED', 'CLOSED')
-	         AND (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	         AND (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	               WHERE e.work_item_id = %[1]s.id AND e.raw_status IS NULL AND e.to_status = 'REOPENED')
-	             > COALESCE((SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	             > COALESCE((SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	                          WHERE e.work_item_id = %[1]s.id AND e.raw_status IS NOT NULL), '-infinity'::timestamptz))), FALSE)`, wi, g)
 }
 

@@ -2891,7 +2891,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	// engineering entity base URL and a Postgres-served case database are all there.
 	// internalOnly: a product discussion is WSO2-internal. It is a sibling of the route
 	// above, which is untouched.
-	if cfg.GitInternalsActive() && db != nil && cfg.DataSource != config.DataSourceServiceNow {
+	if cfg.GitInternalsServed(db != nil) {
 		engineeringClient := engineeringentity.New(cfg.EngineeringEntityBaseURL, engineeringentity.ClientCredentialsConfig{
 			TokenURL:     cfg.EngineeringEntityTokenURL,
 			ClientID:     cfg.EngineeringEntityClientID,

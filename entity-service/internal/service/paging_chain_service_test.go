@@ -100,14 +100,14 @@ func pagingFixture() *stubPagingRepo {
 			idLeaderPerson: pagingMember(idLeaderPerson, "cre-leadership", "CRE", "engineer"),
 		},
 		callers: map[string]repository.PagingCaller{
-			"rota@wso2.com":     {GlobalRoles: []string{"cre_rota_admin"}},
-			"admin@wso2.com":    {GlobalRoles: []string{"admin"}},
+			"rota@wso2.com":        {GlobalRoles: []string{"cre_rota_admin"}},
+			"admin@wso2.com":       {GlobalRoles: []string{"admin"}},
 			"vegalead@example.com": {Memberships: []repository.PagingCallerMembership{{TeamKey: "vega", Role: "lead"}}},
 			"amlead@example.com":   {Memberships: []repository.PagingCallerMembership{{TeamKey: "americas", Role: "lead"}}},
-			"amhead@wso2.com":   {Memberships: []repository.PagingCallerMembership{{TeamKey: "americas", Role: "americas_team_lead"}}},
-			"crehead@wso2.com":  {Memberships: []repository.PagingCallerMembership{{TeamKey: "cre-leadership", Role: "cre_head"}}},
-			"cshead@wso2.com":   {Memberships: []repository.PagingCallerMembership{{TeamKey: "cre-leadership", Role: "cs_head"}}},
-			"eng@wso2.com":      {Memberships: []repository.PagingCallerMembership{{TeamKey: "vega", Role: "engineer"}}},
+			"amhead@wso2.com":      {Memberships: []repository.PagingCallerMembership{{TeamKey: "americas", Role: "americas_team_lead"}}},
+			"crehead@wso2.com":     {Memberships: []repository.PagingCallerMembership{{TeamKey: "cre-leadership", Role: "cre_head"}}},
+			"cshead@wso2.com":      {Memberships: []repository.PagingCallerMembership{{TeamKey: "cre-leadership", Role: "cs_head"}}},
+			"eng@wso2.com":         {Memberships: []repository.PagingCallerMembership{{TeamKey: "vega", Role: "engineer"}}},
 		},
 	}
 	// GetMember reports whether the team has a head other than the member.

@@ -115,20 +115,6 @@ func TestClient_ListProjectFields(t *testing.T) {
 	}
 }
 
-func TestClient_ListProjectItems(t *testing.T) {
-	c, s := capture(t, 200, nil, `[{"id":307799589,"nodeId":"PVTI_1","content":{"id":6437972409,"nodeId":"I_kwDOVxO0As8AAAABf7upuQ","number":1},"fields":[{"id":445481679,"name":"Title","dataType":"title","options":null,"value":null}]}]`)
-	got, err := c.ListProjectItems(context.Background(), "org", 1, ListProjectItemsQuery{PerPage: 100, Q: "is:open"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(got) != 1 || got[0].ID != 307799589 || got[0].Content.NodeID != "I_kwDOVxO0As8AAAABf7upuQ" || got[0].Content.Number != 1 {
-		t.Fatalf("got %+v", got)
-	}
-	if s.path != "/orgs/org/projects/1/items" || s.rawQuery != "perPage=100&q=is%3Aopen" {
-		t.Fatalf("request %+v", s)
-	}
-}
-
 func TestClient_UpdateProjectItemStatus(t *testing.T) {
 	c, s := capture(t, 200, nil, `{"id":307799589,"nodeId":"PVTI_1","content":{"id":1,"nodeId":"I_1","number":1}}`)
 	if err := c.UpdateProjectItemStatus(context.Background(), "org", 1, 307799589, 445481681, "47fc9ee4"); err != nil {

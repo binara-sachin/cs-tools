@@ -34,7 +34,7 @@ import (
 // customer repository sync is off) still gets everything else, so the old path
 // runs only when its own gate is on.
 func newGithubDeliveryService(cfg *config.Config, db *pgxpool.Pool, inner service.GithubSyncService, opts ...func(*service.ProductDiscussionDeliveries)) service.GithubSyncService {
-	if !cfg.GitInternalsActive() || db == nil || cfg.DataSource == config.DataSourceServiceNow {
+	if !cfg.GitInternalsServed(db != nil) {
 		return inner
 	}
 	if len(cfg.GitInternalsBotLogins) == 0 {

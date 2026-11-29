@@ -15906,7 +15906,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProductDiscussionDashboard'
         "400":
-          description: `period` is missing or unknown, or `date` is not YYYY-MM-DD.
+          description: '`period` is missing or unknown, or `date` is not YYYY-MM-DD.'
           content:
             application/json:
               schema:
@@ -35744,7 +35744,7 @@ components:
         repository: {type: string}
         issueNumber: {type: integer}
         htmlUrl: {type: string, nullable: true}
-        boardStatus: {type: string, description: "The effective state (normalised board status, a GitHub reopen applied)."}
+        status: {type: string, description: "The effective state (normalised board status, a GitHub reopen applied)."}
         boardStatusRaw: {type: string, nullable: true, description: "The board column as GitHub names it."}
         waitsOn: {type: string, enum: [CS, PRODUCT_TEAM, CUSTOMER, NOBODY]}
         priority: {type: string, nullable: true, description: "A tier, or null when untracked."}

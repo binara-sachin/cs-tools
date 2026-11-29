@@ -163,10 +163,6 @@ type ProductDiscussionPendingComment struct {
 // Product discussion write-back (github_command): the portal's actions on the GitHub
 // issue, queued and delivered by a worker.
 const (
-	GitHubCommandAddComment     = "ADD_COMMENT"
-	GitHubCommandSetBoardStatus = "SET_BOARD_STATUS"
-	GitHubCommandSetState       = "SET_STATE"
-
 	// ProductDiscussionBoardStatusWaitingOnProductTeam is the only status the portal
 	// moves an issue to.
 	ProductDiscussionBoardStatusWaitingOnProductTeam = "WAITING_ON_PRODUCT_TEAM"
@@ -321,9 +317,9 @@ type LinkProductDiscussionRequest struct {
 }
 
 // ProductDiscussionReconcileRequest is the body of POST /product-work-items/reconcile,
-// the daily pass that brings every linked product discussion up to date with GitHub.
+// the hourly pass that brings every linked product discussion up to date with GitHub.
 // Cursor is the previous answer's NextCursor ("" starts a run); Limit is the most
-// issues one call works on (default 100, at most 500).
+// issues one call works on (default 200, at most 500).
 type ProductDiscussionReconcileRequest struct {
 	Cursor string `json:"cursor,omitempty"`
 	Limit  int    `json:"limit,omitempty"`
@@ -390,7 +386,7 @@ type ProductDiscussionBackfillRequest struct {
 // ProductDiscussionBackfillResponse reports one call of the backfill. Considered is
 // every Origin/CS issue looked at (patches and pull requests included). A dry run
 // fills the WouldCreate* counts and writes nothing; a real run fills the Created*
-// counts. AlreadyKnown issues had a link; only their missing comments and board
+// counts. AlreadyKnown issues had a link; only their missing board
 // events are filled in. Unmatched issues are registered with no case link: they
 // are the unmatched list. More is true while issues are left: call again with
 // NextCursor. RetryAfterSeconds is set when the engineering entity answered 429.

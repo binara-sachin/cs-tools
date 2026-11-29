@@ -291,12 +291,6 @@ func TestProductDiscussionLink_RegisterRefusals(t *testing.T) {
 		_, _, err := e.link(byIssue())
 		wantStatus400(t, err, "Patch")
 	})
-	t.Run("pull request", func(t *testing.T) {
-		e := newPDEnv()
-		e.eng.detail.HTMLURL = "https://github.com/example-org/is/pull/42"
-		_, _, err := e.link(byIssue())
-		wantStatus400(t, err, "pull request")
-	})
 	t.Run("unmapped repository", func(t *testing.T) {
 		e := newPDEnv()
 		e.repo.mappedOK = false
@@ -311,7 +305,7 @@ func TestProductDiscussionLink_RegisterRefusals(t *testing.T) {
 		e.eng.detailErr = &engineeringentity.Error{StatusCode: http.StatusNotFound, Message: "x"}
 		_, _, err := e.link(byIssue())
 		var nfe *apierror.NotFoundError
-		if !errors.As(err, &nfe) || nfe.Msg != "GitHub issue not found." {
+		if !errors.As(err, &nfe) || nfe.Msg != "GitHub issue not found (pull requests cannot be linked)." {
 			t.Fatalf("err = %v", err)
 		}
 	})

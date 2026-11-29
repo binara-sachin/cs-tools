@@ -58,7 +58,7 @@ var ProductDiscussionSelectSQL = `
 	       g.board_status, g.board_status_raw, pd.priority, pd.category,
 	       l.to_id::TEXT, cs.number, l.source, l.created_on,
 	       GREATEST(g.github_updated_on,
-	                (SELECT MAX(e.occurred_at) FROM work_item_status_event e WHERE e.work_item_id = wi.id)),
+	                (SELECT MAX(e.occurred_on) FROM work_item_status_event e WHERE e.work_item_id = wi.id)),
 	       g.link_state,
 	       NOT ` + productDiscussionEffectiveOpenSQL("wi", "g") + `
 	  FROM work_item wi
@@ -311,8 +311,8 @@ func (r *productDiscussionRepo) GetDetail(ctx context.Context, id string) (domai
 	prows.Close()
 
 	erows, err := r.db.Query(ctx, `
-		SELECT id::TEXT, from_status, to_status, waits_on, occurred_at, actor, source, raw_status
-		  FROM work_item_status_event WHERE work_item_id = $1::uuid ORDER BY occurred_at ASC, id ASC`, id)
+		SELECT id::TEXT, from_status, to_status, waits_on, occurred_on, actor, source, raw_status
+		  FROM work_item_status_event WHERE work_item_id = $1::uuid ORDER BY occurred_on ASC, id ASC`, id)
 	if err != nil {
 		return d, fmt.Errorf("list product discussion status history: %w", err)
 	}

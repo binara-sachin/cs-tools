@@ -64,7 +64,7 @@ func newPDSLAEnv(t *testing.T) *pdSLAEnv {
 	e := &pdSLAEnv{t: t, pool: pool, ctx: repository.WithSystemIdentity(context.Background())}
 	var active int
 	if err := pool.QueryRow(e.ctx, `
-		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0310')
+		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0311')
 		  FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name LIKE 'Product Discussion P%'`).Scan(&active); err != nil || active != 7 {
 		t.Fatalf("the migration's product discussion policies are not applied (active %d, err %v)", active, err)
 	}
@@ -133,8 +133,8 @@ func (e *pdSLAEnv) deliver(ev pdEvent) error {
 	}
 	var newestAll, newestOfKind bool
 	if err := e.pool.QueryRow(e.ctx, `
-		SELECT NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_at > $2),
-		       NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_at > $2
+		SELECT NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_on > $2),
+		       NOT EXISTS (SELECT 1 FROM work_item_status_event WHERE work_item_id = $1::uuid AND occurred_on > $2
 		                     AND (raw_status IS NOT NULL) = $3)`, pdSLAWorkItemID, ev.at, ev.raw != "").Scan(&newestAll, &newestOfKind); err != nil {
 		e.t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func (e *pdSLAEnv) deliver(ev pdEvent) error {
 	if ev.raw != "" {
 		rawArg = ev.raw
 	}
-	e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+	e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 	        VALUES ($1::uuid, $2, $3, $4, 'WEBHOOK', $5, $6)`,
 		pdSLAWorkItemID, ev.to, ev.waits, ev.at, "sla-pi-test:"+strconv.Itoa(e.seq), rawArg)
 	if newestOfKind {
@@ -583,7 +583,7 @@ func TestProductDiscussionSLAIntegration_RegisteredAfterHistory(t *testing.T) {
 	e.seed(pdP("P1"), created)
 	for _, ev := range []pdEvent{pdBoardEv("IN_PROGRESS", pdAt(6, 11, 0)), pdBoardEv("WAITING_ON_CS", pdAt(6, 14, 0)), pdBoardEv("WAITING_ON_PRODUCT_TEAM", pdAt(6, 18, 0))} {
 		e.seq++
-		e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+		e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 		        VALUES ($1::uuid, $2, $3, $4, 'BACKFILL', $5, $6)`, pdSLAWorkItemID, ev.to, ev.waits, ev.at, "sla-pi-test:"+strconv.Itoa(e.seq), ev.raw)
 	}
 	e.exec(`UPDATE github_issue_link SET board_status = 'WAITING_ON_PRODUCT_TEAM' WHERE work_item_id = $1::uuid`, pdSLAWorkItemID)
@@ -647,7 +647,7 @@ func (e *pdSLAEnv) store(ev pdEvent) {
 	if ev.raw != "" {
 		rawArg = ev.raw
 	}
-	e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+	e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 	        VALUES ($1::uuid, $2, $3, $4, 'BACKFILL', $5, $6)`, pdSLAWorkItemID, ev.to, ev.waits, ev.at, "sla-pi-test:"+strconv.Itoa(e.seq), rawArg)
 }
 

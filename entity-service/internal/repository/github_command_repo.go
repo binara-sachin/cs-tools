@@ -47,7 +47,6 @@ const (
 	CommandSetState       = "SET_STATE"
 
 	CommandPending   = "PENDING"
-	CommandDelivered = "DELIVERED"
 	CommandFailed    = "FAILED"
 	CommandCancelled = "CANCELLED"
 

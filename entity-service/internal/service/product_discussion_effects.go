@@ -30,7 +30,7 @@ const productDiscussionEffectsTimeout = 30 * time.Second
 
 // webhookFollowUpSlots bounds the follow-ups of deliveries running at once, and
 // webhookFollowUpWait is how long a delivery waits for a slot before its
-// follow-up is dropped. A dropped or failed follow-up is repaired by the daily
+// follow-up is dropped. A dropped or failed follow-up is repaired by the next hourly
 // reconciliation, which converges every active linked issue.
 const (
 	webhookFollowUpSlots = 8
@@ -114,7 +114,7 @@ func (f *followUps) submit(ctx context.Context, workItemID string, run func(ctx 
 	select {
 	case f.sem <- struct{}{}:
 	case <-t.C:
-		slog.Warn("product discussion: too many follow-ups running; this one is dropped and left to the daily reconciliation", "workItemId", workItemID)
+		slog.Warn("product discussion: too many follow-ups running; this one is dropped and left to the hourly reconciliation", "workItemId", workItemID)
 		return
 	}
 	f.wg.Add(1)

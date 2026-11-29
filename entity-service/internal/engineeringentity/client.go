@@ -490,27 +490,6 @@ type ProjectField struct {
 	Options  []ProjectFieldOption `json:"options"`
 }
 
-// ProjectItemRef is one element of GET .../projects/{n}/items: the numeric item id
-// the update needs, and the issue behind it. The route returns no repository, so an
-// item is identified by Content.NodeID (unique across GitHub), not by number alone.
-type ProjectItemRef struct {
-	ID      int64  `json:"id"`
-	NodeID  string `json:"nodeId"`
-	Content struct {
-		ID     int64  `json:"id"`
-		NodeID string `json:"nodeId"`
-		Number int    `json:"number"`
-	} `json:"content"`
-}
-
-// ListProjectItemsQuery are the parameters of GET .../projects/{n}/items. The route
-// has no paging: it returns one page of at most PerPage items (eng default 30, GitHub
-// max 100) matching Q (eng default "is:open").
-type ListProjectItemsQuery struct {
-	PerPage int
-	Q       string
-}
-
 // AddIssueComment posts a comment (POST .../issues/{n}/comments). The answer carries
 // the comment id and timestamps; AuthorLogin is not part of it (nil).
 func (c *Client) AddIssueComment(ctx context.Context, org, owner, repo string, number int, body string) (IssueComment, error) {
@@ -549,20 +528,6 @@ func (c *Client) ListProjectFields(ctx context.Context, org string, projectNumbe
 	v.Set("perPage", "100")
 	var out []ProjectField
 	err := c.do(ctx, http.MethodGet, "/orgs/"+url.PathEscape(org)+"/projects/"+strconv.Itoa(projectNumber)+"/fields", v, nil, &out)
-	return out, err
-}
-
-// ListProjectItems reads one page of a board's items (GET .../projects/{n}/items).
-func (c *Client) ListProjectItems(ctx context.Context, org string, projectNumber int, q ListProjectItemsQuery) ([]ProjectItemRef, error) {
-	v := url.Values{}
-	if q.PerPage > 0 {
-		v.Set("perPage", strconv.Itoa(q.PerPage))
-	}
-	if q.Q != "" {
-		v.Set("q", q.Q)
-	}
-	var out []ProjectItemRef
-	err := c.do(ctx, http.MethodGet, "/orgs/"+url.PathEscape(org)+"/projects/"+strconv.Itoa(projectNumber)+"/items", v, nil, &out)
 	return out, err
 }
 

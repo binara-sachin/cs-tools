@@ -753,7 +753,7 @@ func boardEventRecorded(ctx context.Context, tx pgx.Tx, workItemID, raw string, 
 		SELECT EXISTS (SELECT 1 FROM work_item_status_event
 		                WHERE work_item_id = $1::uuid AND raw_status IS NOT NULL
 		                  AND lower(btrim(raw_status)) = lower(btrim($2))
-		                  AND occurred_at BETWEEN $3::timestamptz - make_interval(secs => $4::float8)
+		                  AND occurred_on BETWEEN $3::timestamptz - make_interval(secs => $4::float8)
 		                                      AND $3::timestamptz + make_interval(secs => $4::float8))`,
 		workItemID, raw, at, statusEventTolerance.Seconds()).Scan(&ok)
 	if err != nil {
@@ -829,7 +829,7 @@ func applyBoardSync(ctx context.Context, tx pgx.Tx, workItemID string, b BoardSy
 		err := tx.QueryRow(ctx, `
 			SELECT raw_status FROM work_item_status_event
 			 WHERE work_item_id = $1::uuid AND raw_status IS NOT NULL
-			 ORDER BY occurred_at DESC, created_on DESC LIMIT 1`, workItemID).Scan(&latest)
+			 ORDER BY occurred_on DESC, created_on DESC LIMIT 1`, workItemID).Scan(&latest)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return events, false, fmt.Errorf("read latest board event: %w", err)
 		}

@@ -46,10 +46,10 @@ type ProductDiscussionSLAFacts struct {
 	// BoardWaitsOn is waits_on of the newest board event whose to_status equals
 	// BoardStatus; "" when there is none.
 	BoardWaitsOn string
-	// LatestBoardEventOn is the occurred_at of the newest board event (one with a
+	// LatestBoardEventOn is the occurred_on of the newest board event (one with a
 	// raw_status); nil when there is none.
 	LatestBoardEventOn *time.Time
-	// LatestReopenEventOn is the occurred_at of the newest GitHub reopen event
+	// LatestReopenEventOn is the occurred_on of the newest GitHub reopen event
 	// (to_status REOPENED, no raw_status); nil when there is none.
 	LatestReopenEventOn *time.Time
 	// GitHubClosedOn and GitHubUpdatedOn are github_issue_link.github_closed_on and
@@ -106,7 +106,7 @@ type ProductDiscussionClockState struct {
 type ProductDiscussionSLATx interface {
 	// Facts reads the issue's current facts.
 	Facts(ctx context.Context) (ProductDiscussionSLAFacts, error)
-	// Timeline lists the issue's status events ordered by occurred_at, then
+	// Timeline lists the issue's status events ordered by occurred_on, then
 	// created_on.
 	Timeline(ctx context.Context) ([]ProductDiscussionStatusEvent, error)
 	// LatestClockRow returns the current sla row of the issue and policyID: the open
@@ -176,10 +176,10 @@ func (q pdQueries) Facts(ctx context.Context) (ProductDiscussionSLAFacts, error)
 		SELECT pd.priority, pd.category, l.github_state, l.board_status,
 		       COALESCE((SELECT e.waits_on FROM work_item_status_event e
 		                  WHERE e.work_item_id = pd.id AND e.raw_status IS NOT NULL AND e.to_status = l.board_status
-		                  ORDER BY e.occurred_at DESC, e.created_on DESC LIMIT 1), ''),
-		       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+		                  ORDER BY e.occurred_on DESC, e.created_on DESC LIMIT 1), ''),
+		       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 		         WHERE e.work_item_id = pd.id AND e.raw_status IS NOT NULL),
-		       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+		       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 		         WHERE e.work_item_id = pd.id AND e.raw_status IS NULL AND e.to_status = 'REOPENED'),
 		       l.github_closed_on, l.github_updated_on,
 		       COALESCE(l.github_created_on, wi.created_on),
@@ -203,10 +203,10 @@ func (q pdQueries) Facts(ctx context.Context) (ProductDiscussionSLAFacts, error)
 
 func (q pdQueries) Timeline(ctx context.Context) ([]ProductDiscussionStatusEvent, error) {
 	rows, err := q.db.Query(ctx, `
-		SELECT to_status, waits_on, occurred_at, created_on, raw_status IS NOT NULL
+		SELECT to_status, waits_on, occurred_on, created_on, raw_status IS NOT NULL
 		  FROM work_item_status_event
 		 WHERE work_item_id = $1::uuid
-		 ORDER BY occurred_at, created_on, id`, q.workItemID)
+		 ORDER BY occurred_on, created_on, id`, q.workItemID)
 	if err != nil {
 		return nil, fmt.Errorf("list product discussion status timeline: %w", err)
 	}

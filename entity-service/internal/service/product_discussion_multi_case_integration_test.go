@@ -282,7 +282,7 @@ func TestMultiCaseIntegration_Refusals(t *testing.T) {
 		if _, _, err := e.link(mcCaseB, issue); err == nil {
 			t.Fatal("a resolved issue was linked")
 		}
-		e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+		e.exec(`INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 			VALUES ($1::uuid, 'REOPENED', 'PRODUCT_TEAM', NOW(), 'WEBHOOK', 'mc-reopen', NULL)`, issue)
 		if _, created, err := e.link(mcCaseB, issue); err != nil || !created {
 			t.Fatalf("reopened issue: created=%v err=%v", created, err)

@@ -125,9 +125,6 @@ var registry = map[string]entry{
 // flat.
 var nonFlat = []string{WSO2BusinessDays, CS12x5IST, CS24x7}
 
-// Flat is the flat wall-clock calendar.
-func Flat() Calendar { return flatCalendar{} }
-
 // For returns the calendar for a schedule name. known is false for a schedule
 // this package does not define; the returned calendar is then the flat one,
 // which is how callers must treat it.

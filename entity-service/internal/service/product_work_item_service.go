@@ -685,7 +685,7 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 	//    this point is converged by its retry or by the next rule run.
 	//    The SLA clock is registered here too (back-dated to the issue's GitHub
 	//    creation), so a board that does not auto-add new issues still gets a
-	//    clock before the first status event or the daily reconciliation.
+	//    clock before the first status event or the hourly reconciliation.
 	resp, created, err := s.storedResponse(out, !out.Replayed, cr.ID)
 	if err == nil && kind == domain.ProductWorkItemKindProductDiscussion {
 		if s.sla != nil && resp.WorkItem != nil && resp.WorkItem.ID != "" {

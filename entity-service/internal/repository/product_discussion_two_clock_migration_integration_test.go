@@ -68,7 +68,7 @@ func TestProductDiscussionTwoClockPoliciesMigration(t *testing.T) {
 		resStop  = "stateINRESOLVED,CLOSED"
 	)
 	row := func(name, target, dur, sched, startCond, stop string) string {
-		return name + "|true|" + target + "|" + dur + "|" + sched + "|true|NEVER|PAUSE_CONDITIONS_ARE_NOT_MET|" + startCond + "|" + stop + "|waits_on=CS|CSM|migration-0310|migration-0310"
+		return name + "|true|" + target + "|" + dur + "|" + sched + "|true|NEVER|PAUSE_CONDITIONS_ARE_NOT_MET|" + startCond + "|" + stop + "|waits_on=CS|CSM|migration-0311|migration-0311"
 	}
 	want := map[string]string{
 		"Product Discussion P0 Response":        row("Product Discussion P0 Response", "RESPONSE", "01:00:00", "CS 24x7", "priority=P0"+ackStart, ackStop),
@@ -92,7 +92,7 @@ func TestProductDiscussionTwoClockPoliciesMigration(t *testing.T) {
 			t.Errorf("%s:\n got  %s\n want %s", n, got[n], w)
 		}
 	}
-	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND is_active AND created_by = 'migration-0310'`); n != 7 {
+	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND is_active AND created_by = 'migration-0311'`); n != 7 {
 		t.Errorf("active new policies = %d, want 7", n)
 	}
 	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND is_active`); n != 7 {

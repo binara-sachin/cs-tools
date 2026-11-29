@@ -87,7 +87,7 @@ func pdsSeed(t *testing.T, githubState string, boardStatus *string) *pdsEnv {
 func (e *pdsEnv) event(to, raw, source, key string, at time.Time) {
 	e.t.Helper()
 	if _, err := e.pool.Exec(e.ctx, `
-		INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_at, source, dedupe_key, raw_status)
+		INSERT INTO work_item_status_event (work_item_id, to_status, waits_on, occurred_on, source, dedupe_key, raw_status)
 		VALUES ($1::uuid, $2, 'PRODUCT_TEAM', $3, $4, $5, NULLIF($6, ''))`, e.wi, to, at, source, key, raw); err != nil {
 		e.t.Fatalf("seed event: %v", err)
 	}
@@ -101,8 +101,8 @@ type pdsEvent struct {
 
 func (e *pdsEnv) events(to string) []pdsEvent {
 	e.t.Helper()
-	rows, err := e.pool.Query(e.ctx, `SELECT to_status, source, raw_status, occurred_at FROM work_item_status_event
-		WHERE work_item_id = $1::uuid AND ($2 = '' OR to_status = $2) ORDER BY occurred_at, created_on`, e.wi, to)
+	rows, err := e.pool.Query(e.ctx, `SELECT to_status, source, raw_status, occurred_on FROM work_item_status_event
+		WHERE work_item_id = $1::uuid AND ($2 = '' OR to_status = $2) ORDER BY occurred_on, created_on`, e.wi, to)
 	if err != nil {
 		e.t.Fatal(err)
 	}

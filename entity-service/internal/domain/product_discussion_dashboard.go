@@ -64,7 +64,7 @@ type ProductDiscussionDashboardRow struct {
 	OpenedByEmail  *string
 	// BoardWaitsOn is waits_on of the newest board move into the current board status.
 	BoardWaitsOn string
-	// The occurred_at of the newest status event of each kind (nil: none).
+	// The occurred_on of the newest status event of each kind (nil: none).
 	LatestBoardEventOn    *time.Time
 	LatestReopenEventOn   *time.Time
 	LatestWOCEventOn      *time.Time

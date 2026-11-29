@@ -58,16 +58,16 @@ var productDiscussionDashboardRowsSQL = `
 	       pd.priority, pd.opened_by_email,
 	       COALESCE((SELECT e.waits_on FROM work_item_status_event e
 	                  WHERE e.work_item_id = pwi.id AND e.raw_status IS NOT NULL AND e.to_status = g.board_status
-	                  ORDER BY e.occurred_at DESC, e.created_on DESC LIMIT 1), ''),
-	       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	                  ORDER BY e.occurred_on DESC, e.created_on DESC LIMIT 1), ''),
+	       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	         WHERE e.work_item_id = pwi.id AND e.raw_status IS NOT NULL),
-	       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	         WHERE e.work_item_id = pwi.id AND e.raw_status IS NULL AND e.to_status = 'REOPENED'),
-	       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	         WHERE e.work_item_id = pwi.id AND e.to_status = 'WAITING_ON_CS'),
-	       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	         WHERE e.work_item_id = pwi.id AND e.to_status = 'RESOLVED'),
-	       (SELECT MAX(e.occurred_at) FROM work_item_status_event e
+	       (SELECT MAX(e.occurred_on) FROM work_item_status_event e
 	         WHERE e.work_item_id = pwi.id AND e.raw_status IS NOT NULL AND e.to_status = 'CLOSED'),
 	       wi.id::TEXT, wi.number, wi.subject,
 	       COALESCE(wi.type = ANY(` + caseLikeWorkItemTypes + `) AND ` + caseLikeStateColumn + ` IS DISTINCT FROM 'CLOSED', FALSE),

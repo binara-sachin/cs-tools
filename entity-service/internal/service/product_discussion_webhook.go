@@ -123,8 +123,8 @@ type ProductDiscussionDeliveries struct {
 }
 
 // NewProductDiscussionDeliveries builds the branch. botLogins are the portal's own
-// GitHub accounts (GIT_INTERNALS_BOT_LOGINS): comments they post are not mirrored
-// back. Nothing is ignored unless listed.
+// GitHub accounts (GIT_INTERNALS_BOT_LOGINS): comments they post never count as a first
+// response. Nothing is ignored unless listed.
 func NewProductDiscussionDeliveries(repo repository.ProductDiscussionSyncRepository, botLogins []string) *ProductDiscussionDeliveries {
 	bots := botLoginSet(botLogins)
 	return &ProductDiscussionDeliveries{repo: repo, bots: bots, fu: newFollowUps(), boardNumbers: map[string]int{}}
@@ -150,7 +150,8 @@ func (p *ProductDiscussionDeliveries) WithInlineFollowUps() *ProductDiscussionDe
 func (p *ProductDiscussionDeliveries) WaitFollowUps() { p.fu.wg.Wait() }
 
 // botLoginSet lower-cases the configured bot logins. The project automation
-// account is never one of them: its comments are always mirrored.
+// account is never one of them: its comments are always treated as the
+// product team's (never skipped).
 func botLoginSet(botLogins []string) map[string]bool {
 	bots := map[string]bool{}
 	for _, l := range botLogins {

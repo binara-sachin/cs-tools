@@ -37,9 +37,6 @@ import (
 )
 
 const (
-	// DefaultProductDiscussionContentCacheTTL is GIT_INTERNALS_CONTENT_CACHE_TTL's default.
-	DefaultProductDiscussionContentCacheTTL = 15 * time.Minute
-
 	contentCommentsWanted  = 100
 	contentCacheCapacity   = 500
 	contentUpstreamTimeout = 20 * time.Second // under the 60 s request timeout

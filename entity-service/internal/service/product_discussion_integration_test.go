@@ -169,7 +169,7 @@ func TestProductDiscussionIntegration(t *testing.T) {
 		}
 	}
 	t1, t2 := now.Add(-3*time.Hour), now.Add(-2*time.Hour)
-	seed(`INSERT INTO work_item_status_event (work_item_id, from_status, to_status, waits_on, occurred_at, actor, source, dedupe_key, raw_status) VALUES
+	seed(`INSERT INTO work_item_status_event (work_item_id, from_status, to_status, waits_on, occurred_on, actor, source, dedupe_key, raw_status) VALUES
 		($1::uuid, 'OPEN', 'IN_PROGRESS', 'PRODUCT_TEAM', $3, 'octocat', 'WEBHOOK', 'pii-evt-2', 'In Progress'),
 		($1::uuid, NULL, 'OPEN', 'PRODUCT_TEAM', $2, NULL, 'PORTAL', 'pii-evt-1', 'Open')`, a.ID, t1, t2)
 	d, err := svc.Get(c, a.ID)
