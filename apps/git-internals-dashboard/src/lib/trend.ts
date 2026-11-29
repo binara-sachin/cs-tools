@@ -47,3 +47,13 @@ export function overlapStyles(series: { key: string; points: number[] }[]): Map<
   }
   return styles;
 }
+
+/** The points of a series worth a marker: each one whose value differs from the previous point, and the last. */
+export function markerIndexes(points: number[]): Set<number> {
+  const marked = new Set<number>();
+  points.forEach((value, i) => {
+    if (i > 0 && value !== points[i - 1]) marked.add(i);
+  });
+  if (points.length > 0) marked.add(points.length - 1);
+  return marked;
+}

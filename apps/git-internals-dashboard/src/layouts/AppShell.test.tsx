@@ -17,6 +17,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { declaredStyle } from "@/testing/declaredStyle";
+import { setViewportWidth } from "@/testing/viewport";
 import { FIVE_TIERS, makeOverview } from "@/testing/fixtures";
 import AppShell from "./AppShell";
 
@@ -70,6 +71,31 @@ describe("AppShell", () => {
     expect(document.documentElement.style.getPropertyValue("scroll-padding-top")).toBe("72px");
     unmount();
     expect(document.documentElement.style.getPropertyValue("scroll-padding-top")).toBe("");
+  });
+
+  it("below sm leaves the page's scroll-padding-top unset, the header being static", () => {
+    setViewportWidth(390);
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(72);
+    loaded(null);
+    renderShell();
+    expect(document.documentElement.style.getPropertyValue("scroll-padding-top")).toBe("");
+  });
+
+  it("below sm puts the sync text directly under the title, in the brand block, and not the subtitle", () => {
+    setViewportWidth(390);
+    loaded(new Date(Date.now() - 5 * 60_000).toISOString());
+    renderShell();
+    const title = screen.getByText("Git Internals Dashboard");
+    expect(title.parentElement).toContainElement(screen.getByText(/^Synced/));
+    expect(screen.queryByText("Product issues raised by CS: SLA status")).toBeNull();
+  });
+
+  it("from sm shows the subtitle under the title and the sync text beside the avatar", () => {
+    loaded(new Date(Date.now() - 5 * 60_000).toISOString());
+    renderShell();
+    const title = screen.getByText("Git Internals Dashboard");
+    expect(title.parentElement).toContainElement(screen.getByText("Product issues raised by CS: SLA status"));
+    expect(title.parentElement).not.toContainElement(screen.getByText(/^Synced/));
   });
 
   it("shows no sync text while the overview is loading", () => {

@@ -270,7 +270,7 @@ export default function DashboardPage() {
 
       {/* Footer */}
       <Box sx={{ mt: 3, textAlign: "center", fontSize: 11.5, color: "var(--sla-no-sla)" }}>
-        Read-only monitoring surface · Closed issues excluded from all KPIs and graphs · Violated and at-risk are counted per SLA clock and may overlap
+        Read-only monitoring surface · Closed issues excluded from counts and trend · Violated and at-risk are counted per SLA clock and may overlap
       </Box>
     </Box>
   );

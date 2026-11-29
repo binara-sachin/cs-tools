@@ -30,6 +30,17 @@ describe("AcknowledgementStrip", () => {
     expect(onDrill).toHaveBeenLastCalledWith("atRisk");
   });
 
+  it("keeps the two counts together in one nowrap container, with the strip's own gaps set", () => {
+    render(<AcknowledgementStrip overdue={4} dueSoon={2} onDrill={vi.fn()} />);
+    const group = screen.getByRole("button", { name: "4 overdue" }).parentElement!;
+    expect(group).toContainElement(screen.getByRole("button", { name: "2 due soon" }));
+    expect(declaredStyle(group)).toContain("white-space:nowrap");
+    expect(declaredStyle(group)).toContain("gap:14px");
+    const strip = declaredStyle(screen.getByRole("region", { name: "Acknowledgement" }));
+    expect(strip).toContain("column-gap:14px");
+    expect(strip).toContain("row-gap:2px");
+  });
+
   it("uses the violated tint when something is overdue", () => {
     render(<AcknowledgementStrip overdue={1} dueSoon={3} onDrill={vi.fn()} />);
     expect(declaredStyle(screen.getByRole("region", { name: "Acknowledgement" }))).toContain("var(--sla-violated-tint)");

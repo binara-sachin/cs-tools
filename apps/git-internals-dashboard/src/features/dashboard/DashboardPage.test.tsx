@@ -281,7 +281,13 @@ describe("DashboardPage", () => {
       expect(within(list).getByText("No resolution SLA")).toBeInTheDocument();
     });
 
-    it("shows the product table, worst first, with an Ack overdue marker only where acknowledgement is violated", async () => {
+    it("says in the footer that closed issues are excluded from counts and trend", async () => {
+      renderDashboardPage(fetchMockFor(FIVE_TIERS));
+      expect(await screen.findByText(/Closed issues excluded from counts and trend/)).toBeInTheDocument();
+      expect(screen.queryByText(/all KPIs and graphs/)).toBeNull();
+    });
+
+    it("shows the product table, worst first, with an N ack overdue marker only where acknowledgement is violated", async () => {
       renderDashboardPage(fetchMockFor(FIVE_TIERS));
 
       await productFilter("Alpha");
@@ -289,7 +295,8 @@ describe("DashboardPage", () => {
         "Filter dashboard to Alpha",
         "Filter dashboard to org/gamma",
       ]);
-      expect(screen.getAllByText(/^Ack overdue \d/).map((m) => m.textContent)).toEqual(["Ack overdue 3"]);
+      const markers = screen.getAllByRole("button", { name: /^(Alpha|org\/gamma) ack overdue: / });
+      expect(markers.map((m) => m.textContent)).toEqual(["3 ack overdue"]);
     });
   });
 

@@ -24,7 +24,7 @@ import { ErrorState } from "@components/ErrorState";
 import { Segmented } from "@components/Segmented";
 import { errorMessage } from "@lib/apiError";
 import { SLA_CLOCK_LABEL } from "@lib/sla";
-import { overlapStyles } from "@lib/trend";
+import { markerIndexes, overlapStyles } from "@lib/trend";
 import { formatShortDate } from "@lib/time";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
@@ -123,6 +123,7 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
                 tick={{ fontSize: 10, fill: "var(--sla-no-sla)", fontFamily: MONO }}
                 axisLine={false}
                 tickLine={false}
+                tickMargin={8}
                 minTickGap={40}
                 interval="preserveStartEnd"
               />
@@ -153,6 +154,8 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
                 const focused = !activePriority || s.key === activePriority;
                 const overlap = overlaps.get(s.key);
                 const color = colorOf(s.key);
+                const marked = markerIndexes(s.points);
+                const radius = overlap?.markerRadius ?? 3;
                 return (
                   <Line
                     key={s.key}
@@ -162,7 +165,13 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
                     stroke={color}
                     strokeWidth={s.key === activePriority ? 3 : 2}
                     strokeOpacity={focused ? 1 : 0.13}
-                    dot={overlap ? { r: overlap.markerRadius, fill: color, stroke: color, fillOpacity: 0.35 } : false}
+                    dot={({ key, index, cx, cy }) =>
+                      marked.has(index ?? -1) && cx != null && cy != null ? (
+                        <circle key={key} cx={cx} cy={cy} r={radius} fill={color} stroke={color} fillOpacity={overlap ? 0.35 : 1} />
+                      ) : (
+                        <g key={key} />
+                      )
+                    }
                     strokeDasharray={overlap?.dashArray}
                     strokeDashoffset={overlap?.dashOffset}
                     isAnimationActive={false}

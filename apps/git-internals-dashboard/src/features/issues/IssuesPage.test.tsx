@@ -425,6 +425,123 @@ describe("IssuesPage", () => {
     });
   });
 
+  describe("on a phone", () => {
+    it("drops the first and last page buttons, shortens the rows label and lets the pagination toolbar wrap", async () => {
+      setViewportWidth(390);
+      renderIssuesPage();
+      await settle();
+
+      expect(screen.queryByRole("button", { name: "Go to first page" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Go to last page" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Go to next page" })).toBeTruthy();
+      expect(screen.getByText("Rows")).toBeTruthy();
+      const css = Array.from(document.querySelectorAll("style")).map((style) => style.textContent ?? "").join("");
+      expect(css).toMatch(/\.MuiTablePagination-toolbar\{[^}]*flex-wrap:wrap/);
+    });
+
+    it("keeps the first and last page buttons and the full label from sm up", async () => {
+      renderIssuesPage();
+      await settle();
+
+      expect(screen.getByRole("button", { name: "Go to first page" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Go to last page" })).toBeTruthy();
+      expect(screen.getByText("Rows per page:")).toBeTruthy();
+    });
+
+    it("collapses the filters behind a Filters button that counts the active ones and toggles them", async () => {
+      setViewportWidth(390);
+      renderIssuesPage(["/issues?products=Alpha&statuses=OPEN"]);
+      await settle();
+
+      const toggle = screen.getByRole("button", { name: /^Filters \(2\)$/ });
+      expect(toggle.getAttribute("aria-expanded")).toBe("false");
+      const panel = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+      expect(panel.className).toContain("MuiCollapse-hidden");
+      expect(screen.getByRole("button", { name: "Clear filters (2)" })).toBeTruthy();
+
+      act(() => {
+        fireEvent.click(toggle);
+      });
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(panel.className).not.toContain("MuiCollapse-hidden");
+    });
+
+    it("labels the toggle just Filters when none is active, and shows the filters without a toggle from sm up", async () => {
+      setViewportWidth(390);
+      renderIssuesPage();
+      await settle();
+      expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+      cleanup();
+
+      setViewportWidth(1280);
+      renderIssuesPage();
+      await settle();
+      expect(screen.queryByRole("button", { name: /^Filters/ })).toBeNull();
+      expect(document.querySelector(".MuiCollapse-hidden")).toBeNull();
+    });
+  });
+
+  describe("the sort select below md", () => {
+    const chooseSort = (label: string) => {
+      act(() => {
+        fireEvent.mouseDown(screen.getByRole("combobox", { name: "Sort" }));
+      });
+      act(() => {
+        fireEvent.click(screen.getByRole("option", { name: label }));
+      });
+    };
+
+    it("offers the five sort choices and writes the same sort and order URL state as the column headers", async () => {
+      setViewportWidth(390);
+      const router = renderIssuesPage();
+      await settle();
+
+      act(() => {
+        fireEvent.mouseDown(screen.getByRole("combobox", { name: "Sort" }));
+      });
+      expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
+        "Resolution: most urgent",
+        "Resolution: least urgent",
+        "Newest",
+        "Oldest",
+        "Recently updated",
+      ]);
+      act(() => {
+        fireEvent.click(screen.getByRole("option", { name: "Oldest" }));
+      });
+      expect(router.state.location.search).toBe("?sort=created&order=asc");
+      await settle();
+      expect(callsTo("/items").at(-1)!.searchParams.get("sort")).toBe("created");
+      expect(callsTo("/items").at(-1)!.searchParams.get("order")).toBe("asc");
+
+      chooseSort("Recently updated");
+      expect(router.state.location.search).toBe("?sort=updated");
+      chooseSort("Resolution: least urgent");
+      expect(router.state.location.search).toBe("?order=asc");
+      chooseSort("Resolution: most urgent");
+      expect(router.state.location.search).toBe("");
+    });
+
+    it("reflects a sort from the URL", async () => {
+      setViewportWidth(390);
+      renderIssuesPage(["/issues?sort=created"]);
+      await settle();
+      expect(screen.getByRole("combobox", { name: "Sort" }).textContent).toBe("Newest");
+    });
+
+    it("is not rendered from md up", async () => {
+      renderIssuesPage();
+      await settle();
+      expect(screen.queryByRole("combobox", { name: "Sort" })).toBeNull();
+    });
+  });
+
+  it("titles the product-side scope 'On product side issues'", async () => {
+    renderIssuesPage(["/issues?bucket=productSide"]);
+    await settle();
+    expect(screen.getByRole("heading", { level: 1, name: "On product side issues" })).toBeTruthy();
+  });
+
   describe("paging from the URL", () => {
     it("falls back to the default page size for one that is not an option, so limit never exceeds 100", async () => {
       renderIssuesPage(["/issues?pageSize=500"]);

@@ -85,14 +85,6 @@ export function fmtBudget(seconds: number | null | undefined): string {
   return `${Math.round((seconds / 3600) * 10) / 10}h`;
 }
 
-/** Age from creation: < 48h shown in hours, otherwise whole days. */
-export function fmtAge(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const h = (Date.now() - new Date(iso).getTime()) / 3_600_000;
-  if (h < 48) return `${Math.max(0, Math.round(h))}h`;
-  return `${Math.round(h / 24)}d`;
-}
-
 /** A span of SLA time in the schedule's hours: whole hours ("118h"), or minutes under one hour ("30m"). */
 export function fmtDuration(seconds: number): string {
   const s = Math.max(0, seconds);

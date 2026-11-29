@@ -91,13 +91,13 @@ describe("ProductTable", () => {
     expect(onDrill).toHaveBeenLastCalledWith("Alpha");
   });
 
-  it("shows an 'Ack overdue N' marker only for a product whose acknowledgement violated count is above zero, and it drills to acknowledgement violated", () => {
+  it("shows an 'N ack overdue' marker only for a product whose acknowledgement violated count is above zero, and it drills to acknowledgement violated", () => {
     const { onDrill } = renderTable();
     // Alpha: acknowledgement violated 3; gamma: none.
     const marker = screen.getByRole("button", { name: "Alpha ack overdue: 3 issues" });
-    expect(marker.textContent).toBe("Ack overdue 3");
+    expect(marker.textContent).toBe("3 ack overdue");
     expect(screen.queryByRole("button", { name: /^org\/gamma ack overdue/ })).toBeNull();
-    expect(screen.getAllByText(/^Ack overdue/)).toHaveLength(1);
+    expect(screen.getAllByText(/ack overdue$/)).toHaveLength(1);
     fireEvent.click(marker);
     expect(onDrill).toHaveBeenLastCalledWith("Alpha", { bucket: "violated", clock: "acknowledgement" });
   });

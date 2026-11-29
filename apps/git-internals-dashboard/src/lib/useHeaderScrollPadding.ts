@@ -18,12 +18,13 @@ import { useLayoutEffect, type RefObject } from "react";
 /**
  * Keeps the page's scroll-padding-top equal to the sticky header's height
  * (which changes when the header wraps), so a focused or anchored element is
- * scrolled clear of it instead of landing underneath.
+ * scrolled clear of it instead of landing underneath. A header that is not
+ * sticky scrolls away and needs no padding.
  */
-export function useHeaderScrollPadding(header: RefObject<HTMLElement | null>): void {
+export function useHeaderScrollPadding(header: RefObject<HTMLElement | null>, sticky: boolean): void {
   useLayoutEffect(() => {
     const el = header.current;
-    if (!el) return;
+    if (!el || !sticky) return;
     const root = document.documentElement;
     const apply = () => root.style.setProperty("scroll-padding-top", `${el.offsetHeight}px`);
     apply();
@@ -33,5 +34,5 @@ export function useHeaderScrollPadding(header: RefObject<HTMLElement | null>): v
       observer?.disconnect();
       root.style.removeProperty("scroll-padding-top");
     };
-  }, [header]);
+  }, [header, sticky]);
 }

@@ -68,7 +68,8 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
       title={onClick ? (drillTitle ?? `View ${label.toLowerCase()} issues`) : undefined}
       sx={{
         ...acrylicSurfaceSx,
-        display: "block",
+        display: "flex",
+        flexDirection: "column",
         width: "100%",
         font: "inherit",
         color: "inherit",
@@ -91,7 +92,7 @@ export function HeroCard({ label, drillTitle, neutralDelta, n, delta, spark, acc
         {label}
       </Box>
 
-      <Box component="span" sx={{ mt: 0.5, display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
+      <Box component="span" sx={{ mt: "auto", pt: 0.5, display: "flex", alignItems: "flex-end", justifyContent: "space-between" }}>
         <Box component="span" sx={{ display: "flex", alignItems: "baseline", gap: "10px" }}>
           <Box component="span" sx={{ lineHeight: 0.9, letterSpacing: "-0.02em", fontFamily: MONO, fontSize: roomy ? 40 : 28, fontWeight: 600, color: numColor }}>
             {n}

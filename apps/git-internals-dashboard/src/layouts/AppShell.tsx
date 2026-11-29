@@ -25,6 +25,7 @@ import { IssueSearchBox } from "@components/IssueSearchBox";
 import { SyncedAt } from "@components/SyncedAt";
 import { UserProfile } from "@components/UserProfile";
 import { useFetchProgressActive } from "@lib/fetchProgress";
+import { useBreakpointUp } from "@lib/layout";
 import { useHeaderScrollPadding } from "@lib/useHeaderScrollPadding";
 import { NO_PRIORITY_VALUE, priorityOptionsFrom, productOptionsFrom, toFilterList, useGlobalFilters } from "@lib/filters";
 
@@ -84,8 +85,11 @@ function AppShellContent({ children }: { children?: ReactNode }) {
     onIssuesPage ? {} : { products: toFilterList(product), priorities: toFilterList(priority) },
   );
 
+  // Below sm the header is static and the sync text sits under the title.
+  const roomy = useBreakpointUp("sm");
   const headerRef = useRef<HTMLElement>(null);
-  useHeaderScrollPadding(headerRef);
+  useHeaderScrollPadding(headerRef, roomy);
+  const synced = <SyncedAt lastSyncedOn={overview?.lastSyncedOn} />;
 
   return (
     // No bgcolor here — Oxygen UI's MuiCssBaseline override paints the
@@ -97,7 +101,7 @@ function AppShellContent({ children }: { children?: ReactNode }) {
         component="header"
         ref={headerRef}
         sx={{
-          position: "sticky",
+          position: { xs: "static", sm: "sticky" },
           top: 0,
           zIndex: 20,
           borderBottom: "1px solid var(--sla-border)",
@@ -118,14 +122,16 @@ function AppShellContent({ children }: { children?: ReactNode }) {
             py: { xs: "10px", sm: "14px" },
           }}
         >
-          {/* Below sm: row 1 is this brand and the sync/avatar group, row 2 the filters. */}
+          {/* Below sm: row 1 is this brand (the sync text under the title) and the avatar, row 2 the filters. */}
           <Box sx={{ mr: "auto", minWidth: 0, display: "flex", alignItems: "center", gap: 1.5, order: 1 }}>
             <Logo />
             <Box sx={{ minWidth: 0 }}>
               <Box sx={{ fontSize: 16, fontWeight: 600, letterSpacing: "-0.01em" }}>Git Internals Dashboard</Box>
-              <Box sx={{ display: { xs: "none", sm: "block" }, fontSize: 12, color: "var(--sla-fg3)" }}>
-                Product issues raised by CS: SLA status
-              </Box>
+              {roomy ? (
+                <Box sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>Product issues raised by CS: SLA status</Box>
+              ) : (
+                <Box sx={{ fontSize: 12, lineHeight: 1.3 }}>{synced}</Box>
+              )}
             </Box>
           </Box>
 
@@ -133,8 +139,8 @@ function AppShellContent({ children }: { children?: ReactNode }) {
             {onIssuesPage ? <IssueSearchBox /> : <GlobalFilterSelects overview={overview} />}
           </Box>
 
-          <Box sx={{ order: { xs: 2, sm: 3 }, display: "flex", alignItems: "center", gap: "10px", pl: { sm: 1 } }}>
-            <SyncedAt lastSyncedOn={overview?.lastSyncedOn} />
+          <Box sx={{ order: { xs: 2, sm: 3 }, ml: { xs: "auto", sm: 0 }, display: "flex", alignItems: "center", gap: "10px", pl: { sm: 1 } }}>
+            {roomy && synced}
             <UserProfile />
           </Box>
         </Box>

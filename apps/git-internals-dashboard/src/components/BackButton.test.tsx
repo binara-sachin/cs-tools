@@ -15,7 +15,7 @@
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Link, RouterProvider, createMemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { BackButton } from "./BackButton";
 
 function renderFrom(entries: string[], index?: number) {
@@ -30,7 +30,12 @@ function renderFrom(entries: string[], index?: number) {
   return router;
 }
 
+/** The index the browser's history state carries, as react-router's browser history writes it. */
+const setHistoryIndex = (idx: number) => window.history.replaceState({ idx }, "");
+
 describe("BackButton", () => {
+  afterEach(() => window.history.replaceState(null, ""));
+
   describe("on a page opened directly (a pasted or bookmarked link)", () => {
     it("links to the dashboard carrying a single-valued products and priorities from the URL, and nothing list-scoped", () => {
       renderFrom(["/issues?products=Alpha&priorities=P1&statuses=OPEN&bucket=attention&q=12"]);
@@ -43,9 +48,19 @@ describe("BackButton", () => {
     });
   });
 
+  it("stays a link on a deep-linked page after several replace-navigations, the history index staying 0", async () => {
+    setHistoryIndex(0);
+    const router = renderFrom(["/issues?products=Alpha&priorities=P1"]);
+    await router.navigate("/issues?products=Alpha&priorities=P1&statuses=OPEN", { replace: true });
+    await router.navigate("/issues?products=Alpha&priorities=P1&statuses=OPEN&page=2", { replace: true });
+    await waitFor(() => expect(router.state.location.search).toContain("page=2"));
+    expect(screen.getByRole("link", { name: /Back to Dashboard/ })).toHaveAttribute("href", "/?products=Alpha&priorities=P1");
+  });
+
   describe("on a page reached from inside the app", () => {
     it("goes back in history, so the dashboard returns exactly as it was, filters included", async () => {
       const router = renderFrom(["/?products=Beta&priorities=P2&clock=acknowledgement"]);
+      setHistoryIndex(1);
       fireEvent.click(screen.getByRole("link", { name: "to issues" }));
       await waitFor(() => expect(router.state.location.pathname).toBe("/issues"));
 

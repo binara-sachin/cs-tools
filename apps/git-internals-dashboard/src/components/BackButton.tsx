@@ -15,11 +15,12 @@
 // under the License.
 
 import { Button } from "@mui/material";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 
-// Reached from inside the app (the location has a key of its own, not the
-// "default" of a first page load): go back in history, so the dashboard
-// returns exactly as it was, filters included.
+// Reached from inside the app (the browser history entry is not the first of
+// the session: router's `idx` is above 0): go back in history, so the dashboard
+// returns exactly as it was, filters included. The /issues page changes its URL
+// with `replace`, so a deep-linked page keeps index 0 however it is filtered.
 //
 // Otherwise (a pasted or bookmarked link) link to the dashboard, carrying only
 // the global dashboard filters; list-scoped params (the other /issues filter
@@ -30,7 +31,6 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 // "no priority").
 export function BackButton() {
   const navigate = useNavigate();
-  const location = useLocation();
   const [params] = useSearchParams();
 
   const next = new URLSearchParams();
@@ -39,7 +39,7 @@ export function BackButton() {
     if (values.length === 1) next.set(key, values[0]);
   }
   const search = next.toString();
-  const fromInsideApp = location.key !== "default";
+  const fromInsideApp = ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
 
   return (
     <Button

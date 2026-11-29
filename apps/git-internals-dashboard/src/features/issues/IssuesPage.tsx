@@ -14,15 +14,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
-import { Box, Button, Chip, Skeleton, TablePagination, TableSortLabel } from "@mui/material";
-import { X } from "@wso2/oxygen-ui-icons-react";
+import { Box, Button, Chip, Collapse, MenuItem, Skeleton, TablePagination, TableSortLabel } from "@mui/material";
+import { ChevronDown, X } from "@wso2/oxygen-ui-icons-react";
 import { useOverview, useItems } from "@api/hooks";
 import type { ScopeBucket, SlaBucket, SlaClock } from "@api/types";
 import { DEFAULT_ISSUE_SORT, parseIssueSortField, parseIssueSortOrder, type IssueSortField, type IssueSortOrder } from "@api/issueSort";
 import { BackButton } from "@components/BackButton";
 import { ErrorState } from "@components/ErrorState";
+import { FilterSelect } from "@components/FilterSelect";
 import { StaleDataAlert } from "@components/StaleDataAlert";
 import { MultiSelectFilter } from "@components/MultiSelectFilter";
 import { errorMessage } from "@lib/apiError";
@@ -38,7 +39,7 @@ import {
 import { useReportFetchProgress } from "@lib/fetchProgress";
 import { IssueList } from "@components/IssueList";
 import { IssueTimelineRow } from "@components/IssueTimelineRow";
-import { useRowLayout } from "@lib/layout";
+import { useBreakpointUp, useRowLayout } from "@lib/layout";
 import { bucketLabel, isAckOnly, prettifyStatus, SLA_BUCKETS, SLA_CLOCK_LABEL, tiersWithoutResolution } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
@@ -53,10 +54,20 @@ function slaBucketOptions(clock: SlaClock): { value: SlaBucket; label: string }[
   return SLA_BUCKETS.map((b) => ({ value: b, label: bucketLabel(b, clock) }));
 }
 
+// The sort choices below md, where the list has no header row to click.
+const SORT_OPTIONS: { field: IssueSortField; order: IssueSortOrder; label: string }[] = [
+  { field: "resolutionPercentage", order: "desc", label: "Resolution: most urgent" },
+  { field: "resolutionPercentage", order: "asc", label: "Resolution: least urgent" },
+  { field: "created", order: "desc", label: "Newest" },
+  { field: "created", order: "asc", label: "Oldest" },
+  { field: "updated", order: "desc", label: "Recently updated" },
+];
+const sortValue = (field: IssueSortField, order: IssueSortOrder) => `${field}:${order}`;
+
 // Buckets with no dropdown equivalent (an SLA bucket always has one) reach the
 // API as `bucket`, shown here as a removable scope chip.
 const BUCKET_TITLES: Record<ScopeBucket, string> = {
-  productSide: "On-product-side issues",
+  productSide: "On product side issues",
   untracked: "Untracked / missing priority",
   attention: "Attention set",
 };
@@ -194,6 +205,21 @@ export default function IssuesPage() {
   const title = bucket ? BUCKET_TITLES[bucket] : "Open issues";
   const layout = useRowLayout();
   const searching = Boolean(params.get("q"));
+  // Below sm the filters collapse behind a button; below md the sort moves from the column headers to a select.
+  const roomy = useBreakpointUp("sm");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  const clearFiltersButton = activeFilterCount > 0 && (
+    <Button
+      variant="outlined"
+      size="small"
+      onClick={clearFilters}
+      startIcon={<X size={14} />}
+      sx={{ height: 36, borderColor: "var(--sla-border)", color: "var(--sla-fg2)", textTransform: "none", whiteSpace: "nowrap" }}
+    >
+      Clear filters ({activeFilterCount})
+    </Button>
+  );
 
   return (
     <Box aria-busy={isPlaceholderData}>
@@ -224,33 +250,61 @@ export default function IssuesPage() {
         </Box>
       )}
 
+      {/* Below sm: the Filters toggle, with the sort select beside it (below md); Clear filters stays visible while collapsed. */}
+      {(!roomy || layout === "stacked") && (
+        <Box sx={{ mb: 1.25, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1.25 }}>
+          {!roomy && (
+            <Button
+              variant="outlined"
+              size="small"
+              onClick={() => setFiltersOpen((o) => !o)}
+              aria-expanded={filtersOpen}
+              aria-controls="issue-filters"
+              endIcon={<ChevronDown size={14} style={{ transform: filtersOpen ? "rotate(180deg)" : undefined }} />}
+              sx={{ height: 40, borderColor: "var(--sla-border)", color: "var(--sla-fg2)", textTransform: "none", whiteSpace: "nowrap" }}
+            >
+              {activeFilterCount > 0 ? `Filters (${activeFilterCount})` : "Filters"}
+            </Button>
+          )}
+          {layout === "stacked" && (
+            <FilterSelect
+              label="Sort"
+              value={sortValue(sort, order)}
+              onChange={(v) => {
+                const chosen = SORT_OPTIONS.find((o) => sortValue(o.field, o.order) === v);
+                if (chosen) setSort(chosen.field, chosen.order);
+              }}
+            >
+              {SORT_OPTIONS.map((o) => (
+                <MenuItem key={sortValue(o.field, o.order)} value={sortValue(o.field, o.order)}>
+                  {o.label}
+                </MenuItem>
+              ))}
+            </FilterSelect>
+          )}
+          {!roomy && clearFiltersButton}
+        </Box>
+      )}
+
       {/* Filter row */}
-      <Box sx={{ mb: 2, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 1.25, alignItems: "end" }}>
-        <MultiSelectFilter id="filter-products" label="Product" values={products} options={productOptions} onChange={(v) => setFilter("products", v)} />
-        <MultiSelectFilter id="filter-priorities" label="Priority" values={priorities} options={priorityOptions} onChange={(v) => setFilter("priorities", v)} />
-        <MultiSelectFilter id="filter-statuses" label="Status" values={statuses} options={statusOptions} onChange={(v) => setFilter("statuses", v)} />
-        {CLOCKS.map((clock) => (
-          <MultiSelectFilter
-            key={clock}
-            id={`filter-${clock}Buckets`}
-            label={`${SLA_CLOCK_LABEL[clock]} SLA`}
-            values={clock === "acknowledgement" ? acknowledgementBuckets : resolutionBuckets}
-            options={slaBucketOptions(clock)}
-            onChange={(v) => setFilter(CLOCK_BUCKETS_KEY[clock], v)}
-          />
-        ))}
-        {activeFilterCount > 0 && (
-          <Button
-            variant="outlined"
-            size="small"
-            onClick={clearFilters}
-            startIcon={<X size={14} />}
-            sx={{ height: 36, borderColor: "var(--sla-border)", color: "var(--sla-fg2)", textTransform: "none", whiteSpace: "nowrap" }}
-          >
-            Clear filters ({activeFilterCount})
-          </Button>
-        )}
-      </Box>
+      <Collapse in={roomy || filtersOpen} id="issue-filters">
+        <Box sx={{ mb: 2, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 1.25, alignItems: "end" }}>
+          <MultiSelectFilter id="filter-products" label="Product" values={products} options={productOptions} onChange={(v) => setFilter("products", v)} />
+          <MultiSelectFilter id="filter-priorities" label="Priority" values={priorities} options={priorityOptions} onChange={(v) => setFilter("priorities", v)} />
+          <MultiSelectFilter id="filter-statuses" label="Status" values={statuses} options={statusOptions} onChange={(v) => setFilter("statuses", v)} />
+          {CLOCKS.map((clock) => (
+            <MultiSelectFilter
+              key={clock}
+              id={`filter-${clock}Buckets`}
+              label={`${SLA_CLOCK_LABEL[clock]} SLA`}
+              values={clock === "acknowledgement" ? acknowledgementBuckets : resolutionBuckets}
+              options={slaBucketOptions(clock)}
+              onChange={(v) => setFilter(CLOCK_BUCKETS_KEY[clock], v)}
+            />
+          ))}
+          {roomy && clearFiltersButton}
+        </Box>
+      </Collapse>
 
       {/* Table */}
       <Box sx={{ ...acrylicSurfaceSx, overflow: "hidden", borderRadius: "16px", border: "1px solid var(--sla-border)", boxShadow: "0 1px 2px rgba(17,24,39,.04)" }}>
@@ -307,9 +361,13 @@ export default function IssuesPage() {
             rowsPerPage={rowsPerPage}
             onRowsPerPageChange={(e) => setRowsPerPage(Number(e.target.value))}
             rowsPerPageOptions={ROWS_PER_PAGE_OPTIONS}
-            showFirstButton
-            showLastButton
-            sx={{ borderTop: "1px solid var(--sla-border-soft)" }}
+            showFirstButton={roomy}
+            showLastButton={roomy}
+            labelRowsPerPage={roomy ? "Rows per page:" : "Rows"}
+            sx={{
+              borderTop: "1px solid var(--sla-border-soft)",
+              "& .MuiTablePagination-toolbar": { flexWrap: "wrap", justifyContent: "flex-end" },
+            }}
           />
         )}
       </Box>

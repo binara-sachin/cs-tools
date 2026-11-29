@@ -21,7 +21,7 @@ import { productLabel } from "@lib/filters";
 import { gridTemplate, ROW_COLUMN_GAP, type IssueRowVariant } from "@lib/grid";
 import { useRowLayout } from "@lib/layout";
 import { tierLabel } from "@lib/palette";
-import { ackMarker, bucketColor, fmtAge, prettifyStatus, slaDetail } from "@lib/sla";
+import { ackMarker, bucketColor, prettifyStatus, slaDetail } from "@lib/sla";
 import { safeHttpUrl } from "@lib/url";
 
 const MONO = "var(--font-mono)";
@@ -181,7 +181,7 @@ export function IssueTimelineRow({ item, variant = "compact", ackOnly = false }:
         </>
       ) : (
         <Box role="cell" sx={{ textAlign: "right", ...mutedMono }}>
-          {fmtAge(item.openedOn)}
+          <RelativeTime iso={item.openedOn} />
         </Box>
       )}
     </Box>

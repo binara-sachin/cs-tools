@@ -28,6 +28,13 @@ describe("HeroCard", () => {
     expect(screen.getByText("✓ at target")).toBeInTheDocument();
   });
 
+  it("is a flex column whose number block takes the free space above it, so numbers align across tiles", () => {
+    render(<HeroCard label="Violated" n={3} delta={1} spark={[1, 2, 3]} accent="var(--sla-violated)" />);
+    const tile = screen.getByText("Violated").parentElement!;
+    expect(declaredStyle(tile)).toContain("flex-direction:column");
+    expect(declaredStyle(screen.getByText("3").parentElement!.parentElement!)).toContain("margin-top:auto");
+  });
+
   it("does not render the 'at target' badge when n is non-zero", () => {
     render(<HeroCard label="Violated" n={3} delta={1} spark={[1, 2, 3]} accent="var(--sla-violated)" />);
     expect(screen.getByText("3")).toBeInTheDocument();

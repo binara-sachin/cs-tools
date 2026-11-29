@@ -173,7 +173,7 @@ export function ProductTable({ products, activeProduct, onFocus, onDrill }: Prod
             onClick={() => onDrill(value, { bucket: "violated", clock: "acknowledgement" })}
             sx={{ background: "var(--sla-violated-tint)", border: "none", borderRadius: "6px", px: 1, py: "3px", fontSize: 11.5, fontWeight: 600, color: "var(--sla-violated)", cursor: "pointer", "&:hover, &:focus-visible": { textDecoration: "underline" } }}
           >
-            Ack overdue {ackOverdue}
+            {ackOverdue} ack overdue
           </Box>
         );
         return (

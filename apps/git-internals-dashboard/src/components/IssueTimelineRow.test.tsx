@@ -66,7 +66,7 @@ describe("IssueTimelineRow", () => {
     expect(cells[2]).toBe("P1");
     expect(cells[3]).toBe("Alpha");
     expect(cells[4]).toBe("Waiting on product team");
-    expect(cells[5]).toMatch(/^\d+[hd]$/);
+    expect(cells[5]).toMatch(/ago$/);
     expect(cells).toHaveLength(6);
   });
 
@@ -145,10 +145,12 @@ describe("IssueTimelineRow", () => {
     expect(screen.getAllByRole("cell")).toHaveLength(6);
   });
 
-  it('variant="compact" (the default) shows the Age cell via fmtAge, not a relative-time string', () => {
-    renderRow(PRIORITISED);
-    expect(screen.queryByText(/ago$/)).toBeNull();
-    expect(screen.getByText(/^\d+[hd]$/)).toBeTruthy();
+  it('variant="compact" (the default) shows the Age cell with the same relative-time text as the full variant\'s Created cell', () => {
+    const { unmount } = renderRow(PRIORITISED);
+    const age = screen.getByText(/ago$/).textContent;
+    unmount();
+    renderRow(PRIORITISED, "full");
+    expect(screen.getAllByText(/ago$/)[0].textContent).toBe(age);
   });
 
   it("renders a row without a link or a new-tab target when the item has no htmlUrl", () => {

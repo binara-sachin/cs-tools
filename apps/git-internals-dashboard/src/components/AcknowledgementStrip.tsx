@@ -61,7 +61,8 @@ export function AcknowledgementStrip({ overdue, dueSoon, onDrill }: Acknowledgem
         display: "flex",
         flexWrap: "wrap",
         alignItems: "center",
-        gap: "14px",
+        columnGap: "14px",
+        rowGap: "2px",
         borderRadius: "12px",
         px: "18px",
         py: "9px",
@@ -75,8 +76,10 @@ export function AcknowledgementStrip({ overdue, dueSoon, onDrill }: Acknowledgem
       ) : (
         <>
           <Box component="span" sx={{ fontWeight: 600, color: "var(--sla-fg2)" }}>Awaiting acknowledgement:</Box>
-          <StripCount n={overdue} label="overdue" color="var(--sla-violated)" onClick={() => onDrill("violated")} />
-          <StripCount n={dueSoon} label="due soon" color="var(--sla-at-risk)" onClick={() => onDrill("atRisk")} />
+          <Box component="span" sx={{ display: "inline-flex", whiteSpace: "nowrap", gap: "14px" }}>
+            <StripCount n={overdue} label="overdue" color="var(--sla-violated)" onClick={() => onDrill("violated")} />
+            <StripCount n={dueSoon} label="due soon" color="var(--sla-at-risk)" onClick={() => onDrill("atRisk")} />
+          </Box>
         </>
       )}
     </Box>
