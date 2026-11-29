@@ -16,7 +16,8 @@
 
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { CsHeroCard, HeroCard } from "./HeroCard";
+import { declaredStyle } from "@/testing/declaredStyle";
+import { HeroCard } from "./HeroCard";
 
 describe("HeroCard", () => {
   it("renders the count, label, and an 'at target' badge when n is zero", () => {
@@ -58,20 +59,20 @@ describe("HeroCard", () => {
     render(<HeroCard label="Violated" n={3} delta={0} spark={[1, 2, 3]} accent="var(--sla-violated)" />);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
-});
 
-describe("CsHeroCard", () => {
-  it("renders the title, count and status label", () => {
-    render(<CsHeroCard n={3} label="Waiting on CS Team" />);
-    expect(screen.getByText("On CS Team Side")).toBeInTheDocument();
-    expect(screen.getByText("3")).toBeInTheDocument();
-    expect(screen.getByText("Waiting on CS Team")).toBeInTheDocument();
+  it("uses drillTitle as the clickable count's tooltip when given", () => {
+    render(
+      <HeroCard label="Violated" drillTitle="View violated resolution issues" n={3} delta={0} spark={[1]} accent="var(--sla-violated)" onClick={vi.fn()} />,
+    );
+    expect(screen.getByTitle("View violated resolution issues")).toBeInTheDocument();
   });
 
-  it("calls onDrill when the count is clicked", () => {
-    const onDrill = vi.fn();
-    render(<CsHeroCard n={3} label="Waiting on CS Team" onDrill={onDrill} />);
-    fireEvent.click(screen.getByText("Waiting on CS Team"));
-    expect(onDrill).toHaveBeenCalledTimes(1);
+  it("colours an up delta red by default and neutrally when neutralDelta is set", () => {
+    const { rerender } = render(<HeroCard label="Violated" n={3} delta={2} spark={[1]} accent="var(--sla-violated)" />);
+    expect(declaredStyle(screen.getByText("▲ +2"))).toContain("var(--sla-violated)");
+    rerender(<HeroCard label="On product side" n={3} delta={2} spark={[1]} accent="var(--sla-primary)" neutralDelta />);
+    const neutral = declaredStyle(screen.getByText("▲ +2"));
+    expect(neutral).toContain("var(--sla-fg2)");
+    expect(neutral).not.toContain("var(--sla-violated)");
   });
 });

@@ -30,7 +30,7 @@ interface FilterSelectProps {
 // node_modules/@wso2/oxygen-ui) — no custom sx needed for the popup itself.
 export function FilterSelect({ value, onChange, children }: FilterSelectProps) {
   // MUI warns (and renders a blank selection) when `value` doesn't match any
-  // child MenuItem's value — e.g. a URL carrying an ABT team that currently
+  // child MenuItem's value — e.g. a URL carrying a product that currently
   // has no open issues, so it isn't in the option list below. Rendering an
   // extra MenuItem for that exact value keeps the select showing it instead
   // of silently falling back to blank. Children.toArray flattens the mix of

@@ -18,13 +18,16 @@ import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useOverview, useRefreshOnSync, useTaxonomy } from "./hooks";
+import { useItems, useOverview, useTimeseries } from "./hooks";
 
 /** Wraps a hook under test in its own fresh QueryClient. */
 function wrapper({ children }: { children: ReactNode }) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
 }
+
+const okResponse = (body: unknown) =>
+  new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 
 describe("api hooks", () => {
   beforeEach(() => {
@@ -38,48 +41,90 @@ describe("api hooks", () => {
     delete window.config;
   });
 
-  it("useTaxonomy fetches GET /taxonomy and resolves with the response", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ statuses: [], csStatuses: ["WOC"] }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+  it("useOverview requests /product-dashboard/overview with each filter as repeated keys", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ generatedOn: "2026-01-01T00:00:00Z" }));
     vi.stubGlobal("fetch", fetchMock);
 
-    const { result } = renderHook(() => useTaxonomy(), { wrapper });
+    const { result } = renderHook(
+      () => useOverview({ products: ["Alpha", "Unmapped:org/gamma"], priorities: ["P1", "none"] }),
+      { wrapper },
+    );
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.data).toEqual({ statuses: [], csStatuses: ["WOC"] });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url] = fetchMock.mock.calls[0] as [string];
-    expect(url).toBe("https://backend.example.test/taxonomy");
+    expect(url).toBe(
+      "https://backend.example.test/product-dashboard/overview?products=Alpha&products=Unmapped%3Aorg%2Fgamma&priorities=P1&priorities=none",
+    );
   });
 
-  it("useOverview requests /metrics/overview with the given filters", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ refreshedAt: "2026-01-01T00:00:00Z" }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+  it("useOverview without filters requests the bare route", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({}));
     vi.stubGlobal("fetch", fetchMock);
 
-    const { result } = renderHook(() => useOverview({ abtTeam: "Atlas" }), { wrapper });
+    const { result } = renderHook(() => useOverview(), { wrapper });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url] = fetchMock.mock.calls[0] as [string];
-    expect(url).toBe("https://backend.example.test/metrics/overview?abtTeam=Atlas");
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe("https://backend.example.test/product-dashboard/overview");
+  });
+
+  it("useTimeseries requests /product-dashboard/timeseries with its parameters", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ series: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(
+      () => useTimeseries({ clock: "resolution", days: 30, metric: "atRisk", groupBy: "priority", products: ["Alpha"] }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const url = new URL((fetchMock.mock.calls[0] as [string])[0]);
+    expect(url.pathname).toBe("/product-dashboard/timeseries");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      clock: "resolution",
+      days: "30",
+      metric: "atRisk",
+      groupBy: "priority",
+      products: "Alpha",
+    });
+  });
+
+  it("useItems requests /product-dashboard/items with repeatable filters as repeated keys", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(okResponse({ items: [], total: 0, limit: 20, offset: 0 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { result } = renderHook(
+      () =>
+        useItems({
+          bucket: "attention",
+          statuses: ["OPEN", "WAITING_ON_CS"],
+          acknowledgementBuckets: ["violated", "atRisk"],
+          resolutionBuckets: ["paused"],
+          sort: "resolutionPercentage",
+          order: "asc",
+          limit: 10,
+          offset: 20,
+        }),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    const url = new URL((fetchMock.mock.calls[0] as [string])[0]);
+    expect(url.pathname).toBe("/product-dashboard/items");
+    expect(url.searchParams.getAll("statuses")).toEqual(["OPEN", "WAITING_ON_CS"]);
+    expect(url.searchParams.getAll("acknowledgementBuckets")).toEqual(["violated", "atRisk"]);
+    expect(url.searchParams.getAll("resolutionBuckets")).toEqual(["paused"]);
+    expect(url.searchParams.get("bucket")).toBe("attention");
+    expect(url.searchParams.get("sort")).toBe("resolutionPercentage");
+    expect(url.searchParams.get("order")).toBe("asc");
+    expect(url.searchParams.get("limit")).toBe("10");
+    expect(url.searchParams.get("offset")).toBe("20");
   });
 
   it("useOverview keeps the previous filter's data on screen while the new filter's fetch is pending", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
-      const url = String(input);
-      const body = url.includes("repo=b") ? { repo: "b" } : { repo: "a" };
-      return Promise.resolve(
-        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
-      );
+      const body = String(input).includes("products=b") ? { products: "b" } : { products: "a" };
+      return Promise.resolve(okResponse(body));
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -90,80 +135,23 @@ describe("api hooks", () => {
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     );
 
-    const { result, rerender } = renderHook(({ repo }: { repo: string }) => useOverview({ repo }), {
+    const { result, rerender } = renderHook(({ product }: { product: string }) => useOverview({ products: [product] }), {
       wrapper: localWrapper,
-      initialProps: { repo: "a" },
+      initialProps: { product: "a" },
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
-    expect(result.current.data).toEqual({ repo: "a" });
+    expect(result.current.data).toEqual({ products: "a" });
 
-    rerender({ repo: "b" });
+    rerender({ product: "b" });
 
     // The new query key is a cache miss, but keepPreviousData holds the
     // prior filter's data on screen instead of flipping isLoading.
     expect(result.current.isLoading).toBe(false);
     expect(result.current.isPlaceholderData).toBe(true);
-    expect(result.current.data).toEqual({ repo: "a" });
+    expect(result.current.data).toEqual({ products: "a" });
 
-    await waitFor(() => expect(result.current.data).toEqual({ repo: "b" }));
+    await waitFor(() => expect(result.current.data).toEqual({ products: "b" }));
     expect(result.current.isPlaceholderData).toBe(false);
-  });
-
-  describe("useRefreshOnSync", () => {
-    const statusBody = (lastSyncedAt: string | null) => ({
-      running: false,
-      repos: [{ repo: "a/b", lastSyncedAt }],
-      lastRun: null,
-      manualSyncCooldownRemainingSeconds: 0,
-    });
-
-    function setup(bodies: Array<ReturnType<typeof statusBody>>) {
-      let call = 0;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(() => {
-          const body = bodies[Math.min(call++, bodies.length - 1)];
-          return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
-        }),
-      );
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-      const invalidate = vi.spyOn(queryClient, "invalidateQueries");
-      const Wrapper = ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-      );
-      renderHook(() => useRefreshOnSync(), { wrapper: Wrapper });
-      return { queryClient, invalidate };
-    }
-
-    const invalidatedKeys = (invalidate: ReturnType<typeof vi.spyOn>) =>
-      invalidate.mock.calls.map((c) => (c[0] as { queryKey: string[] }).queryKey[0]);
-
-    it("does not invalidate on the first status load", async () => {
-      const { queryClient, invalidate } = setup([statusBody("2026-01-01T00:00:00Z")]);
-      await waitFor(() => expect(queryClient.getQueryData(["sync-status"])).toBeDefined());
-      expect(invalidatedKeys(invalidate)).toEqual([]);
-    });
-
-    it("does not invalidate when a refetch shows the same watermark", async () => {
-      const { queryClient, invalidate } = setup([statusBody("2026-01-01T00:00:00Z")]);
-      await waitFor(() => expect(queryClient.getQueryData(["sync-status"])).toBeDefined());
-      await queryClient.refetchQueries({ queryKey: ["sync-status"] });
-      expect(invalidatedKeys(invalidate)).toEqual([]);
-    });
-
-    it("invalidates overview, issues, timeseries and issue detail when the newest watermark advances", async () => {
-      const { queryClient, invalidate } = setup([statusBody("2026-01-01T00:00:00Z"), statusBody("2026-01-01T00:15:00Z")]);
-      await waitFor(() => expect(queryClient.getQueryData(["sync-status"])).toBeDefined());
-      await queryClient.refetchQueries({ queryKey: ["sync-status"] });
-      await waitFor(() => expect(invalidatedKeys(invalidate).sort()).toEqual(["issue", "issues", "overview", "timeseries"]));
-    });
-
-    it("treats the first-ever sync (null -> value) as new data", async () => {
-      const { queryClient, invalidate } = setup([statusBody(null), statusBody("2026-01-01T00:15:00Z")]);
-      await waitFor(() => expect(queryClient.getQueryData(["sync-status"])).toBeDefined());
-      await queryClient.refetchQueries({ queryKey: ["sync-status"] });
-      await waitFor(() => expect(invalidatedKeys(invalidate)).toContain("overview"));
-    });
   });
 });

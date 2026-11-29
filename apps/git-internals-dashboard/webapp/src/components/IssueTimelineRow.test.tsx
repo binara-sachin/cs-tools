@@ -14,93 +14,79 @@
 // specific language governing permissions and limitations
 // under the License.
 
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { IssueTimelineRow } from "./IssueTimelineRow";
-import type { IssueRow } from "@api/types";
+import type { Item } from "@api/types";
 import type { IssueRowVariant } from "@lib/grid";
+import { makeItems } from "@/testing/fixtures";
+import { IssueTimelineRow } from "./IssueTimelineRow";
 
-function issue(id: number, overrides: Partial<IssueRow> = {}): IssueRow {
-  return {
-    id,
-    number: id,
-    state: "OPEN",
-    url: `https://github.com/example/repo/issues/${id}`,
-    repo: "example/repo",
-    priority: "High(P2)",
-    currentStatus: "Open",
-    githubCreatedAt: "2026-01-01T00:00:00Z",
-    githubUpdatedAt: "2026-01-01T00:00:00Z",
-    sla: null,
-    title: null,
-    abtTeam: null,
-    openedBy: null,
-    ...overrides,
-  };
+const [PRIORITISED, UNPRIORITISED] = makeItems(["P0", "P1"]).items;
+
+function renderRow(item: Item, variant?: IssueRowVariant) {
+  return render(<IssueTimelineRow item={item} variant={variant} />);
 }
 
-function renderRow(row: IssueRow, variant?: IssueRowVariant) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <QueryClientProvider client={queryClient}>
-      <IssueTimelineRow issue={row} variant={variant} isCsStatus={() => false} />
-    </QueryClientProvider>,
-  );
-}
-
-describe("IssueTimelineRow title", () => {
-  it("renders issue.title as the row's title text when it's set", () => {
-    renderRow(issue(101, { title: "Fix the widget" }));
+describe("IssueTimelineRow", () => {
+  it("renders the issue number, title and a link to the GitHub issue", () => {
+    renderRow(PRIORITISED);
     expect(screen.getByText("Fix the widget")).toBeTruthy();
     expect(screen.getByText("#101")).toBeTruthy();
+    expect(screen.getByTitle("Open issue on GitHub").getAttribute("href")).toBe("https://github.com/org/alpha/issues/101");
   });
 
-  it("renders just the #number, with no extra title text, when issue.title is null", () => {
-    const { container } = renderRow(issue(102, { title: null }));
-    expect(screen.getByText("#102")).toBeTruthy();
-    expect(container.querySelector(".MuiSkeleton-root")).toBeNull();
-  });
-});
-
-describe("IssueTimelineRow Opened by cell", () => {
-  it("variant=\"full\" shows the full email address when issue.openedBy is set", () => {
-    renderRow(issue(201, { openedBy: "person@wso2.com" }), "full");
-    expect(screen.getByText("person@wso2.com")).toBeTruthy();
+  it("shows the product name, the tier as its label, and the prettified status", () => {
+    renderRow(PRIORITISED);
+    expect(screen.getByText("Alpha")).toBeTruthy();
+    expect(screen.getByText("P1")).toBeTruthy();
+    expect(screen.getByText("Waiting On Product Team")).toBeTruthy();
   });
 
-  it("variant=\"full\" shows — when issue.openedBy is null", () => {
-    // A non-null sla keeps the Budget cell from also rendering "—", so the
-    // dash below is unambiguously the Opened by cell's.
-    renderRow(
-      issue(202, {
-        openedBy: null,
-        sla: { budgetHours: 48, consumedHours: 10, remainingHours: 38, pctConsumed: 0.2, slaState: "OK", slaRunning: true },
-      }),
-      "full",
-    );
-    expect(screen.getByText("—")).toBeTruthy();
+  it("shows an unmapped repository as owner/repository and no priority as a dash", () => {
+    renderRow(UNPRIORITISED);
+    expect(screen.getByText("org/gamma")).toBeTruthy();
+    // The priority cell, and the resolution clock's (no SLA) percentage.
+    expect(screen.getAllByText("—")).toHaveLength(2);
   });
 
-  it("variant=\"compact\" (the default) renders no Opened by cell at all", () => {
-    renderRow(issue(203, { openedBy: "person@wso2.com" }));
-    expect(screen.queryByText("person@wso2.com")).toBeNull();
-  });
-});
-
-describe("IssueTimelineRow Created/Updated cells", () => {
-  it('variant="full" renders relative Created and Updated times instead of a single Age cell', () => {
-    renderRow(issue(301), "full");
-    // Exact text depends on real "now" relative to the fixture's fixed
-    // timestamps, so assert there are two relative-time strings, not a
-    // specific value.
-    const times = screen.getAllByText(/ago|from now|just now/);
-    expect(times.length).toBe(2);
+  it("shows both clocks, each with its state badge and elapsed percentage", () => {
+    const { container } = renderRow(PRIORITISED);
+    const ack = container.querySelector('[data-clock="acknowledgement"]') as HTMLElement;
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    expect(within(ack).getByText("Violated")).toBeTruthy();
+    expect(within(ack).getByText("130%")).toBeTruthy();
+    expect(within(res).getByText("At risk")).toBeTruthy();
+    expect(within(res).getByText("80%")).toBeTruthy();
   });
 
-  it('variant="compact" (the default) still shows the Age cell via fmtAge, not a relative-time string', () => {
-    renderRow(issue(302, { githubCreatedAt: new Date(Date.now() - 3 * 3_600_000).toISOString() }));
-    expect(screen.getByText(/^\d+h$/)).toBeTruthy();
-    expect(screen.queryByText(/ago|from now|just now/)).toBeNull();
+  it("shows a clock with no SLA as 'No SLA' with a dash instead of a percentage", () => {
+    const { container } = renderRow(UNPRIORITISED);
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    expect(within(res).getByText("No SLA")).toBeTruthy();
+    expect(within(res).getByText("—")).toBeTruthy();
+  });
+
+  it('variant="full" shows Created and Updated as relative times, not the Age cell', () => {
+    renderRow(PRIORITISED, "full");
+    expect(screen.getAllByText(/ago$/).length).toBe(2);
+  });
+
+  it('variant="compact" (the default) shows the Age cell via fmtAge, not a relative-time string', () => {
+    renderRow(PRIORITISED);
+    expect(screen.queryByText(/ago$/)).toBeNull();
+    expect(screen.getByText(/^\d+[hd]$/)).toBeTruthy();
+  });
+
+  it("renders a row without a link or a new-tab target when the item has no htmlUrl", () => {
+    const { container } = renderRow({ ...PRIORITISED, htmlUrl: null });
+    expect(container.querySelector("a")).toBeNull();
+    expect(screen.getByText("Fix the widget")).toBeTruthy();
+  });
+
+  it("renders a bucket it does not know with its raw value and the none style, without crashing", () => {
+    const unknown = { ...PRIORITISED, resolution: { ...PRIORITISED.resolution, bucket: "somethingNew" as never } };
+    const { container } = renderRow(unknown);
+    const res = container.querySelector('[data-clock="resolution"]') as HTMLElement;
+    expect(within(res).getByText("somethingNew")).toBeTruthy();
   });
 });

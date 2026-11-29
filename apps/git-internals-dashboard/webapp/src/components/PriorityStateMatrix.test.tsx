@@ -16,71 +16,69 @@
 
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { Overview } from "@api/types";
+import { makeTierColorOf } from "@lib/palette";
+import { FIVE_TIERS, makeOverview, tiersOf } from "@/testing/fixtures";
 import { PriorityStateMatrix } from "./PriorityStateMatrix";
 
-// Every cell holds a distinct value so getByText can target one cell
-// unambiguously; the numbers don't need to sum consistently for this
-// rendering/interaction test (that invariant is covered on the backend).
-const MATRIX: Overview["matrix"] = {
-  rows: [
-    { key: "Critical(P1)", code: "P1", cells: { violated: 11, atRisk: 12, onTrack: 13, cs: 14 }, total: 50 },
-    { key: "High(P2)", code: "P2", cells: { violated: 21, atRisk: 22, onTrack: 23, cs: 24 }, total: 90 },
-  ],
-  totals: { violated: 32, atRisk: 34, onTrack: 36, cs: 38 },
-  grandTotal: 140,
-};
+const overview = makeOverview(FIVE_TIERS);
+const tiers = tiersOf(FIVE_TIERS);
+
+function renderMatrix(clock: "acknowledgement" | "resolution", onDrill = vi.fn()) {
+  render(<PriorityStateMatrix tiers={tiers} rows={overview.byPriority} clock={clock} colorOf={makeTierColorOf(tiers)} onDrill={onDrill} />);
+  return onDrill;
+}
 
 describe("PriorityStateMatrix", () => {
-  it("renders the product-side group title and every column label", () => {
-    render(<PriorityStateMatrix matrix={MATRIX} onDrill={vi.fn()} />);
-
-    expect(screen.getByText("On Product Team Side")).toBeTruthy();
+  it("renders the running-clock group title and every column label", () => {
+    renderMatrix("resolution");
+    expect(screen.getByText("Clock running")).toBeTruthy();
     expect(screen.getByText("Violated")).toBeTruthy();
     expect(screen.getByText("At risk")).toBeTruthy();
     expect(screen.getByText("On track")).toBeTruthy();
-    expect(screen.getByText("CS Team side")).toBeTruthy();
+    expect(screen.getByText("Paused")).toBeTruthy();
     expect(screen.getByText("Total")).toBeTruthy();
   });
 
-  it("renders each row's cells and its own total", () => {
-    render(<PriorityStateMatrix matrix={MATRIX} onDrill={vi.fn()} />);
-
-    expect(screen.getByText("11")).toBeTruthy(); // P1 violated
-    expect(screen.getByText("24")).toBeTruthy(); // P2 cs
-    expect(screen.getByText("50")).toBeTruthy(); // P1 total
-    expect(screen.getByText("90")).toBeTruthy(); // P2 total
+  it("has one row per tier in the API's order, then No priority", () => {
+    renderMatrix("resolution");
+    const labels = [...FIVE_TIERS, "No priority"];
+    for (const label of labels) expect(screen.getByTitle(label)).toBeTruthy();
+    const order = screen.getAllByTitle(/^(P\d|No priority)$/).map((el) => el.getAttribute("title"));
+    expect(order).toEqual(labels);
   });
 
-  it("clicking a priority row's cell drills with that cell's bucket and the row's priority key", () => {
-    const onDrill = vi.fn();
-    render(<PriorityStateMatrix matrix={MATRIX} onDrill={onDrill} />);
-
-    fireEvent.click(screen.getByText("22")); // P2's atRisk cell
-
-    expect(onDrill).toHaveBeenCalledWith("at_risk", "High(P2)");
+  it("shows the acknowledgement clock's counts", () => {
+    renderMatrix("acknowledgement");
+    // P4 (position 4): acknowledgement violated = 1 + 4
+    expect(screen.getByRole("button", { name: "P4 violated" }).textContent).toBe("5");
   });
 
-  it("clicking the totals row's cs cell drills into the cs bucket with no priority", () => {
-    const onDrill = vi.fn();
-    render(<PriorityStateMatrix matrix={MATRIX} onDrill={onDrill} />);
-
-    fireEvent.click(screen.getByText("38")); // totals.cs
-
-    expect(onDrill).toHaveBeenCalledWith("cs");
+  it("shows the resolution clock's counts", () => {
+    renderMatrix("resolution");
+    // P4: resolution violated = 20 + 4
+    expect(screen.getByRole("button", { name: "P4 violated" }).textContent).toBe("24");
   });
 
-  it("clicking the All row's Total cell drills into the tracked bucket with no priority", () => {
-    const onDrill = vi.fn();
-    render(<PriorityStateMatrix matrix={MATRIX} onDrill={onDrill} />);
-
-    fireEvent.click(screen.getByText("140")); // grandTotal
-
-    expect(onDrill).toHaveBeenCalledWith("tracked");
+  it("clicking a tier's cell drills with the cell's bucket and the tier", () => {
+    const onDrill = renderMatrix("resolution");
+    fireEvent.click(screen.getByRole("button", { name: "P2 at risk" }));
+    expect(onDrill).toHaveBeenCalledWith("atRisk", "P2");
   });
 
-  it("renders with no priority rows (grandTotal=0) without throwing", () => {
-    render(<PriorityStateMatrix matrix={{ rows: [], totals: { violated: 0, atRisk: 0, onTrack: 0, cs: 0 }, grandTotal: 0 }} onDrill={vi.fn()} />);
-    expect(screen.getByText("On Product Team Side")).toBeTruthy();
+  it("clicking the No priority row drills with the none priority filter value", () => {
+    const onDrill = renderMatrix("resolution");
+    fireEvent.click(screen.getByRole("button", { name: "No priority open" }));
+    expect(onDrill).toHaveBeenCalledWith(undefined, "none");
+  });
+
+  it("clicking the All row's cell drills into the bucket with no priority", () => {
+    const onDrill = renderMatrix("resolution");
+    fireEvent.click(screen.getByRole("button", { name: "All paused" }));
+    expect(onDrill).toHaveBeenCalledWith("paused");
+  });
+
+  it("shows zeros for a tier the API returned no counts for", () => {
+    render(<PriorityStateMatrix tiers={tiers} rows={[]} clock="resolution" colorOf={makeTierColorOf(tiers)} onDrill={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "P4 violated" }).textContent).toBe("0");
   });
 });

@@ -16,34 +16,47 @@
 
 import type { MouseEvent } from "react";
 import { Box } from "@mui/material";
-import type { OverviewProject } from "@api/types";
+import type { ByProductRow, SlaBucket, SlaClock } from "@api/types";
+import { productLabel } from "@lib/filters";
+import { bucketLabel, SLA_CLOCK_LABEL } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
 
 interface ProjectCardProps {
-  project: OverviewProject;
+  product: ByProductRow;
   focused: boolean;
   dim: boolean;
   onFocus: () => void;
-  onDrill: (bucket: string) => void;
+  /** Drills to the items behind a count; no bucket means every open item of the product. */
+  onDrill: (target?: { bucket: SlaBucket; clock: SlaClock }) => void;
 }
+
+const CLOCKS: SlaClock[] = ["acknowledgement", "resolution"];
+
+const STATS: { bucket: SlaBucket; color: string }[] = [
+  { bucket: "violated", color: "var(--sla-violated)" },
+  { bucket: "atRisk", color: "var(--sla-at-risk)" },
+  { bucket: "onTrack", color: "var(--sla-ok)" },
+];
 
 interface StatCellProps {
   label: string;
+  ariaLabel: string;
   value: number;
   color: string;
   hoverBorder: string;
   onClick: (e: MouseEvent) => void;
 }
 
-/** One clickable violated/at-risk/CS-side stat button on a ProjectCard. */
-function StatCell({ label, value, color, hoverBorder, onClick }: StatCellProps) {
+/** One clickable violated/at-risk/on-track stat button on a ProjectCard. */
+function StatCell({ label, ariaLabel, value, color, hoverBorder, onClick }: StatCellProps) {
   return (
     <Box
       component="button"
       type="button"
       onClick={onClick}
+      aria-label={ariaLabel}
       sx={{
         borderRadius: "9px",
         border: "1px solid var(--sla-border-soft)",
@@ -62,22 +75,23 @@ function StatCell({ label, value, color, hoverBorder, onClick }: StatCellProps) 
   );
 }
 
-/** One project's SLA summary card, on the dashboard's per-project comparison grid. */
-export function ProjectCard({ project, focused, dim, onFocus, onDrill }: ProjectCardProps) {
+/** One product's SLA summary card, on the dashboard's per-product comparison grid. */
+export function ProjectCard({ product, focused, dim, onFocus, onDrill }: ProjectCardProps) {
   // Stops the click from also toggling this card's focus state.
-  const drill = (bucket: string) => (e: MouseEvent) => {
+  const drill = (target?: { bucket: SlaBucket; clock: SlaClock }) => (e: MouseEvent) => {
     e.stopPropagation();
-    onDrill(bucket);
+    onDrill(target);
   };
+  const name = productLabel(product);
 
   const borderColor = focused
     ? "var(--sla-primary)"
-    : project.worst
+    : product.worst
       ? "color-mix(in srgb, var(--sla-violated) 35%, transparent)"
       : "var(--sla-border)";
   const boxShadow = focused
     ? "0 1px 2px rgba(17,24,39,.06), 0 0 0 1px var(--sla-primary)"
-    : project.worst
+    : product.worst
       ? "0 1px 2px rgba(220,43,43,.10), 0 0 0 1px color-mix(in srgb, var(--sla-violated) 35%, transparent)"
       : "0 1px 2px rgba(17,24,39,.04)";
 
@@ -102,9 +116,9 @@ export function ProjectCard({ project, focused, dim, onFocus, onDrill }: Project
         component="button"
         type="button"
         onClick={onFocus}
-        title="Focus this project"
+        title="Focus this product"
         aria-pressed={focused}
-        aria-label={`Focus project ${project.name}`}
+        aria-label={`Focus product ${name}`}
         sx={{
           display: "flex",
           width: "100%",
@@ -122,7 +136,7 @@ export function ProjectCard({ project, focused, dim, onFocus, onDrill }: Project
         }}
       >
         <Box sx={{ minWidth: 0 }}>
-          <Box sx={{ fontSize: 14.5, fontWeight: 600, letterSpacing: "-0.01em" }}>{project.name}</Box>
+          <Box sx={{ fontSize: 14.5, fontWeight: 600, letterSpacing: "-0.01em" }}>{name}</Box>
           <Box
             sx={{
               mt: 0.25,
@@ -135,7 +149,7 @@ export function ProjectCard({ project, focused, dim, onFocus, onDrill }: Project
               fontFamily: MONO,
             }}
           >
-            {project.repo}
+            {product.owner}/{product.repository}
           </Box>
         </Box>
         {focused ? (
@@ -156,7 +170,7 @@ export function ProjectCard({ project, focused, dim, onFocus, onDrill }: Project
           >
             Focused
           </Box>
-        ) : project.worst ? (
+        ) : product.worst ? (
           <Box
             component="span"
             sx={{
@@ -174,68 +188,38 @@ export function ProjectCard({ project, focused, dim, onFocus, onDrill }: Project
           >
             Worst
           </Box>
-        ) : project.allClear ? (
-          <Box
-            component="span"
-            sx={{
-              flexShrink: 0,
-              borderRadius: "6px",
-              bgcolor: "var(--sla-ok-tint)",
-              px: 1,
-              py: 0.5,
-              fontSize: 10,
-              fontWeight: 600,
-              textTransform: "uppercase",
-              letterSpacing: "0.05em",
-              color: "var(--sla-ok)",
-            }}
-          >
-            Clear
-          </Box>
         ) : null}
       </Box>
 
-      <Box sx={{ mt: 2, display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1 }}>
-        <StatCell label="Violated" value={project.violated} color="var(--sla-violated)" hoverBorder="var(--sla-violated)" onClick={drill("violated")} />
-        <StatCell label="At risk" value={project.atRisk} color="var(--sla-at-risk)" hoverBorder="var(--sla-at-risk)" onClick={drill("at_risk")} />
-        <StatCell label="On CS Team Side" value={project.cs} color="var(--sla-cs)" hoverBorder="var(--sla-cs)" onClick={drill("cs")} />
-      </Box>
+      {CLOCKS.map((clock) => (
+        <Box key={clock} sx={{ mt: 1.75 }}>
+          <Box sx={{ mb: 0.75, fontSize: 11, fontWeight: 600, color: "var(--sla-fg3)" }}>{SLA_CLOCK_LABEL[clock]}</Box>
+          <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 1 }}>
+            {STATS.map((st) => (
+              <StatCell
+                key={st.bucket}
+                label={bucketLabel(st.bucket, clock)}
+                ariaLabel={`${SLA_CLOCK_LABEL[clock]} ${bucketLabel(st.bucket, clock).toLowerCase()} for ${name}`}
+                value={product.sla[clock][st.bucket]}
+                color={st.color}
+                hoverBorder={st.color}
+                onClick={drill({ bucket: st.bucket, clock })}
+              />
+            ))}
+          </Box>
+        </Box>
+      ))}
 
       <Box sx={{ mt: 1.5, display: "flex", alignItems: "center", justifyContent: "space-between", borderTop: "1px solid var(--sla-border-soft)", px: 0.125, py: 1.5 }}>
         <Box
           component="button"
           type="button"
-          onClick={drill("tracked")}
+          onClick={drill()}
           sx={{ fontSize: 12, color: "var(--sla-fg2)", transition: "color 0.15s", background: "none", border: "none", cursor: "pointer", p: 0, "&:hover": { color: "var(--sla-fg)" } }}
         >
-          Open tracked{" "}
+          Open{" "}
           <Box component="b" sx={{ fontWeight: 600, color: "var(--sla-fg)", fontFamily: MONO }}>
-            {project.openTracked}
-          </Box>
-        </Box>
-        <Box
-          component="button"
-          type="button"
-          onClick={drill("untracked")}
-          title="Issues with no priority label — not SLA-tracked"
-          sx={{
-            display: "inline-flex",
-            alignItems: "center",
-            gap: 0.75,
-            fontSize: 12,
-            color: "var(--sla-fg3)",
-            transition: "color 0.15s",
-            background: "none",
-            border: "none",
-            cursor: "pointer",
-            p: 0,
-            "&:hover": { color: "var(--sla-fg2)" },
-          }}
-        >
-          <Box component="span" sx={{ height: 7, width: 7, borderRadius: "50%", bgcolor: "var(--sla-no-sla)" }} />
-          Untracked{" "}
-          <Box component="b" sx={{ fontWeight: 600, color: "var(--sla-fg2)", fontFamily: MONO }}>
-            {project.untracked}
+            {product.open}
           </Box>
         </Box>
       </Box>

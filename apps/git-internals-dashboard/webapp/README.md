@@ -1,7 +1,10 @@
 # Git Internals Dashboard Webapp
 
-SLA-monitor dashboard SPA — React 19 + TypeScript + Vite, `@wso2/oxygen-ui`, TanStack Query. Talks
-to `backend/`'s API; no business logic lives here.
+SLA-monitor dashboard SPA for product team leads — React 19 + TypeScript + Vite, `@wso2/oxygen-ui`,
+TanStack Query. Reads the CSM Product Dashboard API (`/product-dashboard/overview`, `/timeseries`,
+`/items`, served by csm-integration-service through the Choreo gateway); no business logic lives
+here. Both SLA clocks (acknowledgement and resolution) are shown, and priority tiers come from the
+API, so a new tier appears with no change here.
 
 ## Tech Stack
 
@@ -21,8 +24,8 @@ to `backend/`'s API; no business logic lives here.
 
 - Node.js 24 (LTS)
 - pnpm 10.26.0 or later (`allowBuilds` in `pnpm-workspace.yaml` requires it)
-- `backend/` running locally (see [`backend/README.md`](../backend/README.md)) — this app has
-  nothing to render without it
+- The CSM Product Dashboard API reachable (a local csm-integration-service, or the Choreo gateway
+  URL) — this app has nothing to render without it
 
 ### Installation
 
@@ -31,7 +34,7 @@ pnpm install
 cp public/config.js.example public/config.js
 ```
 
-Edit `public/config.js` — at minimum, point `GID_BACKEND_BASE_URL` at your running backend
+Edit `public/config.js` — at minimum, point `GID_BACKEND_BASE_URL` at the CSM Product Dashboard API
 (`http://localhost:8080` for local dev). The Asgardeo keys only matter once you have a real
 Asgardeo SPA application to sign in against.
 
@@ -61,7 +64,7 @@ the app reads `window.config` directly.
 | `GID_AUTH_SIGN_IN_REDIRECT_URL` | Sign-in callback URL | `http://localhost:5173` |
 | `GID_AUTH_SIGN_OUT_REDIRECT_URL` | Sign-out callback URL | `http://localhost:5173` |
 | `GID_AUTH_SCOPES` | OIDC scopes, space-separated — `email` is required for the user menu's email display | `openid profile email` |
-| `GID_BACKEND_BASE_URL` | Backend API base URL — no `/api` prefix | `http://localhost:8080` |
+| `GID_BACKEND_BASE_URL` | Choreo gateway URL of the CSM Product Dashboard API — no trailing path | `http://localhost:8080` |
 | `GID_LOG_LEVEL` | Reserved for future console log gating | `ERROR` |
 
 ### Import Aliases
@@ -79,8 +82,7 @@ pnpm lint    # eslint .
 
 ## Deploying
 
-Hosted as a Web Application (no `.choreo/component.yaml` here — same as the backend's Choreo
-Service, but this half needs no schema). Buildpack React, build command
+Hosted as a Web Application (no `.choreo/component.yaml` here — this app is a static bundle). Buildpack React, build command
 `pnpm install && pnpm build`, output directory `dist`, Node 24. `config.js` is supplied
 per-environment via a config-mount at `/config.js` — the same mechanism `public/config.js` fills
 locally, so the built bundle itself never changes between environments.

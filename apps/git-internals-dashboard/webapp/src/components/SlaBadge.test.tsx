@@ -19,29 +19,31 @@ import { describe, expect, it } from "vitest";
 import { SlaBadge } from "./SlaBadge";
 
 describe("SlaBadge", () => {
-  it("renders the human-readable label for each SLA state", () => {
-    render(<SlaBadge state="VIOLATED" />);
+  it("renders the human-readable label for a bucket", () => {
+    render(<SlaBadge bucket="violated" clock="resolution" />);
     expect(screen.getByText("Violated")).toBeInTheDocument();
   });
 
-  it("renders an em dash when state is null", () => {
-    render(<SlaBadge state={null} />);
+  it("renders an em dash when bucket is null", () => {
+    render(<SlaBadge bucket={null} clock="resolution" />);
     expect(screen.getByText("—")).toBeInTheDocument();
   });
 
-  it("renders an em dash when state is undefined", () => {
-    render(<SlaBadge state={undefined} />);
+  it("renders an em dash when bucket is undefined", () => {
+    render(<SlaBadge bucket={undefined} clock="acknowledgement" />);
     expect(screen.getByText("—")).toBeInTheDocument();
   });
 
   it.each([
-    ["NO_SLA", "No SLA"],
-    ["OK", "On track"],
-    ["AT_RISK", "At risk"],
-    ["VIOLATED", "Violated"],
-    ["TERMINAL", "Closed"],
-  ] as const)("maps %s to label %s", (state, label) => {
-    render(<SlaBadge state={state} />);
+    ["violated", "resolution", "Violated"],
+    ["atRisk", "resolution", "At risk"],
+    ["onTrack", "acknowledgement", "On track"],
+    ["paused", "acknowledgement", "Paused"],
+    ["finished", "acknowledgement", "Acknowledged"],
+    ["finished", "resolution", "Resolved"],
+    ["none", "resolution", "No SLA"],
+  ] as const)("maps %s on the %s clock to label %s", (bucket, clock, label) => {
+    render(<SlaBadge bucket={bucket} clock={clock} />);
     expect(screen.getByText(label)).toBeInTheDocument();
   });
 });

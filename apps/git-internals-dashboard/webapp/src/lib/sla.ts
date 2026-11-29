@@ -14,104 +14,81 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// SLA-state display formatting shared by SlaBadge, IssueTimelineRow, and
-// every card that shows a priority/budget.
-import type { SlaState } from "@api/types";
+// SLA display formatting shared by SlaBadge, IssueTimelineRow, and every
+// card that shows a bucket or a budget.
+import type { SlaBucket, SlaClock } from "@api/types";
 
-export const SLA_STATES: SlaState[] = ["NO_SLA", "OK", "AT_RISK", "VIOLATED", "TERMINAL"];
+export const SLA_BUCKETS: SlaBucket[] = ["violated", "atRisk", "onTrack", "paused", "finished", "none"];
 
-export const SLA_STATE_LABEL: Record<SlaState, string> = {
-  NO_SLA: "No SLA",
-  OK: "On track",
-  AT_RISK: "At risk",
-  VIOLATED: "Violated",
-  TERMINAL: "Closed",
+export const SLA_CLOCK_LABEL: Record<SlaClock, string> = {
+  acknowledgement: "Acknowledgement",
+  resolution: "Resolution",
 };
+
+const BUCKET_LABEL: Record<Exclude<SlaBucket, "finished">, string> = {
+  violated: "Violated",
+  atRisk: "At risk",
+  onTrack: "On track",
+  paused: "Paused",
+  none: "No SLA",
+};
+
+/** Display name of a bucket; a finished clock reads "Acknowledged" or "Resolved" by its clock. An unknown bucket shows as its raw value. */
+export function bucketLabel(bucket: string, clock: SlaClock): string {
+  if (bucket === "finished") return clock === "acknowledgement" ? "Acknowledged" : "Resolved";
+  return Object.hasOwn(BUCKET_LABEL, bucket) ? BUCKET_LABEL[bucket as keyof typeof BUCKET_LABEL] : bucket;
+}
 
 // CSS-variable color refs — usable in both SVG (Recharts) and sx/style props.
-export const SLA_STATE_COLOR: Record<SlaState, string> = {
-  NO_SLA: "var(--sla-no-sla)",
-  OK: "var(--sla-ok)",
-  AT_RISK: "var(--sla-at-risk)",
-  VIOLATED: "var(--sla-violated)",
-  TERMINAL: "var(--sla-terminal)",
+export const SLA_BUCKET_COLOR: Record<SlaBucket, string> = {
+  violated: "var(--sla-violated)",
+  atRisk: "var(--sla-at-risk)",
+  onTrack: "var(--sla-ok)",
+  paused: "var(--sla-no-sla)",
+  finished: "var(--sla-terminal)",
+  none: "var(--sla-no-sla)",
 };
 
-// sx-prop style bundles for badges/dots.
-export const SLA_BADGE_SX: Record<SlaState, { borderColor: string; backgroundColor: string; color: string }> = {
-  NO_SLA: {
-    borderColor: "color-mix(in srgb, var(--sla-no-sla) 30%, transparent)",
-    backgroundColor: "color-mix(in srgb, var(--sla-no-sla) 10%, transparent)",
-    color: "var(--sla-no-sla)",
-  },
-  OK: {
-    borderColor: "color-mix(in srgb, var(--sla-ok) 30%, transparent)",
-    backgroundColor: "color-mix(in srgb, var(--sla-ok) 10%, transparent)",
-    color: "var(--sla-ok)",
-  },
-  AT_RISK: {
-    borderColor: "color-mix(in srgb, var(--sla-at-risk) 30%, transparent)",
-    backgroundColor: "color-mix(in srgb, var(--sla-at-risk) 10%, transparent)",
-    color: "var(--sla-at-risk)",
-  },
-  VIOLATED: {
-    borderColor: "color-mix(in srgb, var(--sla-violated) 30%, transparent)",
-    backgroundColor: "color-mix(in srgb, var(--sla-violated) 10%, transparent)",
-    color: "var(--sla-violated)",
-  },
-  TERMINAL: {
-    borderColor: "color-mix(in srgb, var(--sla-terminal) 30%, transparent)",
-    backgroundColor: "color-mix(in srgb, var(--sla-terminal) 10%, transparent)",
-    color: "var(--sla-terminal)",
-  },
-};
-
-// "Critical(P1)" -> "P1"; falls back to the raw value.
-export function shortPriority(priority: string | null | undefined): string {
-  if (!priority) return "—";
-  return /\((P[1-4])\)/.exec(priority)?.[1] ?? priority;
+/** Colour of a bucket; an unknown bucket gets the `none` style. */
+export function bucketColor(bucket: string): string {
+  return Object.hasOwn(SLA_BUCKET_COLOR, bucket) ? SLA_BUCKET_COLOR[bucket as SlaBucket] : SLA_BUCKET_COLOR.none;
 }
 
-// Budget hours -> compact display (>=48h shown as whole days), e.g. 8 -> "8h", 120 -> "5d".
-export function fmtBudget(hours: number | null | undefined): string {
-  if (hours == null) return "—";
-  if (hours >= 48) return `${Math.round(hours / 24)}d`;
-  return `${hours}h`;
+/** Tinted background for a badge or dot in `color`. */
+export function tintOf(color: string): string {
+  return `color-mix(in srgb, ${color} 14%, transparent)`;
 }
 
-// Age from creation: < 48h shown in hours, otherwise whole days.
+/** sx-prop style bundle for a badge of the given bucket. */
+export function badgeSx(bucket: string): { borderColor: string; backgroundColor: string; color: string } {
+  const color = bucketColor(bucket);
+  return {
+    borderColor: `color-mix(in srgb, ${color} 30%, transparent)`,
+    backgroundColor: `color-mix(in srgb, ${color} 10%, transparent)`,
+    color,
+  };
+}
+
+/** Title-cases an open status string, underscores to spaces ("WAITING_ON_CS" -> "Waiting On Cs"). */
+export function prettifyStatus(status: string): string {
+  return status
+    .split("_")
+    .filter((w) => w !== "")
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+    .join(" ");
+}
+
+/** Budget seconds -> display in hours ("60h"), or minutes when under one hour ("30m"). */
+export function fmtBudget(seconds: number | null | undefined): string {
+  if (seconds == null) return "—";
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
+  return `${Math.round((seconds / 3600) * 10) / 10}h`;
+}
+
+/** Age from creation: < 48h shown in hours, otherwise whole days. */
 export function fmtAge(iso: string | null | undefined): string {
   if (!iso) return "—";
   const h = (Date.now() - new Date(iso).getTime()) / 3_600_000;
   if (h < 48) return `${Math.max(0, Math.round(h))}h`;
   return `${Math.round(h / 24)}d`;
-}
-
-/** Formats a budget/consumed hours value to one decimal place, or "—" for null. */
-export function fmtHours(n: number | null | undefined): string {
-  if (n == null) return "—";
-  return `${Math.round(n * 10) / 10}h`;
-}
-
-/** Formats a 0-1 fraction as a whole-number percentage, or "—" for null. */
-export function fmtPct(n: number | null | undefined): string {
-  if (n == null) return "—";
-  return `${Math.round(n * 100)}%`;
-}
-
-/** Formats an ISO timestamp as "Mon D, YYYY" in the viewer's locale, or "—" for null. */
-export function fmtDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-}
-
-/** Formats an ISO timestamp as "Mon D, HH:MM" in the viewer's locale, or "—" for null. */
-export function fmtDateTime(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  return new Date(iso).toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }

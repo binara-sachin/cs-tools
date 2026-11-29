@@ -35,18 +35,22 @@
   --sla-at-risk-tint: color-mix(in srgb, var(--sla-at-risk) 14%, transparent);
   --sla-violated: var(--oxygen-palette-error-main, #d32f2f);
   --sla-violated-tint: color-mix(in srgb, var(--sla-violated) 12%, transparent);
-  --sla-cs: var(--sla-primary);
-  --sla-cs-lite: var(--sla-primary-light);
-  --sla-cs-tint: color-mix(in srgb, var(--sla-cs) 14%, transparent);
   --sla-no-sla: var(--oxygen-palette-text-disabled, #aab2bf);
   --sla-no-sla-tint: color-mix(in srgb, var(--sla-no-sla) 14%, transparent);
   --sla-terminal: var(--sla-no-sla);
   --sla-terminal-tint: color-mix(in srgb, var(--sla-terminal) 14%, transparent);
 
-  --sla-p1: var(--sla-violated);
-  --sla-p2: var(--sla-at-risk);
-  --sla-p3: var(--oxygen-palette-info-main, #0288d1);
-  --sla-p4: var(--sla-no-sla);
+  /* Priority-tier palette, assigned by tier position (see lib/palette.ts).
+     Mid-tone hues readable on the light and dark themes, none of them the
+     violated red, at-risk amber, on-track green or the neutral grey. */
+  --sla-p1: #1e88e5;
+  --sla-p2: #8e24aa;
+  --sla-p3: #00acc1;
+  --sla-p4: #ec407a;
+  --sla-p5: #8d6e63;
+  --sla-p6: #3f51b5;
+  --sla-p7: #009688;
+  --sla-p8: #9575cd;
 
   /* Structural/neutral surfaces — distinct from --sla-card (the page-level
      Acrylic card surface).

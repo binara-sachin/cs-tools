@@ -18,93 +18,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FIVE_TIERS, fetchMockFor } from "@/testing/fixtures";
 import IssuesPage from "./IssuesPage";
-
-/** Builds a 200 OK Response with a JSON body, for mocking fetch. */
-function jsonResponse(body: unknown): Response {
-  return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
-}
-
-const EMPTY_OVERVIEW = {
-  refreshedAt: "2026-01-01T00:00:00Z",
-  filters: { repo: null, priority: null, abtTeam: null },
-  abtTeams: ["Atlas"],
-  hero: {
-    violated: { n: 0, delta: 0, spark: [] },
-    atRisk: { n: 0, delta: 0, spark: [] },
-    cs: { n: 0, byStatus: [] },
-    productSide: { n: 0, delta: 0, spark: [] },
-  },
-  projects: [
-    { repoId: 1, name: "Alpha", repo: "org/alpha", violated: 0, atRisk: 0, cs: 0, onTrack: 0, openTracked: 0, untracked: 0, worst: false, allClear: true },
-  ],
-  priorities: [
-    { key: "critical", code: "P1", label: "Critical", budgetHours: 24, violated: 0, atRisk: 0, cs: 0, onTrack: 0, total: 0 },
-  ],
-  matrix: { rows: [], totals: { violated: 0, atRisk: 0, onTrack: 0, cs: 0 }, grandTotal: 0 },
-  volume: [],
-  unknownStatuses: [],
-};
-
-const TAXONOMY = {
-  statuses: [
-    { name: "Open", displayName: "Open", category: "PRODUCT_SIDE", accruesSla: true, isTerminal: false, sortOrder: 10 },
-    { name: "WOW", displayName: "Waiting on Product Team", category: "PRODUCT_SIDE", accruesSla: true, isTerminal: false, sortOrder: 20 },
-    { name: "WOC", displayName: "Waiting on CS Team", category: "CS_SIDE", accruesSla: false, isTerminal: false, sortOrder: 30 },
-  ],
-  csStatuses: ["WOC"],
-};
-
-/** Two issues with title/abtTeam/openedBy set (one with openedBy: null), as the /issues envelope shape. */
-const ISSUES_WITH_TITLES = {
-  issues: [
-    {
-      id: 1,
-      number: 101,
-      state: "OPEN",
-      url: "https://github.com/example/repo/issues/101",
-      repo: "org/alpha",
-      priority: "High(P2)",
-      currentStatus: "Open",
-      githubCreatedAt: "2026-01-01T00:00:00Z",
-      githubUpdatedAt: "2026-01-01T00:00:00Z",
-      sla: { budgetHours: 48, consumedHours: 10, remainingHours: 38, pctConsumed: 0.2, slaState: "OK", slaRunning: true },
-      title: "Fix the widget",
-      abtTeam: "Atlas",
-      openedBy: "person@wso2.com",
-    },
-    {
-      id: 2,
-      number: 102,
-      state: "OPEN",
-      url: "https://github.com/example/repo/issues/102",
-      repo: "org/alpha",
-      priority: "High(P2)",
-      currentStatus: "Open",
-      githubCreatedAt: "2026-01-01T00:00:00Z",
-      githubUpdatedAt: "2026-01-01T00:00:00Z",
-      sla: { budgetHours: 48, consumedHours: 20, remainingHours: 28, pctConsumed: 0.42, slaState: "OK", slaRunning: true },
-      title: "Untitled thing",
-      abtTeam: null,
-      openedBy: null,
-    },
-  ],
-  total: 2,
-  limit: 20,
-  offset: 0,
-  hasMore: false,
-};
-
-/** A fetch mock backing overview/taxonomy from the fixtures above, with issuesBody for /issues. */
-function fetchMockFor(issuesBody: unknown = { issues: [], total: 0, limit: 20, offset: 0, hasMore: false }) {
-  return vi.fn((input: RequestInfo | URL) => {
-    const url = String(input);
-    if (url.includes("/metrics/overview")) return Promise.resolve(jsonResponse(EMPTY_OVERVIEW));
-    if (url.includes("/issues")) return Promise.resolve(jsonResponse(issuesBody));
-    if (url.includes("/taxonomy")) return Promise.resolve(jsonResponse(TAXONOMY));
-    return Promise.reject(new Error(`unexpected fetch: ${url}`));
-  });
-}
 
 /** Renders IssuesPage under a fresh QueryClient and a memory router at /issues. */
 function renderIssuesPage(initialEntries: string[] = ["/issues"]) {
@@ -118,11 +33,26 @@ function renderIssuesPage(initialEntries: string[] = ["/issues"]) {
   return router;
 }
 
+/** Lets the pending fetches and their React Query updates settle under fake timers. */
+async function settle() {
+  await act(async () => {
+    await vi.runOnlyPendingTimersAsync();
+  });
+}
+
+/** The URLs the fetch mock was called with for a route. */
+const callsTo = (route: string) =>
+  vi
+    .mocked(fetch)
+    .mock.calls.map(([input]) => new URL(String(input)))
+    .filter((u) => u.pathname.endsWith(route));
+
 describe("IssuesPage", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     // @ts-expect-error -- partial config is fine for this test
     window.config = { GID_BACKEND_BASE_URL: "https://backend.example.test" };
+    vi.stubGlobal("fetch", fetchMockFor(FIVE_TIERS));
   });
 
   afterEach(() => {
@@ -133,131 +63,231 @@ describe("IssuesPage", () => {
     delete window.config;
   });
 
-  it("clicking a sortable column header sets sort/order URL params", async () => {
-    vi.stubGlobal("fetch", fetchMockFor());
-
+  it.each([
+    ["Created", "created"],
+    ["Updated", "updated"],
+    ["Acknowledgement", "acknowledgementPercentage"],
+    ["Resolution", "resolutionPercentage"],
+  ])("clicking the sortable %s column header sets sort=%s", async (label, field) => {
     const router = renderIssuesPage();
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
-    });
+    await settle();
 
     act(() => {
-      fireEvent.click(screen.getByText("Created"));
+      fireEvent.click(screen.getByText(label));
     });
 
-    expect(router.state.location.search).toContain("sort=created");
+    expect(router.state.location.search).toContain(`sort=${field}`);
   });
 
-  it("ticking two Status options sets repeated status= URL params, OR-ed together", async () => {
-    vi.stubGlobal("fetch", fetchMockFor());
-
+  it("sorts by slaPercentage descending by default, without sort or order in the URL", async () => {
     const router = renderIssuesPage();
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
+    await settle();
+
+    const items = callsTo("/items")[0];
+    expect(items.searchParams.get("sort")).toBe("slaPercentage");
+    expect(items.searchParams.get("order")).toBe("desc");
+    expect(router.state.location.search).toBe("");
+  });
+
+  it("shows the column headers Issue, Product, Pri, Status, Acknowledgement, Resolution, Created, Updated and no Opened by", async () => {
+    renderIssuesPage();
+    await settle();
+
+    // Product and Status are also filter labels, so a header is only known to be among the matches.
+    for (const label of ["Issue", "Product", "Pri", "Status", "Acknowledgement", "Resolution", "Created", "Updated"]) {
+      expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+    }
+    expect(screen.queryByText("Opened by")).toBeNull();
+  });
+
+  it("renders each item's row: title, product, tier label, status, and both clocks", async () => {
+    renderIssuesPage();
+    await settle();
+
+    expect(screen.getByText("Fix the widget")).toBeTruthy();
+    expect(screen.getByText("Untitled thing")).toBeTruthy();
+    expect(screen.getByText("Alpha")).toBeTruthy();
+    expect(screen.getByText("org/gamma")).toBeTruthy();
+    // The first item is at the last tier.
+    expect(screen.getByText("P4")).toBeTruthy();
+    expect(screen.getByText("Waiting On Product Team")).toBeTruthy();
+    expect(screen.getByText("130%")).toBeTruthy();
+    expect(screen.getByText("80%")).toBeTruthy();
+  });
+
+  it("talks only to the overview and items routes", async () => {
+    renderIssuesPage();
+    await settle();
+
+    const paths = new Set(vi.mocked(fetch).mock.calls.map(([input]) => new URL(String(input)).pathname));
+    expect(paths).toEqual(new Set(["/product-dashboard/items", "/product-dashboard/overview"]));
+  });
+
+  it("renders exactly the five filter dropdowns, none of the app header's own selects", async () => {
+    renderIssuesPage();
+    await settle();
+
+    // The table's rows-per-page select is a sixth combobox, but not a filter.
+    const filters = screen.getAllByRole("combobox").filter((c) => c.id.startsWith("filter-"));
+    expect(filters.map((c) => c.id)).toEqual([
+      "filter-products",
+      "filter-priorities",
+      "filter-statuses",
+      "filter-acknowledgementBuckets",
+      "filter-resolutionBuckets",
+    ]);
+    for (const label of ["Product", "Priority", "Status", "Acknowledgement SLA", "Resolution SLA"]) {
+      expect(screen.getByLabelText(label)).toBeTruthy();
+    }
+    expect(screen.queryByLabelText("ABT Team")).toBeNull();
+  });
+
+  it("lists every tier from the API's priority options, P4 included, plus No priority", async () => {
+    renderIssuesPage();
+    await settle();
+
+    act(() => {
+      fireEvent.mouseDown(screen.getByLabelText("Priority"));
+    });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([...FIVE_TIERS, "No priority"]);
+  });
+
+  it("lists the products from the API's options, and filters an unmapped one as Unmapped:<owner>/<repository>", async () => {
+    const router = renderIssuesPage();
+    await settle();
+
+    act(() => {
+      fireEvent.mouseDown(screen.getByLabelText("Product"));
+    });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Alpha", "org/gamma"]);
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: "org/gamma" }));
+    });
+    expect(new URLSearchParams(router.state.location.search).getAll("products")).toEqual(["Unmapped:org/gamma"]);
+  });
+
+  it("ticking two Status options sets repeated statuses= URL params, from the API's statuses prettified", async () => {
+    const router = renderIssuesPage();
+    await settle();
+
+    act(() => {
+      fireEvent.mouseDown(screen.getByLabelText("Status"));
+    });
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["Open", "Waiting On Cs", "Waiting On Product Team"]);
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: "Open" }));
+    });
+    act(() => {
+      fireEvent.click(screen.getByRole("option", { name: "Waiting On Cs" }));
     });
 
-    const statusSelect = screen.getByLabelText("Status");
+    expect(new URLSearchParams(router.state.location.search).getAll("statuses")).toEqual(["OPEN", "WAITING_ON_CS"]);
+  });
+
+  it("offers each clock's buckets, naming a finished clock Acknowledged or Resolved", async () => {
+    renderIssuesPage();
+    await settle();
+
     act(() => {
-      fireEvent.mouseDown(statusSelect);
+      fireEvent.mouseDown(screen.getByLabelText("Acknowledgement SLA"));
     });
     expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([
-      "Open",
-      "Waiting on Product Team",
-      "Waiting on CS Team",
-      "Other",
+      "Violated",
+      "At risk",
+      "On track",
+      "Paused",
+      "Acknowledged",
+      "No SLA",
     ]);
-    act(() => {
-      fireEvent.click(screen.getByRole("option", { name: "Waiting on CS Team" }));
-    });
-    act(() => {
-      fireEvent.click(screen.getByRole("option", { name: "Other" }));
-    });
+  });
 
-    const statusValues = new URLSearchParams(router.state.location.search).getAll("status");
-    expect(statusValues).toEqual(["WOC", "Other"]);
+  it("sends the two SLA filters as acknowledgementBuckets and resolutionBuckets", async () => {
+    const router = renderIssuesPage(["/issues?acknowledgementBuckets=violated&acknowledgementBuckets=atRisk&resolutionBuckets=paused"]);
+    await settle();
+
+    const items = callsTo("/items").at(-1)!;
+    expect(items.searchParams.getAll("acknowledgementBuckets")).toEqual(["violated", "atRisk"]);
+    expect(items.searchParams.getAll("resolutionBuckets")).toEqual(["paused"]);
+    // An SLA bucket has a dropdown, so it never shows a scope chip.
+    expect(document.querySelector(".MuiChip-root")).toBeNull();
+    expect(router.state.location.search).toContain("resolutionBuckets=paused");
+  });
+
+  it("sends products and priorities filters as repeated keys", async () => {
+    renderIssuesPage(["/issues?products=Alpha&products=Unmapped%3Aorg%2Fgamma&priorities=P4&priorities=none"]);
+    await settle();
+
+    const items = callsTo("/items").at(-1)!;
+    expect(items.searchParams.getAll("products")).toEqual(["Alpha", "Unmapped:org/gamma"]);
+    expect(items.searchParams.getAll("priorities")).toEqual(["P4", "none"]);
   });
 
   it('shows "Clear filters (n)" once a filter is active, and clears the filter keys and bucket', async () => {
-    vi.stubGlobal("fetch", fetchMockFor());
+    const router = renderIssuesPage(["/issues?statuses=OPEN&bucket=attention"]);
+    await settle();
 
-    const router = renderIssuesPage(["/issues?status=WOC&bucket=cs"]);
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
-    });
-
-    // 1 dropdown with a selection (status) + 1 for the bucket scope chip = 2.
-    const clearButton = screen.getByText("Clear filters (2)");
+    // 1 dropdown with a selection (statuses) + 1 for the bucket scope chip = 2.
     act(() => {
-      fireEvent.click(clearButton);
+      fireEvent.click(screen.getByText("Clear filters (2)"));
     });
 
     const search = router.state.location.search;
-    expect(search).not.toContain("status=");
+    expect(search).not.toContain("statuses=");
     expect(search).not.toContain("bucket=");
   });
 
-  it('renders a removable scope chip for a bucket with no exact dropdown equivalent, e.g. "on_track"', async () => {
-    vi.stubGlobal("fetch", fetchMockFor());
+  it.each([
+    ["productSide", "On product side"],
+    ["attention", "Needs attention"],
+    ["untracked", "No priority"],
+  ])("renders a removable scope chip for the %s bucket, which has no dropdown equivalent", async (bucket, label) => {
+    const router = renderIssuesPage([`/issues?bucket=${bucket}`]);
+    await settle();
 
-    const router = renderIssuesPage(["/issues?bucket=on_track"]);
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
-    });
-
-    const chipLabel = screen.getByText("On track (excluding CS team side)");
-    expect(chipLabel).toBeTruthy();
-
-    const chip = chipLabel.closest(".MuiChip-root");
-    const deleteIcon = chip!.querySelector(".MuiChip-deleteIcon")!;
+    expect(callsTo("/items").at(-1)!.searchParams.get("bucket")).toBe(bucket);
+    const chip = screen.getByText(label).closest(".MuiChip-root")!;
     act(() => {
-      fireEvent.click(deleteIcon);
+      fireEvent.click(chip.querySelector(".MuiChip-deleteIcon")!);
     });
 
     expect(router.state.location.search).not.toContain("bucket=");
   });
 
-  it("renders titles inline and the Opened by column without a separate titles request", async () => {
-    vi.stubGlobal("fetch", fetchMockFor(ISSUES_WITH_TITLES));
+  it("does not send a bucket value that is not a scope bucket, such as the retired cs bucket", async () => {
+    renderIssuesPage(["/issues?bucket=cs"]);
+    await settle();
 
-    renderIssuesPage();
-
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
-    });
-
-    // The title renders directly from the /issues response, with no round trip
-    // to a titles endpoint.
-    expect(screen.getByText("Fix the widget")).toBeTruthy();
-    expect(screen.getByText("Untitled thing")).toBeTruthy();
-    expect(screen.getByText("person@wso2.com")).toBeTruthy();
-    // The other issue's openedBy is null; both rows' sla is non-null so this
-    // "—" can only be the empty Opened by cell.
-    expect(screen.getByText("—")).toBeTruthy();
-
-    // Only these three endpoints back the page; any other endpoint being
-    // hit (including a round trip to fetch titles separately) would fail
-    // this assertion.
-    const calledEndpoints = new Set(
-      (vi.mocked(fetch).mock.calls).map(([input]) => new URL(String(input)).pathname),
-    );
-    expect(calledEndpoints).toEqual(new Set(["/issues", "/metrics/overview", "/taxonomy"]));
+    expect(callsTo("/items").at(-1)!.searchParams.has("bucket")).toBe(false);
+    expect(document.querySelector(".MuiChip-root")).toBeNull();
   });
 
-  it("renders exactly the five filter dropdowns, none of the app header's own selects", async () => {
-    vi.stubGlobal("fetch", fetchMockFor());
-
-    renderIssuesPage();
-
-    await act(async () => {
-      await vi.runOnlyPendingTimersAsync();
+  describe("paging from the URL", () => {
+    it("falls back to the default page size for one that is not an option, so limit never exceeds 100", async () => {
+      renderIssuesPage(["/issues?pageSize=500"]);
+      await settle();
+      expect(callsTo("/items").at(-1)!.searchParams.get("limit")).toBe("10");
     });
 
-    const comboboxes = screen.getAllByRole("combobox");
-    expect(comboboxes).toHaveLength(5);
-    expect(screen.getByLabelText("Project")).toBeTruthy();
-    expect(screen.getByLabelText("Priority")).toBeTruthy();
-    expect(screen.getByLabelText("ABT Team")).toBeTruthy();
-    expect(screen.getByLabelText("Status")).toBeTruthy();
-    expect(screen.getByLabelText("SLA state")).toBeTruthy();
+    it("keeps a page size that is an option", async () => {
+      renderIssuesPage(["/issues?pageSize=50"]);
+      await settle();
+      expect(callsTo("/items").at(-1)!.searchParams.get("limit")).toBe("50");
+    });
+
+    it("treats a negative page as the first page", async () => {
+      renderIssuesPage(["/issues?page=-3"]);
+      await settle();
+      expect(callsTo("/items").at(-1)!.searchParams.get("offset")).toBe("0");
+    });
+
+    it("moves to the last page when the total shrinks below the current page, instead of showing no matches", async () => {
+      // The fixture's total is 2, so page 3 (offset 30) is past the end.
+      const router = renderIssuesPage(["/issues?page=3"]);
+      await settle();
+
+      expect(router.state.location.search).not.toContain("page=");
+      expect(screen.queryByText("No matching issues")).toBeNull();
+      expect(screen.getByText("Fix the widget")).toBeTruthy();
+    });
   });
 });

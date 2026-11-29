@@ -15,57 +15,54 @@
 // under the License.
 
 import { useState } from "react";
+import { Link } from "react-router";
 import { Box } from "@mui/material";
-import { useIssues } from "@api/hooks";
-import type { Overview, OverviewProject } from "@api/types";
+import { useItems } from "@api/hooks";
+import type { Item } from "@api/types";
 import { IssueTimelineRow } from "@components/IssueTimelineRow";
-import { projectNameFor, toFilterList } from "@lib/filters";
 import { gridTemplate } from "@lib/grid";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
 
-type Category = "violated" | "at_risk" | "cs";
+type Category = "violated" | "atRisk";
 
 const CHIPS: { key: Category; label: string; color: string; tint: string }[] = [
   { key: "violated", label: "Violated", color: "var(--sla-violated)", tint: "var(--sla-violated-tint)" },
-  { key: "at_risk", label: "At risk", color: "var(--sla-at-risk)", tint: "var(--sla-at-risk-tint)" },
-  { key: "cs", label: "On CS Team Side", color: "var(--sla-cs)", tint: "var(--sla-cs-tint)" },
+  { key: "atRisk", label: "At risk", color: "var(--sla-at-risk)", tint: "var(--sla-at-risk-tint)" },
 ];
 
 interface AttentionSetProps {
-  hero: Overview["hero"];
-  projects: OverviewProject[];
-  repo?: string;
-  priority?: string;
-  abtTeam?: string;
-  isCsStatus: (status: string | null | undefined) => boolean;
-  statusLabel?: (status: string) => string;
+  products?: string[];
+  priorities?: string[];
 }
+
+/** The most rows the API returns in one page. */
+const FETCH_LIMIT = 100;
 
 /** Max rows shown, applied after the chip filter so every chip combination still fills up to this many. */
 const MAX_ROWS = 10;
 
-/** Top-10 filterable list of violated/at-risk/CS-side issues, with toggleable category chips. */
-export function AttentionSet({ hero, projects, repo, priority, abtTeam, isCsStatus, statusLabel }: AttentionSetProps) {
-  const [active, setActive] = useState<Set<Category>>(new Set(["violated", "at_risk", "cs"]));
+/** Whether either of the item's clocks is in the given category. */
+function inCategory(item: Item, key: Category): boolean {
+  return item.acknowledgement.bucket === key || item.resolution.bucket === key;
+}
+
+/** Top-10 filterable list of violated/at-risk items (either clock), with toggleable category chips and a link to the full list. */
+export function AttentionSet({ products, priorities }: AttentionSetProps) {
+  const [active, setActive] = useState<Set<Category>>(new Set(["violated", "atRisk"]));
 
   // Capped summary, not a browse view: no pagination/sort controls of its
   // own, just a bounded top-N by SLA consumption. Fetches more than MAX_ROWS
   // because the chip filter below runs client-side and can drop rows. The full, paginated list
   // lives on the Issues page (bucket=attention).
-  const { data } = useIssues({
+  const { data } = useItems({
     bucket: "attention",
-    sort: "sla_consumption",
-    limit: 50,
-    repo: toFilterList(repo),
-    priority: toFilterList(priority),
-    abtTeam: toFilterList(abtTeam),
+    sort: "slaPercentage",
+    limit: FETCH_LIMIT,
+    products,
+    priorities,
   });
-  const issues = data?.issues;
-
-  // Friendly project name for "owner/name", falling back to the repo's own name part.
-  const nameForRepo = (r: string | null) => projectNameFor(projects, r);
 
   // Flips a category chip's on/off membership in the active filter set.
   const toggle = (key: Category) =>
@@ -76,20 +73,14 @@ export function AttentionSet({ hero, projects, repo, priority, abtTeam, isCsStat
       return next;
     });
 
-  const counts: Record<Category, number> = {
-    violated: hero.violated.n,
-    at_risk: hero.atRisk.n,
-    cs: hero.cs.n,
-  };
+  const rows = (data?.items ?? []).filter((i) => CHIPS.some((ch) => active.has(ch.key) && inCategory(i, ch.key))).slice(0, MAX_ROWS);
 
-  const rows = (issues ?? [])
-    .filter((i) => {
-      if (active.has("violated") && i.sla?.slaState === "VIOLATED") return true;
-      if (active.has("at_risk") && i.sla?.slaState === "AT_RISK") return true;
-      if (active.has("cs") && isCsStatus(i.currentStatus)) return true;
-      return false;
-    })
-    .slice(0, MAX_ROWS);
+  const total = data?.total ?? rows.length;
+  const fetched = data?.items.length ?? 0;
+  const viewAllParams = new URLSearchParams({ bucket: "attention" });
+  for (const p of products ?? []) viewAllParams.append("products", p);
+  for (const p of priorities ?? []) viewAllParams.append("priorities", p);
+  const viewAllTo = `/issues?${viewAllParams.toString()}`;
 
   const cols = gridTemplate("compact");
 
@@ -98,9 +89,12 @@ export function AttentionSet({ hero, projects, repo, priority, abtTeam, isCsStat
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "14px", px: "22px", pb: 2, pt: 2.5 }}>
         <Box component="h2" sx={{ m: 0, fontSize: 15, fontWeight: 600, lineHeight: 1.2, letterSpacing: "-0.01em" }}>
           Attention set{" "}
-          <Box component="span" sx={{ fontSize: 13, color: "var(--sla-fg3)", fontFamily: MONO }}>· {rows.length} issues</Box>
+          <Box component="span" sx={{ fontSize: 13, color: "var(--sla-fg3)", fontFamily: MONO }}>· {total} issues</Box>
         </Box>
-        <Box sx={{ display: "flex", gap: 1 }}>
+        <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+          <Box component={Link} to={viewAllTo} sx={{ mr: 1, fontSize: 12.5, fontWeight: 500, color: "var(--sla-primary)", "&:hover": { textDecoration: "underline" } }}>
+            View all
+          </Box>
           {CHIPS.map((ch) => {
             const on = active.has(ch.key);
             return (
@@ -125,7 +119,7 @@ export function AttentionSet({ hero, projects, repo, priority, abtTeam, isCsStat
                 }}
               >
                 <Box component="span" sx={{ height: 8, width: 8, borderRadius: "50%", bgcolor: ch.color, opacity: on ? 1 : 0.3 }} />
-                {ch.label} <Box component="b" sx={{ fontWeight: 600, fontFamily: MONO }}>{counts[ch.key]}</Box>
+                {ch.label}
               </Box>
             );
           })}
@@ -150,29 +144,31 @@ export function AttentionSet({ hero, projects, repo, priority, abtTeam, isCsStat
         }}
       >
         <span>Issue</span>
-        <span>Project</span>
+        <span>Product</span>
         <span>Pri</span>
         <span>Status</span>
-        <span>SLA Elapsed %</span>
+        <span>Acknowledgement</span>
+        <span>Resolution</span>
         <Box component="span" sx={{ textAlign: "right" }}>Age</Box>
       </Box>
 
       {rows.length === 0 ? (
-        <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, px: 2.5, py: 6 }}>
-          <Box component="span" sx={{ display: "flex", height: 40, width: 40, alignItems: "center", justifyContent: "center", borderRadius: "50%", bgcolor: "var(--sla-ok-tint)", fontSize: 20, fontWeight: 700, color: "var(--sla-ok)" }}>✓</Box>
-          <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-ok)" }}>No issues in the attention set</Box>
-          <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg3)" }}>Nothing is violated, at risk, or waiting on CS for the current filters.</Box>
-        </Box>
+        total > fetched ? (
+          <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, px: 2.5, py: 6 }}>
+            <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-fg2)" }}>None of the top {fetched} match these chips</Box>
+            <Box component={Link} to={viewAllTo} sx={{ fontSize: 12.5, color: "var(--sla-primary)", "&:hover": { textDecoration: "underline" } }}>
+              View all {total} on the issues page
+            </Box>
+          </Box>
+        ) : (
+          <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, px: 2.5, py: 6 }}>
+            <Box component="span" sx={{ display: "flex", height: 40, width: 40, alignItems: "center", justifyContent: "center", borderRadius: "50%", bgcolor: "var(--sla-ok-tint)", fontSize: 20, fontWeight: 700, color: "var(--sla-ok)" }}>✓</Box>
+            <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-ok)" }}>No issues in the attention set</Box>
+            <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg3)" }}>Nothing is violated or at risk for the current filters.</Box>
+          </Box>
+        )
       ) : (
-        rows.map((issue) => (
-          <IssueTimelineRow
-            key={issue.id}
-            issue={issue}
-            projectName={nameForRepo(issue.repo)}
-            isCsStatus={isCsStatus}
-            statusLabel={statusLabel}
-          />
-        ))
+        rows.map((item) => <IssueTimelineRow key={item.id} item={item} />)
       )}
     </Box>
   );

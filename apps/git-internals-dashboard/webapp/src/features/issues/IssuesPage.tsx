@@ -14,71 +14,76 @@
 // specific language governing permissions and limitations
 // under the License.
 
+import { useEffect } from "react";
 import { useSearchParams } from "react-router";
 import { Box, Button, Chip, Skeleton, TablePagination, TableSortLabel } from "@mui/material";
 import { X } from "@wso2/oxygen-ui-icons-react";
-import { useOverview, useIssues, useTaxonomy, makeIsCsStatus, makeStatusLabel, OTHER_STATUS } from "@api/hooks";
-import type { BucketKey, SlaState } from "@api/types";
+import { useOverview, useItems } from "@api/hooks";
+import type { ScopeBucket, SlaBucket, SlaClock } from "@api/types";
 import { DEFAULT_ISSUE_SORT, parseIssueSortField, parseIssueSortOrder, type IssueSortField, type IssueSortOrder } from "@api/issueSort";
 import { BackButton } from "@components/BackButton";
 import { ErrorState } from "@components/ErrorState";
 import { StaleDataAlert } from "@components/StaleDataAlert";
 import { MultiSelectFilter } from "@components/MultiSelectFilter";
 import { errorMessage } from "@lib/apiError";
-import { useIssueListFilters, projectNameFor, priorityOptionsFrom, NO_PRIORITY_VALUE } from "@lib/filters";
+import {
+  CLOCK_BUCKETS_KEY,
+  ISSUE_LIST_FILTER_KEYS,
+  NO_PRIORITY_VALUE,
+  priorityOptionsFrom,
+  productOptionsFrom,
+  SCOPE_BUCKETS,
+  useIssueListFilters,
+} from "@lib/filters";
 import { useReportFetchProgress } from "@lib/fetchProgress";
 import { IssueTimelineRow } from "@components/IssueTimelineRow";
 import { gridTemplate } from "@lib/grid";
-import { SLA_STATE_LABEL } from "@lib/sla";
+import { bucketLabel, prettifyStatus, SLA_BUCKETS, SLA_CLOCK_LABEL } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const ROWS_PER_PAGE_OPTIONS = [10, 20, 50, 100];
 const DEFAULT_ROWS_PER_PAGE = 10;
 
-// SLA state dropdown options, in a fixed worst-to-best order. TERMINAL is
-// excluded: this page lists open, non-terminal issues only.
-const SLA_STATE_OPTIONS: { value: SlaState; label: string }[] = (["VIOLATED", "AT_RISK", "OK", "NO_SLA"] as const).map((s) => ({
-  value: s,
-  label: SLA_STATE_LABEL[s],
-}));
+const CLOCKS: SlaClock[] = ["acknowledgement", "resolution"];
 
-const BUCKET_TITLES: Partial<Record<BucketKey, string>> = {
-  violated: "Violated issues",
-  at_risk: "At-risk issues",
-  on_track: "On-track issues",
-  cs: "On-CS-team-side issues",
-  product_side: "On-product-team-side issues",
-  tracked: "Open tracked issues",
+/** A clock's SLA dropdown options: every bucket, worst to best, named for that clock. */
+function slaBucketOptions(clock: SlaClock): { value: SlaBucket; label: string }[] {
+  return SLA_BUCKETS.map((b) => ({ value: b, label: bucketLabel(b, clock) }));
+}
+
+// Buckets with no dropdown equivalent (an SLA bucket always has one) reach the
+// API as `bucket`, shown here as a removable scope chip.
+const BUCKET_TITLES: Record<ScopeBucket, string> = {
+  productSide: "On-product-side issues",
   untracked: "Untracked / missing priority",
   attention: "Attention set",
 };
 
-// A bucket whose meaning can't be expressed as ticked filter-dropdown
-// options (e.g. "on track" is SLA OK *and* not on the CS side) still reaches
-// the backend as `bucket`, shown here as a removable scope chip instead.
-const SCOPE_CHIP_LABEL: Partial<Record<BucketKey, string>> = {
-  on_track: "On track (excluding CS team side)",
-  tracked: "Has a priority",
+const SCOPE_CHIP_LABEL: Record<ScopeBucket, string> = {
+  productSide: "On product side",
   attention: "Needs attention",
-  cs: "On CS team side",
-  product_side: "On product team side",
-  violated: "Violated",
-  at_risk: "At risk",
   untracked: "No priority",
 };
 
-const FILTER_KEYS = ["repo", "priority", "abtTeam", "status", "slaState"] as const;
+/** Narrows the URL's free-form `bucket` to a scope bucket, or null for anything else. */
+function parseScopeBucket(value: string | null): ScopeBucket | null {
+  return (SCOPE_BUCKETS as string[]).includes(value ?? "") ? (value as ScopeBucket) : null;
+}
 
 /** The filtered/drill-down issue list page, URL-driven by the five filter dropdowns, bucket, sort/order, and q. */
 export default function IssuesPage() {
   const [params, setParams] = useSearchParams();
 
-  const { repo, priority, abtTeam, status, slaState, setFilter } = useIssueListFilters();
-  const bucket = params.get("bucket") as BucketKey | null;
+  const { products, priorities, statuses, acknowledgementBuckets, resolutionBuckets, setFilter } = useIssueListFilters();
+  const bucket = parseScopeBucket(params.get("bucket"));
   const sort = parseIssueSortField(params.get("sort"));
   const order = parseIssueSortOrder(params.get("order"));
-  const rowsPerPage = Number(params.get("pageSize")) || DEFAULT_ROWS_PER_PAGE;
-  const page = Number(params.get("page")) || 0;
+  // Out-of-range URL values fall back instead of reaching the API: a page size
+  // must be one of the options (so limit never exceeds the API's maximum), a
+  // page is a non-negative whole number.
+  const requestedSize = Number(params.get("pageSize"));
+  const rowsPerPage = ROWS_PER_PAGE_OPTIONS.includes(requestedSize) ? requestedSize : DEFAULT_ROWS_PER_PAGE;
+  const page = Math.max(0, Math.trunc(Number(params.get("page"))) || 0);
 
   // TablePagination's page is 0-indexed; the URL stores it 1-indexed-minus-1
   // implicitly (0 = unset = page 1) so a bare /issues URL has no ?page=0 noise.
@@ -125,20 +130,16 @@ export default function IssuesPage() {
 
   const clearFilters = () => {
     const next = new URLSearchParams(params);
-    for (const key of FILTER_KEYS) next.delete(key);
+    for (const key of ISSUE_LIST_FILTER_KEYS) next.delete(key);
     next.delete("bucket");
     next.delete("page");
     setParams(next, { replace: true });
   };
 
-  // Unfiltered: this page's own dropdowns own repo/priority/abtTeam, so its
-  // option lists (and every row's project name) must never shrink as the
-  // user ticks filters, and this request must stay independent of the
-  // header's own (elsewhere-rendered) filtered overview.
+  // Unfiltered: this page's own dropdowns own the filter keys, so its option
+  // lists must never shrink as the user ticks filters, and this request must
+  // stay independent of the header's own (elsewhere-rendered) filtered overview.
   const { data: overview } = useOverview();
-  const { data: taxonomy } = useTaxonomy();
-  const isCsStatus = makeIsCsStatus(taxonomy?.csStatuses);
-  const statusLabel = makeStatusLabel(taxonomy);
   const {
     data,
     isLoading,
@@ -147,13 +148,13 @@ export default function IssuesPage() {
     error,
     errorUpdatedAt,
     refetch,
-  } = useIssues({
+  } = useItems({
     bucket: bucket ?? undefined,
-    repo,
-    priority,
-    abtTeam,
-    status,
-    slaState,
+    products,
+    priorities,
+    statuses,
+    acknowledgementBuckets,
+    resolutionBuckets,
     q: params.get("q") ?? undefined,
     sort,
     order,
@@ -162,33 +163,37 @@ export default function IssuesPage() {
   });
   useReportFetchProgress(isPlaceholderData);
 
-  const issues = data?.issues;
+  const items = data?.items;
   const total = data?.total ?? 0;
 
-  const projectOptions = (overview?.projects ?? []).map((p) => ({ value: p.repo, label: p.name }));
-  const priorityOptions = [...priorityOptionsFrom(overview?.priorities), { value: NO_PRIORITY_VALUE, label: "No priority" }];
-  const abtTeamOptions = (overview?.abtTeams ?? []).map((t) => ({ value: t, label: t }));
-  const statusOptions = [
-    ...(taxonomy?.statuses ?? [])
-      .filter((s) => s.name !== "")
-      .slice()
-      .sort((a, b) => a.sortOrder - b.sortOrder)
-      .map((s) => ({ value: s.name, label: s.displayName || s.name })),
-    { value: OTHER_STATUS, label: "Other" },
-  ];
+  // A refetch that shrinks the total can leave the current page past the end:
+  // move to the last page instead of showing an empty list.
+  const lastPage = Math.max(0, Math.ceil(total / rowsPerPage) - 1);
+  useEffect(() => {
+    if (data && !isPlaceholderData && page > lastPage) {
+      const next = new URLSearchParams(params);
+      if (lastPage > 0) next.set("page", String(lastPage));
+      else next.delete("page");
+      setParams(next, { replace: true });
+    }
+  }, [data, isPlaceholderData, page, lastPage, params, setParams]);
 
-  const hasScopeChip = !!bucket && bucket !== "all";
+  const productOptions = productOptionsFrom(overview?.options.products);
+  const priorityOptions = [...priorityOptionsFrom(overview?.options.priorities), { value: NO_PRIORITY_VALUE, label: "No priority" }];
+  const statusOptions = (overview?.options.statuses ?? []).map((s) => ({ value: s.status, label: prettifyStatus(s.status) }));
+
   const activeFilterCount =
-    [repo, priority, abtTeam, status, slaState].filter((vs) => vs.length > 0).length + (hasScopeChip ? 1 : 0);
+    [products, priorities, statuses, acknowledgementBuckets, resolutionBuckets].filter((vs) => vs.length > 0).length +
+    (bucket ? 1 : 0);
 
-  const title = hasScopeChip ? (BUCKET_TITLES[bucket] ?? "Open issues") : "Open issues";
+  const title = bucket ? BUCKET_TITLES[bucket] : "Open issues";
   const cols = gridTemplate("full");
 
   return (
     <Box aria-busy={isPlaceholderData}>
       <BackButton />
 
-      {isError && issues && (
+      {isError && items && (
         <StaleDataAlert key={errorUpdatedAt} message={errorMessage(error, "Failed to refresh the issue list")} />
       )}
 
@@ -202,10 +207,10 @@ export default function IssuesPage() {
         </Box>
       </Box>
 
-      {hasScopeChip && (
+      {bucket && (
         <Box sx={{ mb: 1.5 }}>
           <Chip
-            label={SCOPE_CHIP_LABEL[bucket] ?? bucket}
+            label={SCOPE_CHIP_LABEL[bucket]}
             size="small"
             onDelete={removeScopeChip}
             sx={{ borderRadius: "8px", bgcolor: "var(--sla-surface-muted)", color: "var(--sla-fg2)", border: "1px solid var(--sla-border)" }}
@@ -215,11 +220,19 @@ export default function IssuesPage() {
 
       {/* Filter row */}
       <Box sx={{ mb: 2, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 1.25, alignItems: "end" }}>
-        <MultiSelectFilter id="filter-repo" label="Project" values={repo} options={projectOptions} onChange={(v) => setFilter("repo", v)} />
-        <MultiSelectFilter id="filter-priority" label="Priority" values={priority} options={priorityOptions} onChange={(v) => setFilter("priority", v)} />
-        <MultiSelectFilter id="filter-abtTeam" label="ABT Team" values={abtTeam} options={abtTeamOptions} onChange={(v) => setFilter("abtTeam", v)} />
-        <MultiSelectFilter id="filter-status" label="Status" values={status} options={statusOptions} onChange={(v) => setFilter("status", v)} />
-        <MultiSelectFilter id="filter-slaState" label="SLA state" values={slaState} options={SLA_STATE_OPTIONS} onChange={(v) => setFilter("slaState", v as SlaState[])} />
+        <MultiSelectFilter id="filter-products" label="Product" values={products} options={productOptions} onChange={(v) => setFilter("products", v)} />
+        <MultiSelectFilter id="filter-priorities" label="Priority" values={priorities} options={priorityOptions} onChange={(v) => setFilter("priorities", v)} />
+        <MultiSelectFilter id="filter-statuses" label="Status" values={statuses} options={statusOptions} onChange={(v) => setFilter("statuses", v)} />
+        {CLOCKS.map((clock) => (
+          <MultiSelectFilter
+            key={clock}
+            id={`filter-${clock}Buckets`}
+            label={`${SLA_CLOCK_LABEL[clock]} SLA`}
+            values={clock === "acknowledgement" ? acknowledgementBuckets : resolutionBuckets}
+            options={slaBucketOptions(clock)}
+            onChange={(v) => setFilter(CLOCK_BUCKETS_KEY[clock], v)}
+          />
+        ))}
         {activeFilterCount > 0 && (
           <Button
             variant="outlined"
@@ -243,17 +256,16 @@ export default function IssuesPage() {
           }}
         >
           <span>Issue</span>
-          <span>Project</span>
-          <span>Opened by</span>
+          <span>Product</span>
           <span>Pri</span>
           <span>Status</span>
-          <span>SLA state</span>
-          <SortHeaderCell label="SLA Elapsed %" field="sla_consumption" sort={sort} order={order} onSort={handleSortClick} />
+          <SortHeaderCell label="Acknowledgement" field="acknowledgementPercentage" sort={sort} order={order} onSort={handleSortClick} />
+          <SortHeaderCell label="Resolution" field="resolutionPercentage" sort={sort} order={order} onSort={handleSortClick} />
           <SortHeaderCell label="Created" field="created" sort={sort} order={order} onSort={handleSortClick} align="right" />
           <SortHeaderCell label="Updated" field="updated" sort={sort} order={order} onSort={handleSortClick} align="right" />
         </Box>
 
-        {isError && !issues ? (
+        {isError && !items ? (
           <ErrorState message={errorMessage(error, "Failed to load issues")} onRetry={() => void refetch()} />
         ) : isLoading ? (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 1, p: 2 }}>
@@ -261,23 +273,14 @@ export default function IssuesPage() {
               <Skeleton key={i} variant="rounded" sx={{ height: 36, width: "100%" }} />
             ))}
           </Box>
-        ) : (issues?.length ?? 0) === 0 ? (
+        ) : (items?.length ?? 0) === 0 ? (
           <Box sx={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, px: 2.5, py: 6 }}>
             <Box component="span" sx={{ display: "flex", height: 40, width: 40, alignItems: "center", justifyContent: "center", borderRadius: "50%", bgcolor: "var(--sla-ok-tint)", fontSize: 20, fontWeight: 700, color: "var(--sla-ok)" }}>✓</Box>
             <Box component="span" sx={{ fontSize: 14, fontWeight: 600, color: "var(--sla-ok)" }}>No matching issues</Box>
             <Box component="span" sx={{ fontSize: 12.5, color: "var(--sla-fg3)" }}>Nothing matches this filter combination right now.</Box>
           </Box>
         ) : (
-          issues!.map((issue) => (
-            <IssueTimelineRow
-              key={issue.id}
-              issue={issue}
-              variant="full"
-              projectName={projectNameFor(overview?.projects, issue.repo)}
-              isCsStatus={isCsStatus}
-              statusLabel={statusLabel}
-            />
-          ))
+          items!.map((item) => <IssueTimelineRow key={item.id} item={item} variant="full" />)
         )}
 
         {total > 0 && (
@@ -297,7 +300,7 @@ export default function IssuesPage() {
       </Box>
 
       <Box sx={{ mt: 3, textAlign: "center", fontSize: 11.5, color: "var(--sla-no-sla)" }}>
-        Read-only · issues open in GitHub in a new tab · Closed &amp; Terminal issues excluded
+        Read-only · issues open in GitHub in a new tab · Closed issues excluded
       </Box>
     </Box>
   );

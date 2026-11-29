@@ -17,58 +17,58 @@
 import type { ReactNode } from "react";
 import { Box, MenuItem } from "@mui/material";
 import { Outlet, useMatch } from "react-router";
-import { useOverview, useRefreshOnSync } from "@api/hooks";
+import { useOverview } from "@api/hooks";
+import type { Overview } from "@api/types";
 import { FetchProgressBar, FetchProgressProvider } from "@components/FetchProgressBar";
 import { FilterSelect } from "@components/FilterSelect";
 import { IssueSearchBox } from "@components/IssueSearchBox";
-import { SyncButton } from "@components/SyncButton";
+import { RelativeTime } from "@components/RelativeTime";
 import { UserProfile } from "@components/UserProfile";
 import { useFetchProgressActive } from "@lib/fetchProgress";
-import { priorityOptionsFrom, useGlobalFilters } from "@lib/filters";
+import { NO_PRIORITY_VALUE, priorityOptionsFrom, productOptionsFrom, toFilterList, useGlobalFilters } from "@lib/filters";
 
-/**
- * The header's global Project/Priority/ABT Team selects, plus the filtered
- * `useOverview` call that backs their option lists. Rendered only off
- * `/issues`, whose own filter dropdowns already own those URL keys and fetch
- * overview unfiltered — mounting this here too would fire a second,
- * redundant (and differently-scoped) overview request on that page.
- */
-function GlobalFilterSelects() {
-  const { repo, priority, abtTeam, setFilter } = useGlobalFilters();
-  const { data: overview } = useOverview({ repo, priority, abtTeam });
+/** The header's global Product/Priority selects, whose option lists come from the overview's own `options`. */
+function GlobalFilterSelects({ overview }: { overview: Overview | undefined }) {
+  const { product, priority, setFilter } = useGlobalFilters();
 
-  const repoOptions = overview?.projects ?? [];
-  const priorityOptions = priorityOptionsFrom(overview?.priorities);
-  const abtTeamOptions = overview?.abtTeams ?? [];
+  const productOptions = productOptionsFrom(overview?.options.products);
+  const priorityOptions = priorityOptionsFrom(overview?.options.priorities);
 
   return (
     <Box sx={{ display: "flex", alignItems: "center", gap: "10px" }}>
-      <FilterSelect value={repo ?? "all"} onChange={(v) => setFilter("repo", v === "all" ? "" : v)}>
-        <MenuItem value="all">All Projects</MenuItem>
-        {repoOptions.map((r) => (
-          <MenuItem key={r.repoId} value={r.repo}>
-            {r.name}
-          </MenuItem>
-        ))}
-      </FilterSelect>
-
-      <FilterSelect value={priority ?? "all"} onChange={(v) => setFilter("priority", v === "all" ? "" : v)}>
-        <MenuItem value="all">All Priorities</MenuItem>
-        {priorityOptions.map((p) => (
+      <FilterSelect value={product ?? "all"} onChange={(v) => setFilter("products", v === "all" ? "" : v)}>
+        <MenuItem value="all">All Products</MenuItem>
+        {productOptions.map((p) => (
           <MenuItem key={p.value} value={p.value}>
             {p.label}
           </MenuItem>
         ))}
       </FilterSelect>
 
-      <FilterSelect value={abtTeam ?? "all"} onChange={(v) => setFilter("abtTeam", v === "all" ? "" : v)}>
-        <MenuItem value="all">All ABT Teams</MenuItem>
-        {abtTeamOptions.map((team) => (
-          <MenuItem key={team} value={team}>
-            {team}
+      <FilterSelect value={priority ?? "all"} onChange={(v) => setFilter("priorities", v === "all" ? "" : v)}>
+        <MenuItem value="all">All Priorities</MenuItem>
+        {priorityOptions.map((p) => (
+          <MenuItem key={p.value} value={p.value}>
+            {p.label}
           </MenuItem>
         ))}
+        <MenuItem value={NO_PRIORITY_VALUE}>No priority</MenuItem>
       </FilterSelect>
+    </Box>
+  );
+}
+
+/** The time of the last sync of the dashboard's data, as relative text. */
+function SyncedAt({ lastSyncedOn }: { lastSyncedOn: string | null | undefined }) {
+  return (
+    <Box component="span" sx={{ fontSize: 12, color: "var(--sla-fg3)", whiteSpace: "nowrap" }}>
+      {lastSyncedOn ? (
+        <>
+          Synced <RelativeTime iso={lastSyncedOn} />
+        </>
+      ) : (
+        "Not synced yet"
+      )}
     </Box>
   );
 }
@@ -78,7 +78,7 @@ function Logo() {
   return <Box component="img" src="/wso2-pulse.svg" alt="WSO2" sx={{ height: 34, width: 34, display: "block" }} />;
 }
 
-/** The signed-in app frame: top nav with global repo/priority/ABT-team filters, routed content below. */
+/** The signed-in app frame: top nav with global product/priority filters, routed content below. */
 export default function AppShell({ children }: { children?: ReactNode }) {
   return (
     <FetchProgressProvider>
@@ -90,7 +90,13 @@ export default function AppShell({ children }: { children?: ReactNode }) {
 function AppShellContent({ children }: { children?: ReactNode }) {
   const progressActive = useFetchProgressActive();
   const onIssuesPage = useMatch("/issues");
-  useRefreshOnSync();
+  const { product, priority } = useGlobalFilters();
+  // Off /issues this is the dashboard's own filtered overview (same query
+  // key, so one request); on /issues, whose dropdowns own the filter keys, it
+  // is the unfiltered overview that page also reads.
+  const { data: overview } = useOverview(
+    onIssuesPage ? {} : { products: toFilterList(product), priorities: toFilterList(priority) },
+  );
 
   return (
     // No bgcolor here — Oxygen UI's MuiCssBaseline override paints the
@@ -132,10 +138,10 @@ function AppShellContent({ children }: { children?: ReactNode }) {
             </Box>
           </Box>
 
-          {onIssuesPage ? <IssueSearchBox /> : <GlobalFilterSelects />}
+          {onIssuesPage ? <IssueSearchBox /> : <GlobalFilterSelects overview={overview} />}
 
           <Box sx={{ display: "flex", alignItems: "center", gap: "10px", pl: 1 }}>
-            <SyncButton />
+            <SyncedAt lastSyncedOn={overview?.lastSyncedOn} />
             <UserProfile />
           </Box>
         </Box>

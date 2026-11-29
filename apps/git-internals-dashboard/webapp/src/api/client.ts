@@ -15,21 +15,19 @@
 // under the License.
 
 // Typed fetch wrapper: bearer attachment, error-envelope parsing, 401 ->
-// sign-in. The backend returns errors in a uniform envelope
-// ({"error":{"code","message"}}) and lives at a separate origin from this
-// app, so every request needs an absolute URL, built from the configured
+// sign-in. The CSM Product Dashboard API returns errors as {"message"} and
+// lives at a separate origin from this app (the Choreo gateway), so every
+// request needs an absolute URL, built from the configured
 // GID_BACKEND_BASE_URL.
 import { windowConfig } from "@config/windowConfig";
 
 export class ApiError extends Error {
   status: number;
-  code: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, message: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
-    this.code = code;
   }
 }
 
@@ -60,7 +58,7 @@ export function setUnauthorizedHandler(fn: UnauthorizedHandler | null): void {
 }
 
 interface ErrorEnvelope {
-  error?: { code?: string; message?: string };
+  message?: string;
 }
 
 /** Fetches `${backendBaseUrl}${path}`, attaching a bearer token and parsing the error envelope on failure. */
@@ -87,11 +85,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const body: ErrorEnvelope | null = await res.json().catch(() => null);
-    throw new ApiError(
-      res.status,
-      body?.error?.code ?? "unknown",
-      body?.error?.message ?? `API ${res.status} on ${path}`,
-    );
+    throw new ApiError(res.status, body?.message ?? `API ${res.status} on ${path}`);
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
@@ -100,7 +94,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /**
  * Renders params as a `?a=1&b=2` query string, dropping undefined/empty-string
  * entries. An array value is emitted as one repeated key per element (e.g.
- * `status: ["WOC", "Open"]` -> `status=WOC&status=Open`), with an empty array
+ * `statuses: ["OPEN", "WAITING_ON_CS"]` -> `statuses=OPEN&statuses=WAITING_ON_CS`), with an empty array
  * dropped entirely rather than emitting the key with no value.
  */
 export function qs(params: Record<string, string | number | string[] | undefined>): string {

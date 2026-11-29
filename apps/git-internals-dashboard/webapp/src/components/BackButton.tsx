@@ -16,10 +16,9 @@
 
 import { Button } from "@mui/material";
 import { useNavigate, useSearchParams } from "react-router";
-import { NO_PRIORITY_VALUE } from "@lib/filters";
 
 // Only the global dashboard filters survive the trip back; list-scoped
-// params (the five /issues filter keys, bucket, status, q) are dropped so
+// params (the other /issues filter keys, bucket, q) are dropped so
 // they can't leak into later drills. The dashboard's own filters are
 // single-valued, so a key only carries back when /issues has it narrowed to
 // exactly one value, and that value isn't the "no priority" sentinel (the
@@ -29,9 +28,9 @@ export function BackButton() {
   const [params] = useSearchParams();
 
   const next = new URLSearchParams();
-  for (const key of ["repo", "priority", "abtTeam"] as const) {
+  for (const key of ["products", "priorities"] as const) {
     const values = params.getAll(key);
-    if (values.length === 1 && values[0] !== NO_PRIORITY_VALUE) next.set(key, values[0]);
+    if (values.length === 1) next.set(key, values[0]);
   }
   const search = next.toString();
 

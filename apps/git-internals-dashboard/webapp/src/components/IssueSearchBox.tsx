@@ -21,9 +21,9 @@ import { Box } from "@mui/material";
 /**
  * /issues's issue-number search box, debounced into the `q` URL param.
  * Rendered in the app header rather than on the page itself, as an ordinary
- * flex sibling of the sync button and user profile, so it reflows the same
- * way those do (e.g. when the sync button's hover-expanded status text grows)
- * instead of sitting at a layout the header's own flex/wrap doesn't govern.
+ * flex sibling of the synced-time text and user profile, so it reflows the
+ * same way those do instead of sitting at a layout the header's own
+ * flex/wrap doesn't govern.
  */
 export function IssueSearchBox() {
   const [params] = useSearchParams();

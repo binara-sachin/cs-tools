@@ -16,45 +16,38 @@
 
 import type { MouseEvent } from "react";
 import { Box } from "@mui/material";
-import type { OverviewPriority } from "@api/types";
-import { fmtBudget } from "@lib/sla";
+import type { ByPriorityRow, PriorityTier, SlaBucket, SlaClock } from "@api/types";
+import { bucketLabel, fmtBudget, SLA_CLOCK_LABEL, tintOf } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
 
-const P_ACCENT: Record<string, string> = {
-  P1: "var(--sla-p1)",
-  P2: "var(--sla-p2)",
-  P3: "var(--sla-p3)",
-  P4: "var(--sla-p4)",
-};
-const P_TINT: Record<string, string> = {
-  P1: "color-mix(in srgb, var(--sla-p1) 14%, transparent)",
-  P2: "color-mix(in srgb, var(--sla-p2) 14%, transparent)",
-  P3: "color-mix(in srgb, var(--sla-p3) 14%, transparent)",
-  P4: "color-mix(in srgb, var(--sla-p4) 14%, transparent)",
-};
+const CLOCKS: SlaClock[] = ["acknowledgement", "resolution"];
+
+const STATS: { bucket: SlaBucket; color: string }[] = [
+  { bucket: "violated", color: "var(--sla-violated)" },
+  { bucket: "atRisk", color: "var(--sla-at-risk)" },
+  { bucket: "onTrack", color: "var(--sla-ok)" },
+];
 
 interface PriorityTierCardProps {
-  tier: OverviewPriority;
+  tier: PriorityTier;
+  /** This tier's counts; missing when the API returned none for it. */
+  row: ByPriorityRow | undefined;
+  /** The tier's colour, from its position in the API's tier list. */
+  color: string;
   focused: boolean;
   dim: boolean;
   onFocusToggle: () => void;
-  onDrill: (bucket: string) => void;
+  onDrill: (bucket: SlaBucket, clock: SlaClock) => void;
 }
 
 /** One priority tier's SLA breakdown card, on the dashboard's priority-breakdown grid. */
-export function PriorityTierCard({ tier, focused, dim, onFocusToggle, onDrill }: PriorityTierCardProps) {
-  const accent = P_ACCENT[tier.code] ?? "var(--sla-fg)";
-  const tint = P_TINT[tier.code] ?? "color-mix(in srgb, var(--sla-fg) 8%, transparent)";
-  const denom = Math.max(1, tier.total);
-  // Share of this tier's total, for the violated/atRisk/cs/onTrack progress bar segments.
-  const pct = (n: number) => (n / denom) * 100;
-
+export function PriorityTierCard({ tier, row, color, focused, dim, onFocusToggle, onDrill }: PriorityTierCardProps) {
   // Stops the click from also toggling this card's focus state.
-  const drill = (bucket: string) => (e: MouseEvent) => {
+  const drill = (bucket: SlaBucket, clock: SlaClock) => (e: MouseEvent) => {
     e.stopPropagation();
-    onDrill(bucket);
+    onDrill(bucket, clock);
   };
 
   return (
@@ -66,23 +59,23 @@ export function PriorityTierCard({ tier, focused, dim, onFocusToggle, onDrill }:
         pb: "15px",
         pt: 2,
         transition: "opacity 0.15s",
-        border: `1px solid ${focused ? accent : "var(--sla-border)"}`,
+        border: `1px solid ${focused ? color : "var(--sla-border)"}`,
         borderTopWidth: 4,
-        borderTopColor: accent,
+        borderTopColor: color,
         borderTopStyle: "solid",
-        boxShadow: focused ? `0 1px 2px rgba(17,24,39,.06), 0 0 0 1px ${accent}` : "0 1px 2px rgba(17,24,39,.04)",
+        boxShadow: focused ? `0 1px 2px rgba(17,24,39,.06), 0 0 0 1px ${color}` : "0 1px 2px rgba(17,24,39,.04)",
         opacity: dim ? 0.5 : 1,
       }}
     >
       {/* A native button, not the whole (non-focusable) card: the card also
-          contains the "Violated"/"At risk" drill-down buttons below, and a
-          button cannot itself contain nested interactive controls. */}
+          contains the drill-down buttons below, and a button cannot itself
+          contain nested interactive controls. */}
       <Box
         component="button"
         type="button"
         onClick={onFocusToggle}
         aria-pressed={focused}
-        aria-label={`Toggle focus on ${tier.label}`}
+        aria-label={`Toggle focus on ${tier.priority}`}
         sx={{
           display: "flex",
           width: "100%",
@@ -99,95 +92,65 @@ export function PriorityTierCard({ tier, focused, dim, onFocusToggle, onDrill }:
         }}
       >
         <Box sx={{ display: "flex", alignItems: "center", gap: "10px" }}>
-          {/* White text: deliberate exception, same reasoning as
-              PriorityStateMatrix's row badge — 4 rotating accent hues, no
-              single contrastText token applies. */}
-          <Box component="span" sx={{ borderRadius: "7px", px: 1, py: "5px", fontSize: 13, fontWeight: 700, lineHeight: 1, color: "#fff", fontFamily: MONO, bgcolor: accent }}>
-            {tier.code}
+          {/* White text: deliberate exception — the palette rotates through
+              many accent hues, so no single contrastText token applies. */}
+          <Box component="span" sx={{ borderRadius: "7px", px: 1, py: "5px", fontSize: 13, fontWeight: 700, lineHeight: 1, color: "#fff", fontFamily: MONO, bgcolor: color }}>
+            {tier.priority}
           </Box>
           <Box sx={{ lineHeight: 1.15 }}>
-            <Box sx={{ fontSize: 13.5, fontWeight: 600 }}>{tier.label}</Box>
-            <Box sx={{ mt: 0.25, fontSize: 11, lineHeight: 1, color: "var(--sla-no-sla)", fontFamily: MONO }}>
-              SLA {fmtBudget(tier.budgetHours)}
+            <Box sx={{ fontSize: 11, lineHeight: 1.3, color: "var(--sla-no-sla)", fontFamily: MONO }}>
+              Ack {fmtBudget(tier.acknowledgement?.budgetSeconds)} · Res {fmtBudget(tier.resolution?.budgetSeconds)}
             </Box>
           </Box>
         </Box>
         {focused && (
-          <Box component="span" sx={{ borderRadius: "5px", px: "7px", py: "3px", fontSize: 9, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em", bgcolor: tint, color: accent }}>
+          <Box component="span" sx={{ borderRadius: "5px", px: "7px", py: "3px", fontSize: 9, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em", bgcolor: tintOf(color), color }}>
             Focused
           </Box>
         )}
       </Box>
 
-      <Box sx={{ mt: "15px", display: "flex", alignItems: "flex-end", gap: "14px" }}>
-        <Box>
-          <Box
-            component="button"
-            type="button"
-            onClick={drill("violated")}
-            sx={{
-              display: "block",
-              lineHeight: 0.85,
-              letterSpacing: "-0.02em",
-              transition: "opacity 0.15s",
-              fontFamily: MONO,
-              fontSize: 44,
-              fontWeight: 600,
-              color: tier.violated > 0 ? "var(--sla-violated)" : "var(--sla-ok)",
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              p: 0,
-              "&:hover": { opacity: 0.6 },
-            }}
-          >
-            {tier.violated}
+      {CLOCKS.map((clock) => {
+        const target = tier[clock];
+        const counts = row?.sla[clock];
+        return (
+          <Box key={clock} sx={{ mt: "14px" }}>
+            <Box sx={{ mb: 0.75, fontSize: 11, fontWeight: 600, color: "var(--sla-fg3)" }}>{SLA_CLOCK_LABEL[clock]}</Box>
+            {target == null ? (
+              <Box sx={{ fontSize: 12, color: "var(--sla-fg3)" }}>No {clock} SLA</Box>
+            ) : (
+              <>
+                <Box sx={{ display: "flex", gap: "16px" }}>
+                  {STATS.map((st) => {
+                    const n = counts?.[st.bucket] ?? 0;
+                    return (
+                      <Box
+                        key={st.bucket}
+                        component="button"
+                        type="button"
+                        onClick={drill(st.bucket, clock)}
+                        aria-label={`${tier.priority} ${clock} ${bucketLabel(st.bucket, clock).toLowerCase()}`}
+                        sx={{ background: "none", border: "none", cursor: "pointer", p: 0, textAlign: "left", transition: "opacity 0.15s", "&:hover": { opacity: 0.6 } }}
+                      >
+                        <Box sx={{ lineHeight: 1, fontFamily: MONO, fontSize: 22, fontWeight: 600, color: n > 0 ? st.color : "var(--sla-fg3)" }}>{n}</Box>
+                        <Box sx={{ mt: 0.5, fontSize: 11, fontWeight: 500, color: "var(--sla-fg3)" }}>{bucketLabel(st.bucket, clock)}</Box>
+                      </Box>
+                    );
+                  })}
+                </Box>
+                <Box sx={{ mt: 1, display: "flex", height: 6, overflow: "hidden", borderRadius: "6px", bgcolor: "var(--sla-surface-track)" }}>
+                  {STATS.map((st) => (
+                    <Box key={st.bucket} sx={{ width: `${((counts?.[st.bucket] ?? 0) / Math.max(1, row?.open ?? 0)) * 100}%`, bgcolor: st.color }} />
+                  ))}
+                </Box>
+              </>
+            )}
           </Box>
-          <Box sx={{ mt: 0.75, fontSize: 11, fontWeight: 500, color: "var(--sla-fg3)" }}>Violated</Box>
-        </Box>
-        <Box sx={{ height: 42, width: "1px", bgcolor: "var(--sla-border-soft)" }} />
-        <Box>
-          <Box
-            component="button"
-            type="button"
-            onClick={drill("at_risk")}
-            sx={{
-              display: "block",
-              lineHeight: 0.9,
-              letterSpacing: "-0.02em",
-              transition: "opacity 0.15s",
-              fontFamily: MONO,
-              fontSize: 26,
-              fontWeight: 600,
-              color: tier.atRisk > 0 ? "var(--sla-at-risk)" : "var(--sla-no-sla)",
-              background: "none",
-              border: "none",
-              cursor: "pointer",
-              p: 0,
-              "&:hover": { opacity: 0.6 },
-            }}
-          >
-            {tier.atRisk}
-          </Box>
-          <Box sx={{ mt: 0.5, fontSize: 11, fontWeight: 500, color: "var(--sla-fg3)" }}>At risk</Box>
-        </Box>
-        {tier.violated === 0 && (
-          <Box component="span" sx={{ ml: "auto", display: "inline-flex", alignItems: "center", gap: 0.5, fontSize: 11.5, fontWeight: 600, color: "var(--sla-ok)" }}>
-            ✓
-          </Box>
-        )}
-      </Box>
+        );
+      })}
 
-      <Box sx={{ mt: "14px", display: "flex", height: 7, overflow: "hidden", borderRadius: "6px", bgcolor: "var(--sla-surface-track)" }}>
-        <Box sx={{ width: `${pct(tier.violated)}%`, bgcolor: "var(--sla-violated)" }} />
-        <Box sx={{ width: `${pct(tier.atRisk)}%`, bgcolor: "var(--sla-at-risk)" }} />
-        <Box sx={{ width: `${pct(tier.cs)}%`, bgcolor: "var(--sla-cs)" }} />
-        <Box sx={{ width: `${pct(tier.onTrack)}%`, bgcolor: "var(--sla-ok)" }} />
-      </Box>
-
-      <Box sx={{ mt: 1, display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--sla-fg3)" }}>
-        <span>{tier.total} open tracked</span>
-        <span>{tier.cs} on CS Team side</span>
+      <Box sx={{ mt: 1.25, fontSize: 11, color: "var(--sla-fg3)" }}>
+        <span>{row?.open ?? 0} open</span>
       </Box>
     </Box>
   );

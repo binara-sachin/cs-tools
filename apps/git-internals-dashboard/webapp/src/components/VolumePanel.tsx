@@ -15,16 +15,11 @@
 // under the License.
 
 import { Box } from "@mui/material";
-import type { VolumeProject } from "@api/types";
+import type { PriorityTier, VolumeEntry } from "@api/types";
+import { productLabel } from "@lib/filters";
+import { tierLabel } from "@lib/palette";
 
 const MONO = "var(--font-mono)";
-
-const PRIOS = [
-  { code: "P1", color: "var(--sla-p1)" },
-  { code: "P2", color: "var(--sla-p2)" },
-  { code: "P3", color: "var(--sla-p3)" },
-  { code: "P4", color: "var(--sla-p4)" },
-] as const;
 
 /** Formats a week-start date ("YYYY-MM-DD") as a short "Mon D" label, UTC. */
 function weekLabel(iso: string): string {
@@ -36,13 +31,17 @@ function weekLabel(iso: string): string {
 }
 
 interface VolumePanelProps {
-  item: VolumeProject;
+  item: VolumeEntry;
+  /** The API's ordered tier list; bars stack in this order, then "no priority". */
+  tiers: PriorityTier[];
+  colorOf: (priority: string | null) => string;
   maxWeek: number; // shared across panels for a comparable y-scale
   onFilter: () => void;
 }
 
-/** One project's 12-week new-issue volume bar chart, by priority. */
-export function VolumePanel({ item, maxWeek, onFilter }: VolumePanelProps) {
+/** One product's 12-week new-issue volume bar chart, by priority. */
+export function VolumePanel({ item, tiers, colorOf, maxWeek, onFilter }: VolumePanelProps) {
+  const stack: (string | null)[] = [...tiers.map((t) => t.priority), null];
   const max = Math.max(1, maxWeek);
   const yTicks = [max, Math.round(max / 2), 0];
 
@@ -53,9 +52,9 @@ export function VolumePanel({ item, maxWeek, onFilter }: VolumePanelProps) {
           component="button"
           type="button"
           onClick={onFilter}
-          sx={{ fontSize: 13, fontWeight: 600, transition: "color 0.15s", background: "none", border: "none", cursor: "pointer", p: 0, "&:hover": { color: "var(--sla-cs)" } }}
+          sx={{ fontSize: 13, fontWeight: 600, transition: "color 0.15s", background: "none", border: "none", cursor: "pointer", p: 0, "&:hover": { color: "var(--sla-primary)" } }}
         >
-          {item.name}
+          {productLabel(item)}
         </Box>
         <Box component="span" sx={{ fontSize: 11.5, color: "var(--sla-fg3)", fontFamily: MONO }}>
           {item.total} total
@@ -77,14 +76,14 @@ export function VolumePanel({ item, maxWeek, onFilter }: VolumePanelProps) {
                 title={`Week of ${weekLabel(w.weekStart)} · ${w.total} created`}
                 sx={{ display: "flex", height: "100%", flex: 1, flexDirection: "column-reverse", overflow: "hidden", borderTopLeftRadius: "3px", borderTopRightRadius: "3px" }}
               >
-                {PRIOS.map((p) => {
-                  const n = w.byPriority[p.code];
+                {stack.map((priority) => {
+                  const n = w.byPriority.find((b) => b.priority === priority)?.n ?? 0;
                   if (n <= 0) return null;
                   return (
                     <Box
-                      key={p.code}
-                      title={`${p.code} · ${n} created`}
-                      sx={{ height: `${(n / max) * 100}%`, bgcolor: p.color }}
+                      key={priority ?? "none"}
+                      title={`${tierLabel(priority)} · ${n} created`}
+                      sx={{ height: `${(n / max) * 100}%`, bgcolor: colorOf(priority) }}
                     />
                   );
                 })}

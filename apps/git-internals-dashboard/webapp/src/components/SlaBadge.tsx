@@ -15,16 +15,16 @@
 // under the License.
 
 import { Chip } from "@mui/material";
-import { SLA_BADGE_SX, SLA_STATE_LABEL } from "@lib/sla";
-import type { SlaState } from "@api/types";
+import { badgeSx, bucketLabel } from "@lib/sla";
+import type { SlaClock } from "@api/types";
 
-/** A colored chip for an SLA state, or an em dash for no state. */
-export function SlaBadge({ state }: { state: SlaState | null | undefined }) {
-  if (!state) return <span style={{ color: "var(--sla-fg3)" }}>—</span>;
-  const sx = SLA_BADGE_SX[state];
+/** A colored chip for a clock's SLA bucket, or an em dash for none. */
+export function SlaBadge({ bucket, clock }: { bucket: string | null | undefined; clock: SlaClock }) {
+  if (!bucket) return <span style={{ color: "var(--sla-fg3)" }}>—</span>;
+  const sx = badgeSx(bucket);
   return (
     <Chip
-      label={SLA_STATE_LABEL[state]}
+      label={bucketLabel(bucket, clock)}
       variant="outlined"
       size="small"
       sx={{ fontWeight: 500, borderColor: sx.borderColor, backgroundColor: sx.backgroundColor, color: sx.color }}

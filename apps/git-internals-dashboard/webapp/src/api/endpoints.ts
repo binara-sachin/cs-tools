@@ -14,37 +14,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// One typed function per endpoint. Routes live at the root (no /api
-// prefix); a sync run is triggered via POST /sync/runs.
+// One typed function per route of the CSM Product Dashboard API. Repeatable
+// parameters are sent as repeated keys (see qs).
 import { qs, request } from "./client";
-import type {
-  GlobalFilters,
-  IssueDetail,
-  IssueFilters,
-  IssueListResponse,
-  Overview,
-  SyncStatus,
-  SyncSummary,
-  Taxonomy,
-  Timeseries,
-} from "./types";
+import type { ItemFilters, ItemsResponse, Overview, OverviewFilters, Timeseries, TimeseriesParams } from "./types";
 
 export const api = {
-  listIssues: (filters: IssueFilters = {}) =>
-    request<IssueListResponse>(`/issues${qs(filters as Record<string, string | number | string[] | undefined>)}`),
+  getOverview: (filters: OverviewFilters = {}) => request<Overview>(`/product-dashboard/overview${qs({ ...filters })}`),
 
-  getIssue: (id: number) => request<IssueDetail>(`/issues/${id}`),
+  getTimeseries: (params: TimeseriesParams = {}) =>
+    request<Timeseries>(`/product-dashboard/timeseries${qs({ ...params })}`),
 
-  getTimeseries: (
-    params: { days?: number; repo?: string; groupBy?: string; metric?: string; abtTeam?: string } = {},
-  ) => request<Timeseries>(`/metrics/timeseries${qs(params as Record<string, string | number | undefined>)}`),
-
-  getOverview: (params: GlobalFilters = {}) =>
-    request<Overview>(`/metrics/overview${qs(params as Record<string, string | number | undefined>)}`),
-
-  getTaxonomy: () => request<Taxonomy>(`/taxonomy`),
-
-  getSyncStatus: () => request<SyncStatus>(`/sync/status`),
-
-  postSyncRuns: () => request<SyncSummary>(`/sync/runs`, { method: "POST" }),
+  listItems: (filters: ItemFilters = {}) => request<ItemsResponse>(`/product-dashboard/items${qs({ ...filters })}`),
 };

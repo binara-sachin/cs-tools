@@ -15,37 +15,30 @@
 // under the License.
 
 import { Box } from "@mui/material";
-import type { Overview, MatrixRow } from "@api/types";
+import type { ByPriorityRow, PriorityTier, SlaBucket, SlaClock, SlaCounts } from "@api/types";
+import { priorityFilterValue } from "@lib/filters";
+import { tierLabel } from "@lib/palette";
+import { bucketLabel } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
 
-// CSS-var references (theme-following, like every other accent in the app) —
-// safe here because these only ever feed a plain `bgcolor`, never rgba() math.
-const P_ACCENT: Record<string, string> = {
-  P1: "var(--sla-p1)",
-  P2: "var(--sla-p2)",
-  P3: "var(--sla-p3)",
-  P4: "var(--sla-p4)",
-};
+// column bucket -> hex color. Literal hex (not a CSS var) is required here:
+// `rgba()` below parses it for the heat-map alpha blend, which `var(--sla-*)`
+// strings can't do. Kept in sync with the AcrylicPurpleTheme values in
+// theme/global.css (error/warning/success/disabled text). The first
+// RUNNING_COL_COUNT columns are those whose clock is running, the group this
+// widget borders and titles below; the paused column (waiting on the other side,
+// clock stopped) sits outside that group, separated by a gutter, in a
+// neutral colour.
+const COLS: { bucket: Extract<SlaBucket, "violated" | "atRisk" | "onTrack" | "paused">; hex: string }[] = [
+  { bucket: "violated", hex: "#d32f2f" },
+  { bucket: "atRisk", hex: "#ed6c02" },
+  { bucket: "onTrack", hex: "#2e7d32" },
+  { bucket: "paused", hex: "#8a8f98" },
+];
 
-// column key -> { label, drill bucket, hex color }. Literal hex (not a CSS
-// var) is required here: `rgba()` below parses it for the heat-map alpha
-// blend, which `var(--sla-*)` strings can't do. Kept in sync with the
-// AcrylicPurpleTheme values in theme/global.css (error/warning/success/primary).
-// The first PRODUCT_SIDE_COL_COUNT columns are the mutually exclusive
-// "On product team side" group this widget borders and titles below; `cs`
-// sits outside that group, separated by a gutter.
-const COLS = [
-  { key: "violated", label: "Violated", bucket: "violated", hex: "#d32f2f" },
-  { key: "atRisk", label: "At risk", bucket: "at_risk", hex: "#ed6c02" },
-  { key: "onTrack", label: "On track", bucket: "on_track", hex: "#2e7d32" },
-  { key: "cs", label: "CS Team side", bucket: "cs", hex: "#646cff" },
-] as const;
-
-const PRODUCT_SIDE_COL_COUNT = 3;
-
-type ColKey = (typeof COLS)[number]["key"];
+const RUNNING_COL_COUNT = 3;
 
 /** Converts a "#rrggbb" hex color plus alpha into an `rgba(...)` string. */
 function rgba(hex: string, a: number): string {
@@ -61,23 +54,23 @@ function rgba(hex: string, a: number): string {
 //   2      product group inner pad (left)   ─┐
 //   3–5    violated / at risk / on track     │ bordered group
 //   6      product group inner pad (right)  ─┘
-//   7      CS side
+//   7      paused
 //   8      total
 //
 // The two pad tracks give the tiles breathing room inside the border (pad +
-// column gap); the CS column sits right after, one ordinary column-gap clear
+// column gap); the paused column sits right after, one ordinary column-gap clear
 // of the border. Using real tracks instead of negative margins keeps every
 // distance deterministic and lets clicks on the tiles work unaffected.
 // ---------------------------------------------------------------------------
 const GAP_PX = 6;
 const GROUP_PAD_PX = 2; // + GAP_PX = 8px between border and tiles on every side
-const BADGE_WIDTH_PX = 64;
-const LABEL_TRACK_PX = 70; // badge + 6px extra space before the group
+const BADGE_WIDTH_PX = 88;
+const LABEL_TRACK_PX = 94; // badge + 6px extra space before the group
 
 const GRID_COLUMNS = [
   `${LABEL_TRACK_PX}px`,
   `${GROUP_PAD_PX}px`,
-  `repeat(${PRODUCT_SIDE_COL_COUNT}, minmax(0, 1fr))`,
+  `repeat(${RUNNING_COL_COUNT}, minmax(0, 1fr))`,
   `${GROUP_PAD_PX}px`,
   "minmax(0, 1fr)",
   "58px",
@@ -87,12 +80,12 @@ const LABEL_COL = 1;
 const GROUP_COL_START = 2; // left pad track
 const GROUP_COL_END = 7; // exclusive: line after the right pad track
 const FIRST_PRODUCT_COL = 3;
-const CS_COL = 7;
+const PAUSED_COL = 7;
 const TOTAL_COL = 8;
 
 /** Grid column for the i-th entry of COLS. */
 function colFor(i: number): number {
-  return i < PRODUCT_SIDE_COL_COUNT ? FIRST_PRODUCT_COL + i : CS_COL + (i - PRODUCT_SIDE_COL_COUNT);
+  return i < RUNNING_COL_COUNT ? FIRST_PRODUCT_COL + i : PAUSED_COL + (i - RUNNING_COL_COUNT);
 }
 
 // Grid rows, referenced explicitly (rather than left to auto-flow) so the
@@ -102,26 +95,55 @@ function colFor(i: number): number {
 const TITLE_ROW = 1;
 const HEADER_ROW = 2;
 
-// Border matches the "On Product Team Side" title's own color (at reduced
+// Border matches the "Clock running" title's own color (at reduced
 // opacity, so the outline reads as subtle rather than a hard rule), so the
 // label and the outline it captions read as one visual unit.
 const GROUP_BORDER = "1px solid color-mix(in srgb, var(--sla-fg3) 25%, transparent)";
 const GROUP_FILL = "color-mix(in srgb, var(--sla-fg3) 4%, transparent)";
 
 interface MatrixProps {
-  matrix: Overview["matrix"];
-  onDrill: (bucket: string, priority?: string) => void;
+  tiers: PriorityTier[];
+  rows: ByPriorityRow[];
+  clock: SlaClock;
+  /** A tier's colour, from its position in the API's tier list. */
+  colorOf: (priority: string | null) => string;
+  /** No bucket drills to every open item of the row; no priority drills across all rows. */
+  onDrill: (bucket?: SlaBucket, priority?: string) => void;
 }
 
-/** Priority × outcome heat-map grid, each cell drillable into its filtered issue list. */
-export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
-  // Per-column max across the priority rows drives the heat-map intensity.
-  const colMax: Record<ColKey, number> = { violated: 1, atRisk: 1, onTrack: 1, cs: 1 };
-  for (const c of COLS) {
-    colMax[c.key] = Math.max(1, ...matrix.rows.map((r) => r.cells[c.key]));
-  }
+interface MatrixRowData {
+  key: string;
+  priority: string | null;
+  counts: SlaCounts | undefined;
+  open: number;
+}
 
-  const allRow = HEADER_ROW + 1 + matrix.rows.length;
+const COUNT_KEYS = ["violated", "atRisk", "onTrack", "paused"] as const;
+
+/** Priority × SLA bucket heat-map grid for one clock, each cell drillable into its filtered item list. */
+export function PriorityStateMatrix({ tiers, rows, clock, colorOf, onDrill }: MatrixProps) {
+  // One row per tier in the API's order, then "No priority"; a row the API
+  // returned no counts for shows zeros.
+  const byPriority = new Map(rows.map((r): [string | null, ByPriorityRow] => [r.priority, r]));
+  const data: MatrixRowData[] = [...tiers.map((t) => t.priority), null].map((priority) => {
+    const r = byPriority.get(priority);
+    return { key: priorityFilterValue(priority), priority, counts: r?.sla[clock], open: r?.open ?? 0 };
+  });
+  const cell = (r: MatrixRowData, bucket: (typeof COUNT_KEYS)[number]) => r.counts?.[bucket] ?? 0;
+
+  const totals = Object.fromEntries(COUNT_KEYS.map((k) => [k, data.reduce((sum, r) => sum + cell(r, k), 0)])) as Record<
+    (typeof COUNT_KEYS)[number],
+    number
+  >;
+  const grandTotal = data.reduce((sum, r) => sum + r.open, 0);
+
+  // Per-column max across the priority rows drives the heat-map intensity.
+  const colMax = Object.fromEntries(COLS.map((c) => [c.bucket, Math.max(1, ...data.map((r) => cell(r, c.bucket)))])) as Record<
+    (typeof COUNT_KEYS)[number],
+    number
+  >;
+
+  const allRow = HEADER_ROW + 1 + data.length;
   const padRow = allRow + 1;
 
   return (
@@ -130,7 +152,7 @@ export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
         Priority × SLA state
       </Box>
       <Box sx={{ mb: 2, mt: 0.25, fontSize: 12.5, color: "var(--sla-fg3)" }}>
-        Where the load sits. Darker cell = more issues.
+        Where the load sits, on the {clock} clock. Darker cell = more issues.
       </Box>
 
       <Box
@@ -142,7 +164,7 @@ export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
           gridTemplateRows: `repeat(${allRow}, auto) ${GROUP_PAD_PX}px`,
         }}
       >
-        {/* Border + faint fill around the product-side trio (violated / at
+        {/* Border + faint fill around the running-clock trio (violated / at
             risk / on track). `alignSelf: stretch` is essential: the grid
             centers items vertically, and an empty box that isn't stretched
             collapses to a zero-height line through the middle row. Purely
@@ -161,10 +183,10 @@ export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
           }}
         />
 
-        {/* product-side group title */}
+        {/* running-clock group title */}
         <Box
           sx={{
-            gridColumn: `${FIRST_PRODUCT_COL} / ${FIRST_PRODUCT_COL + PRODUCT_SIDE_COL_COUNT}`,
+            gridColumn: `${FIRST_PRODUCT_COL} / ${FIRST_PRODUCT_COL + RUNNING_COL_COUNT}`,
             gridRow: TITLE_ROW,
             pt: "8px",
             textAlign: "center",
@@ -174,32 +196,41 @@ export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
             color: "var(--sla-fg3)",
           }}
         >
-          On Product Team Side
+          Clock running
         </Box>
 
         {/* header row */}
         {COLS.map((c, i) => (
-          <Box key={c.key} sx={{ gridColumn: colFor(i), gridRow: HEADER_ROW, textAlign: "center", fontSize: 10.5, fontWeight: 600, lineHeight: 1.2, color: "var(--sla-fg3)" }}>
-            {c.label}
+          <Box key={c.bucket} sx={{ gridColumn: colFor(i), gridRow: HEADER_ROW, textAlign: "center", fontSize: 10.5, fontWeight: 600, lineHeight: 1.2, color: "var(--sla-fg3)" }}>
+            {bucketLabel(c.bucket, clock)}
           </Box>
         ))}
         <Box sx={{ gridColumn: TOTAL_COL, gridRow: HEADER_ROW, textAlign: "center", fontSize: 10.5, fontWeight: 600, lineHeight: 1.2, color: "var(--sla-fg2)" }}>Total</Box>
 
         {/* priority rows */}
-        {matrix.rows.map((row, i) => (
-          <Row key={row.key} row={row} colMax={colMax} onDrill={onDrill} gridRow={HEADER_ROW + 1 + i} />
+        {data.map((row, i) => (
+          <Row
+            key={row.key}
+            row={row}
+            clock={clock}
+            color={colorOf(row.priority)}
+            colMax={colMax}
+            onDrill={onDrill}
+            gridRow={HEADER_ROW + 1 + i}
+          />
         ))}
 
         {/* All row */}
         <Box sx={{ gridColumn: LABEL_COL, gridRow: allRow, width: BADGE_WIDTH_PX, justifySelf: "start", pt: 0.5, textAlign: "center", fontSize: 10.5, fontWeight: 600, lineHeight: 1, color: "var(--sla-fg3)" }}>All</Box>
         {COLS.map((c, i) => {
-          const n = matrix.totals[c.key];
+          const n = totals[c.bucket];
           return (
             <Box
-              key={c.key}
+              key={c.bucket}
               component="button"
               type="button"
               onClick={() => onDrill(c.bucket)}
+              aria-label={`All ${bucketLabel(c.bucket, clock).toLowerCase()}`}
               sx={{
                 gridColumn: colFor(i),
                 gridRow: allRow,
@@ -224,10 +255,11 @@ export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
         <Box
           component="button"
           type="button"
-          onClick={() => onDrill("tracked")}
+          onClick={() => onDrill()}
+          aria-label="All open"
           sx={{ gridColumn: TOTAL_COL, gridRow: allRow, pt: 0.5, textAlign: "center", lineHeight: 1, color: "var(--sla-fg)", transition: "opacity 0.15s", fontFamily: MONO, fontSize: 14, fontWeight: 600, background: "none", border: "none", cursor: "pointer", "&:hover": { opacity: 0.6 } }}
         >
-          {matrix.grandTotal}
+          {grandTotal}
         </Box>
       </Box>
     </Box>
@@ -237,35 +269,61 @@ export function PriorityStateMatrix({ matrix, onDrill }: MatrixProps) {
 /** One priority tier's row of heat-mapped, drillable outcome cells. */
 function Row({
   row,
+  clock,
+  color,
   colMax,
   onDrill,
   gridRow,
 }: {
-  row: MatrixRow;
-  colMax: Record<ColKey, number>;
-  onDrill: (bucket: string, priority?: string) => void;
+  row: MatrixRowData;
+  clock: SlaClock;
+  color: string;
+  colMax: Record<(typeof COUNT_KEYS)[number], number>;
+  onDrill: (bucket?: SlaBucket, priority?: string) => void;
   gridRow: number;
 }) {
-  const accent = P_ACCENT[row.code] ?? "var(--sla-no-sla)";
+  const label = tierLabel(row.priority);
   return (
     <>
       {/* White text is a deliberate exception: the badge's background
-          rotates across 4 accent hues (one per priority), and no single
-          Oxygen UI contrastText token covers all 4 — contrast is weakest on
-          the P4/grey tile. See --sla-contrast-text for the single-hue case
-          (used elsewhere) where a real token does apply. */}
-      <Box component="span" sx={{ gridColumn: LABEL_COL, gridRow, width: BADGE_WIDTH_PX, justifySelf: "start", borderRadius: "6px", py: 0.75, textAlign: "center", fontSize: 12, fontWeight: 700, lineHeight: 1, color: "#fff", fontFamily: MONO, bgcolor: accent }}>
-        {row.code}
+          rotates through the tier palette, and no single Oxygen UI
+          contrastText token covers every hue. A neutral (no priority or
+          past-the-palette) tile has the weakest contrast. */}
+      <Box
+        component="span"
+        title={label}
+        sx={{
+          gridColumn: LABEL_COL,
+          gridRow,
+          width: BADGE_WIDTH_PX,
+          justifySelf: "start",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+          borderRadius: "6px",
+          px: 0.5,
+          py: 0.75,
+          textAlign: "center",
+          fontSize: 12,
+          fontWeight: 700,
+          lineHeight: 1,
+          color: "#fff",
+          fontFamily: MONO,
+          bgcolor: color,
+        }}
+      >
+        {label}
       </Box>
       {COLS.map((c, i) => {
-        const n = row.cells[c.key];
-        const a = n > 0 ? 0.1 + 0.55 * (n / colMax[c.key]) : 0;
+        const n = row.counts?.[c.bucket] ?? 0;
+        const a = n > 0 ? 0.1 + 0.55 * (n / colMax[c.bucket]) : 0;
         return (
           <Box
-            key={c.key}
+            key={c.bucket}
             component="button"
             type="button"
             onClick={() => onDrill(c.bucket, row.key)}
+            aria-label={`${label} ${bucketLabel(c.bucket, clock).toLowerCase()}`}
             sx={{
               gridColumn: colFor(i),
               gridRow,
@@ -291,10 +349,11 @@ function Row({
       <Box
         component="button"
         type="button"
-        onClick={() => onDrill("tracked", row.key)}
+        onClick={() => onDrill(undefined, row.key)}
+        aria-label={`${label} open`}
         sx={{ gridColumn: TOTAL_COL, gridRow, textAlign: "center", lineHeight: 1, color: "var(--sla-fg)", transition: "opacity 0.15s", fontFamily: MONO, fontSize: 15, fontWeight: 600, background: "none", border: "none", cursor: "pointer", "&:hover": { opacity: 0.6 } }}
       >
-        {row.total}
+        {row.open}
       </Box>
     </>
   );

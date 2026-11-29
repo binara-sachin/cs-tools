@@ -75,7 +75,7 @@ function SignInRedirect(): JSX.Element {
 //
 // The wiring itself happens directly in the render body, not only in a
 // useEffect: `children` (AppShell and its data-fetching descendants —
-// useOverview, useSyncStatus, useTaxonomy, ...) renders right after this
+// useOverview, useItems, ...) renders right after this
 // component returns, in the same commit, and their useQuery hooks fetch
 // from *their own* mount effects. Effects fire child-first, parent-last
 // within a commit, so wiring only in this component's effect would still

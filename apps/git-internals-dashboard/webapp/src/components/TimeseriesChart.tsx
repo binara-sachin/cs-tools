@@ -18,96 +18,50 @@ import { useState } from "react";
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine } from "recharts";
 import { Box } from "@mui/material";
 import { useTimeseries } from "@api/hooks";
+import type { SlaClock, TimeseriesMetric } from "@api/types";
 import { ErrorState } from "@components/ErrorState";
+import { Segmented } from "@components/Segmented";
 import { errorMessage } from "@lib/apiError";
+import { SLA_CLOCK_LABEL } from "@lib/sla";
 import { acrylicSurfaceSx } from "@lib/surfaces";
 
 const MONO = "var(--font-mono)";
 
-const P_CODE: Record<string, string> = {
-  "Critical(P1)": "P1",
-  "High(P2)": "P2",
-  "Medium(P3)": "P3",
-  "Low(P4)": "P4",
-};
-const CODE_COLOR: Record<string, string> = {
-  P1: "var(--sla-p1)",
-  P2: "var(--sla-p2)",
-  P3: "var(--sla-p3)",
-  P4: "var(--sla-p4)",
-};
-/** Maps a series key (a priority label) to its short "P1".."P4" code. */
-const codeOf = (key: string) => P_CODE[key] ?? key;
-/** Maps a series key to its accent color, falling back for an unrecognized tier. */
-const colorOf = (key: string) => CODE_COLOR[codeOf(key)] ?? "var(--sla-fg2)";
-
-type Metric = "violated" | "at_risk" | "total";
-const METRICS: { value: Metric; label: string }[] = [
+const METRICS: { value: TimeseriesMetric; label: string }[] = [
   { value: "violated", label: "Violated" },
-  { value: "at_risk", label: "At risk" },
-  { value: "total", label: "All" },
+  { value: "atRisk", label: "At risk" },
+  { value: "open", label: "All" },
 ];
 const WINDOWS = [30, 60, 90] as const;
 
-const TITLE: Record<Metric, string> = {
+const TITLE: Record<TimeseriesMetric, string> = {
   violated: "Violated",
-  at_risk: "At risk",
-  total: "Total cases",
+  atRisk: "At risk",
+  open: "Open issues",
 };
 
 interface TimeseriesChartProps {
-  repo?: string;
-  abtTeam?: string;
+  products?: string[];
+  clock: SlaClock;
+  /** A series' colour by its key (a tier), from the tier's position in the API's tier list. */
+  colorOf: (priority: string | null) => string;
   activePriority?: string;
   onPriorityFilter: (priority: string) => void;
 }
 
-/** A small pill-shaped single-select control (metric/window pickers above the chart). */
-function Segmented<T extends string | number>({
-  options,
-  value,
-  onChange,
-}: {
-  options: { value: T; label: string }[];
-  value: T;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <Box sx={{ display: "flex", overflow: "hidden", borderRadius: "9px", border: "1px solid var(--sla-border)" }}>
-      {options.map((o, i) => {
-        const active = o.value === value;
-        return (
-          <Box
-            key={String(o.value)}
-            component="button"
-            type="button"
-            onClick={() => onChange(o.value)}
-            sx={{
-              px: 1.5,
-              py: 0.75,
-              fontSize: 12,
-              fontWeight: 600,
-              border: "none",
-              cursor: "pointer",
-              borderLeft: i > 0 ? "1px solid var(--sla-border)" : "none",
-              bgcolor: active ? "var(--sla-primary)" : "var(--sla-card)",
-              color: active ? "var(--sla-contrast-text)" : "var(--sla-fg2)",
-            }}
-          >
-            {o.label}
-          </Box>
-        );
-      })}
-    </Box>
-  );
-}
-
 /** Per-priority SLA metric line chart, with metric/window toggles and a clickable legend. */
-export function TimeseriesChart({ repo, abtTeam, activePriority, onPriorityFilter }: TimeseriesChartProps) {
-  const [metric, setMetric] = useState<Metric>("violated");
+export function TimeseriesChart({ products, clock, colorOf, activePriority, onPriorityFilter }: TimeseriesChartProps) {
+  const [metric, setMetric] = useState<TimeseriesMetric>("violated");
   const [days, setDays] = useState<number>(30);
 
-  const { data, isLoading, isError, error, refetch } = useTimeseries({ repo, abtTeam, metric, days, groupBy: "priority" });
+  // The open count has no clock; the API takes one only for the SLA metrics.
+  const { data, isLoading, isPlaceholderData, isError, error, refetch } = useTimeseries({
+    products,
+    metric,
+    days,
+    groupBy: "priority",
+    clock: metric === "open" ? undefined : clock,
+  });
 
   const chartData =
     data?.dates.map((date, i) => {
@@ -126,7 +80,7 @@ export function TimeseriesChart({ repo, abtTeam, activePriority, onPriorityFilte
     <Box sx={{ ...acrylicSurfaceSx, display: "flex", flexDirection: "column", borderRadius: "16px", border: "1px solid var(--sla-border)", px: "22px", py: 2.5, boxShadow: "0 1px 2px rgba(17,24,39,.04)" }}>
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "flex-start", justifyContent: "space-between", gap: 1.5 }}>
         <Box component="h2" sx={{ m: 0, fontSize: 15, fontWeight: 600, lineHeight: 1.2, letterSpacing: "-0.01em" }}>
-          {TITLE[metric]} over time, by priority
+          {TITLE[metric]} over time, by priority{metric === "open" ? "" : ` · ${SLA_CLOCK_LABEL[clock]} SLA`}
         </Box>
         <Box sx={{ display: "flex", gap: 1 }}>
           <Segmented options={METRICS} value={metric} onChange={(v) => setMetric(v)} />
@@ -134,7 +88,8 @@ export function TimeseriesChart({ repo, abtTeam, activePriority, onPriorityFilte
         </Box>
       </Box>
 
-      <Box sx={{ mt: 2, height: 188 }}>
+      {/* Dimmed while the previous selection's lines are held as placeholder data, so they are not read as current under the new title. */}
+      <Box aria-busy={isPlaceholderData} sx={{ mt: 2, height: 188, opacity: isPlaceholderData ? 0.4 : 1, transition: "opacity 0.15s" }}>
         {isError && !data ? (
           <Box sx={{ display: "flex", height: "100%", alignItems: "center", justifyContent: "center" }}>
             <ErrorState compact message={errorMessage(error, "Failed to load the chart")} onRetry={() => void refetch()} />
@@ -185,7 +140,7 @@ export function TimeseriesChart({ repo, abtTeam, activePriority, onPriorityFilte
                     key={s.key}
                     type="monotone"
                     dataKey={s.key}
-                    name={codeOf(s.key)}
+                    name={s.label}
                     stroke={colorOf(s.key)}
                     strokeWidth={s.key === activePriority ? 3 : 2}
                     strokeOpacity={focused ? 1 : 0.13}
@@ -210,10 +165,11 @@ export function TimeseriesChart({ repo, abtTeam, activePriority, onPriorityFilte
                 component="button"
                 type="button"
                 onClick={() => onPriorityFilter(activePriority === s.key ? "" : s.key)}
+                aria-label={`Trend series ${s.label}`}
                 sx={{ display: "flex", alignItems: "center", gap: 0.75, fontSize: 12, color: "var(--sla-fg2)", transition: "opacity 0.15s", opacity: dim ? 0.4 : 1, background: "none", border: "none", cursor: "pointer", p: 0 }}
               >
                 <Box component="span" sx={{ height: 3, width: 16, borderRadius: "2px", bgcolor: color }} />
-                {codeOf(s.key)}{" "}
+                {s.label}{" "}
                 <Box component="b" sx={{ fontWeight: 600, fontFamily: MONO, color }}>
                   {last(s.key)}
                 </Box>

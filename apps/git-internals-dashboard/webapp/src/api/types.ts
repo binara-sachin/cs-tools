@@ -14,137 +14,99 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Wire types for the backend API's request/response shapes. Fields and
-// query params use camelCase (e.g. `slaState`, not `sla_state`).
+// Wire types of the CSM Product Dashboard API
+// (integrations/csm-integration-service/product-dashboard.openapi.yaml).
+// Fields and query params use camelCase. Priority tiers are data, never an
+// enumeration: every priority is an open string.
 import type { IssueSortField, IssueSortOrder } from "./issueSort";
 
-export type SlaState = "NO_SLA" | "OK" | "AT_RISK" | "VIOLATED" | "TERMINAL";
+export type SlaClock = "acknowledgement" | "resolution";
 
-export interface Sla {
-  budgetHours: number | null;
-  consumedHours: number | null;
-  remainingHours: number | null;
-  pctConsumed: number | null;
-  slaState: SlaState | null;
-  slaRunning: boolean | null;
-}
+/** One value per SLA clock; neither clock is primary. */
+export type ByClock<T> = Record<SlaClock, T>;
 
-// PRIVACY: rows carry title, ABT team, and opened-by (a @wso2.com address),
-// but no labels, assignees, or event actors.
-export interface IssueRow {
-  id: number;
-  number: number | null;
-  state: string | null;
-  url: string | null;
-  repo: string | null;
-  priority: string | null;
-  currentStatus: string | null;
-  githubCreatedAt: string | null;
-  githubUpdatedAt: string | null;
-  sla: Sla | null;
-  title: string | null;
-  abtTeam: string | null;
-  openedBy: string | null;
-}
+export type SlaBucket = "violated" | "atRisk" | "onTrack" | "paused" | "finished" | "none";
 
-export interface StatusEvent {
-  id: number;
-  previousStatus: string | null;
-  status: string | null;
-  occurredAt: string;
-}
+/** `productSide`, `attention` and `untracked` take no clock. */
+export type ScopeBucket = "productSide" | "attention" | "untracked";
 
-export interface IssueDetail extends IssueRow {
-  events: StatusEvent[];
-}
+export type ItemBucket = SlaBucket | ScopeBucket;
 
-// GET /issues's response envelope.
-export interface IssueListResponse {
-  issues: IssueRow[];
-  total: number;
-  limit: number;
-  offset: number;
-  hasMore: boolean;
-}
+export type SlaCounts = Record<SlaBucket, number>;
 
-export interface OverviewHeroStat {
+export interface Stat {
   n: number;
   delta: number;
+  /** Sixteen counts, oldest first. */
   spark: number[];
 }
 
-export interface OverviewProject {
-  repoId: number;
-  name: string;
-  repo: string;
-  violated: number;
-  atRisk: number;
-  cs: number;
-  onTrack: number;
-  openTracked: number;
-  untracked: number;
+export interface ProductRef {
+  /** Null for a repository with no product. */
+  productName: string | null;
+  owner: string;
+  repository: string;
+}
+
+export interface PriorityTarget {
+  budgetSeconds: number;
+  schedule: string;
+}
+
+export interface PriorityTier {
+  priority: string;
+  /** Null when the tier has no such clock. */
+  acknowledgement: PriorityTarget | null;
+  resolution: PriorityTarget | null;
+}
+
+export interface StatusOption {
+  status: string;
+  waitsOn: string;
+}
+
+export interface ByProductRow extends ProductRef {
+  open: number;
+  sla: ByClock<SlaCounts>;
   worst: boolean;
-  allClear: boolean;
 }
 
-export interface OverviewPriority {
-  key: string;
-  code: "P1" | "P2" | "P3" | "P4";
-  label: string;
-  budgetHours: number;
-  violated: number;
-  atRisk: number;
-  cs: number;
-  onTrack: number;
-  total: number;
-}
-
-export interface MatrixRow {
-  key: string;
-  code: string;
-  cells: { violated: number; atRisk: number; onTrack: number; cs: number };
-  total: number;
+export interface ByPriorityRow {
+  /** Null for no priority. */
+  priority: string | null;
+  open: number;
+  sla: ByClock<SlaCounts>;
 }
 
 export interface VolumeWeek {
-  weekStart: string; // ISO "YYYY-MM-DD" (Monday, UTC)
+  weekStart: string; // "YYYY-MM-DD"
   total: number;
-  byPriority: { P1: number; P2: number; P3: number; P4: number };
+  byPriority: Array<{ priority: string | null; n: number }>;
 }
 
-export interface VolumeProject {
-  repoId: number;
-  name: string;
-  total: number; // sum of the 12 weeks
+export interface VolumeEntry extends ProductRef {
+  total: number;
   weeks: VolumeWeek[];
 }
 
-export interface UnknownStatus {
-  status: string;
-  occurrenceCount: number;
-  firstSeenAt: string;
-  lastSeenAt: string;
-}
-
 export interface Overview {
-  refreshedAt: string;
-  filters: { repo: string | null; priority: string | null; abtTeam: string | null };
-  abtTeams: string[];
+  generatedOn: string;
+  lastSyncedOn: string | null;
+  filters: { products: string[]; priorities: string[] };
+  options: {
+    products: ProductRef[];
+    priorities: PriorityTier[];
+    statuses: StatusOption[];
+  };
   hero: {
-    violated: OverviewHeroStat;
-    atRisk: OverviewHeroStat;
-    cs: { n: number; byStatus: Array<{ status: string; n: number }> };
-    productSide: OverviewHeroStat;
+    violated: ByClock<Stat>;
+    atRisk: ByClock<Stat>;
+    productSide: Stat;
   };
-  projects: OverviewProject[];
-  priorities: OverviewPriority[];
-  matrix: {
-    rows: MatrixRow[];
-    totals: { violated: number; atRisk: number; onTrack: number; cs: number };
-    grandTotal: number;
-  };
-  volume: VolumeProject[];
-  unknownStatuses: UnknownStatus[];
+  open: number;
+  byProduct: ByProductRow[];
+  byPriority: ByPriorityRow[];
+  volume: VolumeEntry[];
 }
 
 export interface TimeseriesSeries {
@@ -153,84 +115,92 @@ export interface TimeseriesSeries {
   points: number[];
 }
 
+export type TimeseriesMetric = "violated" | "atRisk" | "open";
+
 export interface Timeseries {
-  window: number;
-  metric: "violated" | "at_risk" | "total";
-  groupBy: "priority" | "none";
+  days: number;
+  metric: string;
+  groupBy: string;
+  /** Null when metric=open is asked without a clock. */
+  clock: string | null;
   dates: string[];
   series: TimeseriesSeries[];
 }
 
-export interface StatusDefRow {
-  name: string;
-  /** Label to show instead of `name` (equals `name` when none is configured). */
-  displayName: string;
-  category: string;
-  accruesSla: boolean;
-  isTerminal: boolean;
-  sortOrder: number;
-}
+export type SlaApiState = "NONE" | "OK" | "AT_RISK" | "PAUSED" | "MET" | "BREACHED";
 
-export interface Taxonomy {
-  statuses: StatusDefRow[];
-  csStatuses: string[];
-}
-
-export interface SyncStatus {
+export interface Sla {
+  state: SlaApiState;
+  budgetSeconds: number;
+  consumedSeconds: number;
+  remainingSeconds: number;
+  /** Elapsed share of the budget, 0 to 100 (may exceed 100). */
+  percentage: number;
   running: boolean;
-  /** Seconds until POST /sync/runs stops answering 429 (0 = allowed now). */
-  manualSyncCooldownRemainingSeconds: number;
-  repos: Array<{ repo: string; lastSyncedAt: string | null }>;
-  lastRun: {
-    kind: string | null;
-    status: string | null;
-    finishedAt: string | null;
-    issuesProcessed: number | null;
-    error: string | null;
-  } | null;
+  priority: string | null;
+  policyName: string | null;
+  schedule: string | null;
+  startOn: string | null;
+  endOn: string | null;
+  pausedSince: string | null;
 }
 
-export interface SyncRepoResult {
-  repo: string;
-  status: "success" | "error";
-  issuesProcessed: number;
-  eventsInserted: number;
-  error?: string;
+export interface ClockStanding {
+  bucket: SlaBucket;
+  sla: Sla;
 }
 
-export interface SyncSummary {
-  startedAt: string;
-  finishedAt: string;
-  repos: SyncRepoResult[];
+export interface Item {
+  id: string;
+  /** The work item number, e.g. PD0000123. */
+  number: string;
+  title: string;
+  productName: string | null;
+  owner: string;
+  repository: string;
+  issueNumber: number;
+  htmlUrl: string | null;
+  /** The discussion's effective state; an open set, not an enumeration. */
+  status: string;
+  boardStatusRaw: string | null;
+  waitsOn: string;
+  priority: string | null;
+  openedOn: string;
+  updatedOn: string | null;
+  acknowledgement: ClockStanding;
+  resolution: ClockStanding;
 }
 
-export type BucketKey =
-  | "all"
-  | "violated"
-  | "at_risk"
-  | "on_track"
-  | "cs"
-  | "product_side"
-  | "tracked"
-  | "untracked"
-  | "attention";
-export interface IssueFilters {
-  repo?: string[];
-  priority?: string[];
-  abtTeam?: string[];
-  state?: "OPEN" | "CLOSED";
-  slaState?: SlaState[];
-  status?: string[];
-  q?: string; // issue number (digits only)
-  limit?: number;
-  offset?: number;
-  bucket?: BucketKey;
+export interface ItemsResponse {
+  items: Item[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+/** Filters shared by the overview and timeseries reads. Each list is sent as repeated keys. */
+export interface OverviewFilters {
+  products?: string[];
+  priorities?: string[];
+}
+
+export interface ItemFilters extends OverviewFilters {
+  bucket?: ItemBucket;
+  clock?: SlaClock;
+  statuses?: string[];
+  acknowledgementBuckets?: SlaBucket[];
+  resolutionBuckets?: SlaBucket[];
+  q?: string;
   sort?: IssueSortField;
   order?: IssueSortOrder;
+  limit?: number;
+  offset?: number;
 }
 
-export interface GlobalFilters {
-  repo?: string;
-  priority?: string;
-  abtTeam?: string;
+export interface TimeseriesParams {
+  clock?: SlaClock;
+  days?: number;
+  metric?: TimeseriesMetric;
+  groupBy?: "priority" | "none";
+  products?: string[];
 }
