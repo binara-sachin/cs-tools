@@ -72,7 +72,7 @@ func TestCreateCaseGithubIssue_GitInternalsDialogFields(t *testing.T) {
 				t.Errorf("%s = %v, want %v", k, got[k], v)
 			}
 		}
-		got = forwarded(t, `{"title":"t","issueTypeLabel":"Type/Patch","businessUseCase":"use","relatedGitIssues":"https://github.com/o/r/issues/1"}`)
+		got = forwarded(t, `{"title":"t","issueTypeLabel":"Type/Feature","businessUseCase":"use","relatedGitIssues":"https://github.com/o/r/issues/1"}`)
 		if got["businessUseCase"] != "use" || got["relatedGitIssues"] != "https://github.com/o/r/issues/1" {
 			t.Errorf("forwarded = %s", gotBody)
 		}

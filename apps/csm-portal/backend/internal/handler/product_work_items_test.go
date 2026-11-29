@@ -66,7 +66,7 @@ func TestCreateCaseGithubIssue_GitInternalsForward(t *testing.T) {
 
 	t.Run("rebuilds the body and uses the header key", func(t *testing.T) {
 		calls = 0
-		w := post(on, `{"title":"  Crash  ","description":"It fails.","reason":"migration","updateLevel":"U1","publicIssueUrl":"https://x/y","regression":true,"hotFixRequired":true,"issueTypeLabel":"Type/Patch","priorityLevel":"Priority/High","onboardingInProgress":true,"repoOverride":{"owner":"a","repo":"b"},"unknownField":1}`,
+		w := post(on, `{"title":"  Crash  ","description":"It fails.","reason":"migration","updateLevel":"U1","publicIssueUrl":"https://x/y","regression":true,"hotFixRequired":true,"issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High","onboardingInProgress":true,"repoOverride":{"owner":"a","repo":"b"},"unknownField":1}`,
 			map[string]string{"Idempotency-Key": "my-key-1"})
 		assertStatus(t, w, http.StatusCreated)
 		if calls != 1 || gotCase != pwiCaseID {
@@ -76,7 +76,7 @@ func TestCreateCaseGithubIssue_GitInternalsForward(t *testing.T) {
 		if err := json.Unmarshal(gotBody, &got); err != nil {
 			t.Fatal(err)
 		}
-		want := map[string]any{"idempotencyKey": "my-key-1", "title": "Crash", "description": "It fails.", "reason": "migration", "updateLevel": "U1", "publicIssueUrl": "https://x/y", "regression": true, "hotFixRequired": true, "issueTypeLabel": "Type/Patch", "priorityLevel": "Priority/High", "onboardingInProgress": true}
+		want := map[string]any{"idempotencyKey": "my-key-1", "title": "Crash", "description": "It fails.", "reason": "migration", "updateLevel": "U1", "publicIssueUrl": "https://x/y", "regression": true, "hotFixRequired": true, "issueTypeLabel": "Type/Discussion", "priorityLevel": "Priority/High", "onboardingInProgress": true}
 		if len(got) != len(want) {
 			t.Errorf("forwarded body = %s", gotBody)
 		}
@@ -123,7 +123,7 @@ func TestCreateCaseGithubIssue_GitInternalsForward(t *testing.T) {
 			"reason":               `{"title":"t","description":"d","reason":"r2","updateLevel":"u","publicIssueUrl":"p","issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High"}`,
 			"updateLevel":          `{"title":"t","description":"d","reason":"r","updateLevel":"u2","publicIssueUrl":"p","issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High"}`,
 			"publicIssueUrl":       `{"title":"t","description":"d","reason":"r","updateLevel":"u","publicIssueUrl":"p2","issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High"}`,
-			"issueTypeLabel":       `{"title":"t","description":"d","reason":"r","updateLevel":"u","publicIssueUrl":"p","issueTypeLabel":"Type/Patch","priorityLevel":"Priority/High"}`,
+			"issueTypeLabel":       `{"title":"t","description":"d","reason":"r","updateLevel":"u","publicIssueUrl":"p","issueTypeLabel":"Type/Feature","priorityLevel":"Priority/High"}`,
 			"priorityLevel":        `{"title":"t","description":"d","reason":"r","updateLevel":"u","publicIssueUrl":"p","issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/Low"}`,
 			"regression":           `{"title":"t","description":"d","reason":"r","updateLevel":"u","publicIssueUrl":"p","issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High","regression":true}`,
 			"hotFixRequired":       `{"title":"t","description":"d","reason":"r","updateLevel":"u","publicIssueUrl":"p","issueTypeLabel":"Type/Discussion","priorityLevel":"Priority/High","hotFixRequired":true}`,
