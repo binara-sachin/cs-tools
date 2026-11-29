@@ -25,21 +25,26 @@ Git Internals Dashboard addresses this by reading SLA results that are already c
 - **Privacy-Conscious by Design**
   The API returns no case, customer, account, or opener data. See [Privacy](#privacy) below.
 - **Identity Integration**
-  The webapp authenticates via an OIDC-compatible identity provider (Asgardeo).
+  The app authenticates via an OIDC-compatible identity provider (Asgardeo).
 
 ## Project Structure
 
 ```bash
 .
-├── webapp                   # React + TypeScript SPA
-│   └── README.md             # Detailed webapp documentation
-└── README.md                 # You're here
+├── public                   # Static assets and config.js.example
+├── src                      # React + TypeScript source
+├── index.html
+├── vite.config.ts           # Vite config and import aliases
+├── eslint.config.js
+├── tsconfig*.json
+├── pnpm-workspace.yaml
+└── README.md                # You're here
 ```
 
 ## Architecture
 
 ```
-Browser (webapp SPA, signed in with Asgardeo)
+Browser (SPA, signed in with Asgardeo)
   │  Authorization: Bearer <access token>
   ▼
 Choreo gateway
@@ -58,26 +63,77 @@ CSM entity-service (SLA calculation)
 ### Frontend
 
 - **Framework**: React 19 + TypeScript (Vite)
-- **UI**: WSO2 Oxygen UI
+- **UI**: WSO2 Oxygen UI (`@wso2/oxygen-ui`, MUI-based)
+- **Routing**: react-router v7
 - **Data Layer**: TanStack Query
-- **Authentication**: Asgardeo (`@asgardeo/react`)
+- **Charts**: Recharts
+- **Authentication**: Asgardeo (`@asgardeo/react` + `@asgardeo/react-router`)
+- **Testing**: Vitest and React Testing Library
 
 ## Getting Started
 
 ### Prerequisites
 
 - Node.js 24 (LTS)
-- `pnpm` 10
+- `pnpm` 10.26.0 or later (`allowBuilds` in `pnpm-workspace.yaml` requires it)
+- The CSM Product Dashboard API reachable (a local `csm-integration-service`, or the Choreo gateway URL). The app has nothing to render without it.
 
-### Frontend Setup Guide
+### Installation
 
-- [Webapp](./webapp/README.md)
+Run these from `apps/git-internals-dashboard`:
 
-The `GID_BACKEND_BASE_URL` setting in `webapp/public/config.js` is the gateway URL of the CSM Product Dashboard API.
+```bash
+pnpm install
+cp public/config.js.example public/config.js
+```
+
+Edit `public/config.js`. At minimum, point `GID_BACKEND_BASE_URL` at the CSM Product Dashboard API (`http://localhost:8080` for local development). The Asgardeo keys only matter once you have a real Asgardeo SPA application to sign in against.
+
+### Development
+
+```bash
+pnpm dev     # :5173
+```
+
+### Build
+
+```bash
+pnpm build     # tsc -b && vite build, output to dist/
+pnpm preview   # serve the production build locally
+```
+
+### Lint and test
+
+```bash
+pnpm lint    # eslint .
+pnpm test    # vitest run
+```
+
+## Configuration
+
+Runtime config is read from `window.config`, set by `public/config.js` (git-ignored; never commit your real one). `src/config/windowConfig.ts` is the single typed accessor; nothing else in the app reads `window.config` directly.
+
+| Key | Description | Example |
+|-----|-------------|---------|
+| `GID_AUTH_BASE_URL` | OIDC IdP base URL for the configured Asgardeo organization | `https://api.asgardeo.io/t/<org>` |
+| `GID_AUTH_CLIENT_ID` | OAuth2 client id (SPA/PKCE, no client secret) | `<client-id>` |
+| `GID_AUTH_SIGN_IN_REDIRECT_URL` | Sign-in callback URL | `http://localhost:5173` |
+| `GID_AUTH_SIGN_OUT_REDIRECT_URL` | Sign-out callback URL | `http://localhost:5173` |
+| `GID_AUTH_SCOPES` | OIDC scopes, space-separated; `email` is required for the user menu's email display | `openid profile email` |
+| `GID_BACKEND_BASE_URL` | Choreo gateway URL of the CSM Product Dashboard API, no trailing path | `http://localhost:8080` |
+| `GID_LOG_LEVEL` | Reserved for future console log gating | `ERROR` |
+
+### Import aliases
+
+Use the `@`-prefixed aliases (`@api`, `@components`, `@config`, `@features`, `@lib`, `@layouts`, `@theme`) instead of relative imports beyond one level. They are defined in `vite.config.ts` and mirrored in `tsconfig.app.json`.
+
+## Deploying
+
+Hosted as a Web Application (no `.choreo/component.yaml` here; the app is a static bundle). Buildpack React, build command `pnpm install && pnpm build`, output directory `dist`, Node 24. `config.js` is supplied per-environment via a config-mount at `/config.js`, the same mechanism `public/config.js` fills locally, so the built bundle itself never changes between environments.
 
 ## Privacy
 
-The three routes return aggregate figures and per-item SLA data for product discussions. They return no case, customer, account, or opener data, and the webapp stores nothing beyond what it receives from them.
+The three routes return aggregate figures and per-item SLA data for product discussions. They return no case, customer, account, or opener data, and the app stores nothing beyond what it receives from them.
 
 ## Reporting Issues
 

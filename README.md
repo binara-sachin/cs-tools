@@ -68,11 +68,7 @@ See the [Customer Portal README](./apps/customer-portal/README.md) for full setu
 
 ### Git Internals Dashboard (`apps/git-internals-dashboard/`)
 
-An SLA dashboard for product team leads over the internal GitHub issues that CS raises as product discussions. It reads the CSM Product Dashboard API and has no backend of its own.
-
-| Component | Description |
-|-----------|-------------|
-| `webapp` | React SPA showing Acknowledgement SLA and Resolution SLA results from the CSM Product Dashboard API |
+An SLA dashboard for product team leads over the internal GitHub issues that CS raises as product discussions. It is a React single-page app that shows Acknowledgement SLA and Resolution SLA results from the CSM Product Dashboard API, and has no backend of its own.
 
 See the [Git Internals Dashboard README](./apps/git-internals-dashboard/README.md) for full setup and usage documentation.
 
