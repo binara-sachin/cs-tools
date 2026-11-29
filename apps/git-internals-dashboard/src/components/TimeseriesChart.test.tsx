@@ -92,11 +92,10 @@ describe("TimeseriesChart", () => {
     expect(screen.getByRole("heading", { name: "Trend" })).toBeInTheDocument();
   });
 
-  it("styles the clock toggle lighter than the metric toggle: an outlined active option, not a solid fill", () => {
+  it("styles the clock toggle the same as the metric toggle: a solid primary fill on the active option", () => {
     renderChart();
     const clockActive = within(screen.getByRole("group", { name: "Trend SLA clock" })).getByRole("button", { name: "Resolution" });
-    expect(declaredStyle(clockActive)).not.toContain("background-color:var(--sla-primary)");
-    expect(declaredStyle(clockActive)).toContain("box-shadow");
+    expect(declaredStyle(clockActive)).toContain("background-color:var(--sla-primary)");
     expect(declaredStyle(metric("Violated"))).toContain("background-color:var(--sla-primary)");
   });
 

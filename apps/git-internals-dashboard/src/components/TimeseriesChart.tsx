@@ -91,7 +91,6 @@ export function TimeseriesChart({ products, clock, onClockChange, colorOf, activ
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
           <Segmented
             ariaLabel="Trend SLA clock"
-            variant="outline"
             options={CLOCK_OPTIONS}
             value={clock}
             onChange={onClockChange}

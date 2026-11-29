@@ -24,12 +24,10 @@ interface SegmentedProps<T extends string | number> {
   /** Disables every option; `title` then says why. */
   disabled?: boolean;
   title?: string;
-  /** "outline" is the lighter secondary style: an outlined, tinted active option instead of a solid fill. */
-  variant?: "solid" | "outline";
 }
 
 /** A small pill-shaped single-select control (clock, metric and window pickers). */
-export function Segmented<T extends string | number>({ options, value, onChange, ariaLabel, disabled = false, title, variant = "solid" }: SegmentedProps<T>) {
+export function Segmented<T extends string | number>({ options, value, onChange, ariaLabel, disabled = false, title }: SegmentedProps<T>) {
   return (
     <Box
       role="group"
@@ -55,14 +53,8 @@ export function Segmented<T extends string | number>({ options, value, onChange,
               border: "none",
               cursor: disabled ? "not-allowed" : "pointer",
               borderLeft: i > 0 ? "1px solid var(--sla-border)" : "none",
-              ...(variant === "solid"
-                ? { bgcolor: active ? "var(--sla-primary)" : "var(--sla-card)", color: active ? "var(--sla-contrast-text)" : "var(--sla-fg2)" }
-                : {
-                    fontWeight: 500,
-                    bgcolor: active ? "color-mix(in srgb, var(--sla-primary) 12%, transparent)" : "transparent",
-                    color: active ? "var(--sla-fg)" : "var(--sla-fg2)",
-                    boxShadow: active ? "inset 0 0 0 1px var(--sla-primary)" : "none",
-                  }),
+              bgcolor: active ? "var(--sla-primary)" : "var(--sla-card)",
+              color: active ? "var(--sla-contrast-text)" : "var(--sla-fg2)",
             }}
           >
             {o.label}
