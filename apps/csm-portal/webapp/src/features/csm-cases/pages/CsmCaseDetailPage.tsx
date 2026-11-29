@@ -3185,6 +3185,32 @@ export default function CsmCaseDetailPage(): JSX.Element {
             onRemove={isClosed || !canWrite ? undefined : (t) => onRemoveTag(t.id)}
             removingId={removeTag.isPending ? removeTag.variables : null}
           />
+          {/* Announcements never had watchers (they had no Watchers tab either). */}
+          {!isAnnouncement && (
+          <Box ref={watchersCardRef} id="case-watchers" tabIndex={-1} sx={{ outline: "none" }}>
+            <WatchersWidget
+              entityKind="case"
+              watchers={c.watchers}
+              showCount
+              onReplace={canWrite ? onReplaceWatchers : undefined}
+              isSaving={patchCase.isPending}
+              onRefresh={() => void refetchCaseDetail()}
+              isRefreshing={isFetchingCaseDetail}
+              refreshedAt={caseDetailUpdatedAt}
+              currentUserId={currentUser?.id}
+              // The account manager / technical owner are also auto-added to a
+              // case's watch list, but that data isn't on this response (see
+              // detailFromBeCase's account-ref comment) — only the assignee
+              // check is expressible without a new fetch, so Unfollow stays
+              // available to an AM/TO watcher until that's plumbed through.
+              autoWatchingReason={
+                c.assigneeIsMe
+                  ? "You're on this case's watch list as its assigned engineer."
+                  : undefined
+              }
+            />
+          </Box>
+          )}
         </Box>
       )}
 
@@ -3213,32 +3239,6 @@ export default function CsmCaseDetailPage(): JSX.Element {
               isClosed ? "This case is closed — it's read-only." : undefined
             }
           />
-          {/* Announcements never had watchers (they had no Watchers tab either). */}
-          {!isAnnouncement && (
-          <Box ref={watchersCardRef} id="case-watchers" tabIndex={-1} sx={{ outline: "none" }}>
-            <WatchersWidget
-              entityKind="case"
-              watchers={c.watchers}
-              showCount
-              onReplace={canWrite ? onReplaceWatchers : undefined}
-              isSaving={patchCase.isPending}
-              onRefresh={() => void refetchCaseDetail()}
-              isRefreshing={isFetchingCaseDetail}
-              refreshedAt={caseDetailUpdatedAt}
-              currentUserId={currentUser?.id}
-              // The account manager / technical owner are also auto-added to a
-              // case's watch list, but that data isn't on this response (see
-              // detailFromBeCase's account-ref comment) — only the assignee
-              // check is expressible without a new fetch, so Unfollow stays
-              // available to an AM/TO watcher until that's plumbed through.
-              autoWatchingReason={
-                c.assigneeIsMe
-                  ? "You're on this case's watch list as its assigned engineer."
-                  : undefined
-              }
-            />
-          </Box>
-          )}
         </Box>
       )}
 
