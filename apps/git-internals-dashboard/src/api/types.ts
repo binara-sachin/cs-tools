@@ -91,7 +91,6 @@ export interface VolumeEntry extends ProductRef {
 
 export interface Overview {
   generatedOn: string;
-  lastSyncedOn: string | null;
   filters: { products: string[]; priorities: string[] };
   options: {
     products: ProductRef[];

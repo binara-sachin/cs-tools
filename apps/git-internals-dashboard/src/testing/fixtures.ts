@@ -57,7 +57,6 @@ export function makeOverview(names: string[]): Overview {
   ];
   return {
     generatedOn: "2026-01-02T00:00:00Z",
-    lastSyncedOn: "2026-01-01T23:00:00Z",
     filters: { products: [], priorities: [] },
     options: {
       products: [
