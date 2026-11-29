@@ -284,7 +284,9 @@ func TestSLAEngineCharacterisation_PolicyClassification(t *testing.T) {
 		{"escalation marker", []string{"escalation_severity=1"}, false, false},
 		{"business_service plus an escalation marker is neither", []string{"business_service=abc^source_table=x"}, false, false},
 		{"active_escalation alone", []string{"active_escalation.state=101"}, false, false},
-		{"category= alone is neither", []string{"category=x"}, false, false},
+		// Upstream c8ae39583: a category clause marks an incident policy (the decoded
+		// "Cloud Incident - High Priority" row, migration 0293).
+		{"category= alone is an incident policy", []string{"category=x"}, false, true},
 		{"empty", []string{""}, false, false},
 		{"no columns", nil, false, false},
 	}
