@@ -13595,12 +13595,9 @@ clause is untouched. The ServiceNow service cannot ask upstream to omit it, so i
 
 ## Product discussions (internal GitHub issues raised from a case)
 
-Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0310, 0311 and 100030): an
+Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0310, 0311, 0312, 100030 and 100031): an
 issue in a product team's internal repository, raised from a support case. **Thin mirror: no GitHub content is stored** (no
-issue body, no comment; the title and metadata only). The paragraphs below were written for the earlier full mirror: where one
-says the body or a comment is stored, mirrored or reconciled, it is stale (the inbound side now follows the rules in the
-next two bullets; the portal write path, the detail read and the asset proxy are converted by later tasks). An
-issue in a product team's internal repository, raised from a support case. Tables:
+issue body, no comment; the title and metadata only). Tables:
 `product_discussion` (extension), `github_issue_link` (the GitHub side, one row per GitHub-backed
 work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one active per (issue, case) pair since 0311, so an issue can affect many cases),
 `work_item_status_event` (status history, `dedupe_key` unique),
@@ -13736,7 +13733,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   `changes.field_value.project_number` (the payload carries it) is the `board_project_number` of a
   `product_repo_mapping` row for the link's repository (and the payload's organisation is the link's owner):
   raw name -> `board_status_map` (OTHER when unknown), `board_status_*` and `board_item_id` (the numeric item id)
-  on the link, and an event (source WEBHOOK, dedupe key = delivery id, `occurred_at` = the item's `updated_at`,
+  on the link, and an event (source WEBHOOK, dedupe key = delivery id, `occurred_on` = the item's `updated_at`,
   from = the link's previous board status); an older move is kept as history without moving the link. Item
   `created` carries no project number, so it records the item only for a project node id a Status edit already
   taught this process (in-memory cache); the Status edit records the item id anyway. `InsertStatusEvent`
@@ -13874,7 +13871,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     gets its footer case attached (source `BACKFILL`) unless it already has a link row to that case, active or not;
     it never removes or replaces links. The case's account and project are copied onto the work item only when the
     issue had no active link.
-- **Write-back** (migration 0309 `github_command`, RLS 100031; `service/product_discussion_write.go`,
+- **Write-back** (migration 0311 `github_command`, RLS 100030; `service/product_discussion_write.go`,
   `service/product_discussion_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
   `POST /product-work-items/{id}/comments` (`{body}`, 1-60000 chars), `/board-status` (`{status: WAITING_ON_PRODUCT_TEAM}`),
   `/close`, `/reopen` and `/commands/{commandId}/retry` queue the portal's actions on an issue (comment, board move
@@ -14014,7 +14011,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   after a create (once the request is COMPLETED), a link and an unlink, a webhook state change, deleted or transferred
   delivery, and every reconcile visit, under a per-case advisory lock, and never fails the
   request. **It only removes an `s_dip` it added itself**: the add is recorded in `case_tag_automation` (migration
-  0308, internal-only RLS 100030, excluded from the audit log) and every attachment must have `created_by` =
+  0311, internal-only RLS 100030, excluded from the audit log) and every attachment must have `created_by` =
   `product-discussion-case-tags`; a tag a person added (before, or re-added after removing the system's) is never removed.
   A case with no product-discussion link is never touched; `patch` is never removed. Each automatic change writes a work
   note. Tags go through `CaseService.AddCaseTagAs` / `RemoveCaseTagAs` (the latter is `RemoveCaseTag` with an explicit
