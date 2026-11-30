@@ -318,12 +318,12 @@ describe("CaseProductDiscussionsTab", () => {
       expect(within(header).getByRole("button", { name: /change state/i })).toBeInTheDocument();
     });
 
-    it("on a closed discussion the composer is replaced by a box with Re-open and Raise follow-up, which opens the dialog with the prefill", async () => {
+    it("on a closed discussion the composer is replaced by a box with Raise follow-up, which opens the dialog with the prefill", async () => {
       const closedGithub = { ...summary().github, state: "CLOSED" };
       mockApi([summary({ github: closedGithub })], { github: closedGithub });
       renderTab();
       const raise = await screen.findByRole("button", { name: /Open follow-up discussion/ });
-      expect(screen.getByRole("button", { name: /Re-open/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Re-open/ })).toBeNull();
       fireEvent.click(raise);
       const probe = await screen.findByTestId("raise-probe");
       expect(probe).toHaveAttribute("data-case-id", "case-1");

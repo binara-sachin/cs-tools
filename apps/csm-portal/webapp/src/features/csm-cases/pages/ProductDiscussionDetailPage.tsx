@@ -167,7 +167,7 @@ export default function ProductDiscussionDetailPage(): JSX.Element {
   const followUpDisabledReason = !canWrite
     ? "You have read-only access."
     : followUpCase
-      ? raiseProductDiscussionDisabledReason(followUpCase)
+      ? raiseProductDiscussionDisabledReason(followUpCase, { gitInternals: true })
       : followUpCasePending
         ? "Loading the case…"
         : "The case could not be loaded.";

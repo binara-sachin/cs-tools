@@ -78,6 +78,11 @@ function OpenDialog({
       error={error}
       createdIssue={result}
       initialValues={initialValues}
+      confirmDetails={{
+        account: c.customerContext?.accountName || c.customer,
+        product: c.productCatalogueName || c.productContext?.product || c.product,
+        productVersion: c.productContext?.version,
+      }}
       defaultUpdateLevel={c.productContext.updateLevel}
       defaultMigration={isMigrationEngagement(c)}
       showRepoField={isCloudSupportSubscription(caseProject?.subscriptionType)}

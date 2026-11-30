@@ -27,7 +27,6 @@ import {
   ListItemText,
   Menu,
   MenuItem,
-  TextField,
   Tooltip,
   Typography,
 } from "@wso2/oxygen-ui";
@@ -36,7 +35,6 @@ import {
   ChevronDown,
   Clock,
   MessageSquarePlus,
-  RotateCcw,
 } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
 import { MarkdownCommentInput } from "@features/csm-cases/components/MarkdownCommentInput";
@@ -47,7 +45,6 @@ import {
   useProductDiscussionActionContext,
   useProductDiscussionActionState,
   type ProductDiscussionActionContext,
-  type ProductDiscussionActionState,
 } from "@features/csm-cases/components/productDiscussionActionState";
 import type {
   ProductGitHubCommand,
@@ -59,7 +56,7 @@ import { usePortalAccess } from "@context/current-user/usePortalAccess";
 const MAX_COMMENT_CHARS = 60000;
 
 export const PRODUCT_DISCUSSION_CLOSED_REASON =
-  "This discussion is closed. Re-open it to continue the conversation.";
+  "This discussion is closed.";
 
 const LINK_LOST_DETAIL: Record<string, string> = {
   INACCESSIBLE: "access was lost",
@@ -141,19 +138,6 @@ export function ProductDiscussionComposer({
         </Typography>
         {closed && actions && (
           <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: 1 }}>
-            <Tooltip title={actions.reopenDisabledReason ?? ""}>
-              <span>
-                <Button
-                  size="small"
-                  variant="outlined"
-                  disabled={!actions.canReopen || !!actions.reopenDisabledReason}
-                  onClick={actions.openReopen}
-                  sx={{ textTransform: "none" }}
-                >
-                  Re-open
-                </Button>
-              </span>
-            </Tooltip>
             {followUp && (
               <Tooltip title={followUp.disabledReason ?? ""}>
                 <span>
@@ -273,7 +257,6 @@ export function ProductDiscussionActionsProvider({
   return (
     <ProductDiscussionActionStateContext.Provider value={state}>
       {children}
-      <ProductDiscussionReopenDialog item={item} reopenDialog={state.reopenDialog} />
     </ProductDiscussionActionStateContext.Provider>
   );
 }
@@ -281,88 +264,7 @@ export function ProductDiscussionActionsProvider({
 const STATE_ACTION_ICON = {
   move: <Clock size={16} />,
   close: <CheckCircle size={16} />,
-  reopen: <RotateCcw size={16} />,
 };
-
-function ReopenDialogContent({
-  item,
-  reopenDialog,
-}: {
-  item: ProductDiscussionDetail;
-  reopenDialog: ProductDiscussionActionState["reopenDialog"];
-}): JSX.Element {
-  const [reason, setReason] = useState("");
-  const length = Array.from(reason.trim()).length;
-  const over = length > MAX_COMMENT_CHARS;
-  const canSubmit = length > 0 && !over && !reopenDialog.pending;
-  return (
-    <>
-      <DialogTitle id="reopen-product-discussion-title">Re-open discussion</DialogTitle>
-      <DialogContent sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
-        <Typography variant="body2">
-          Re-open {item.github.owner}/{item.github.repository}#{item.github.issueNumber} on GitHub.
-        </Typography>
-        <TextField
-          label="Reason"
-          required
-          multiline
-          minRows={3}
-          autoFocus
-          fullWidth
-          value={reason}
-          onChange={(e) => setReason(e.target.value)}
-          disabled={reopenDialog.pending}
-          error={over}
-          helperText="Your reason is posted as a comment on the GitHub issue."
-        />
-        <Typography
-          variant="caption"
-          color={over ? "error" : "text.secondary"}
-          sx={{ alignSelf: "flex-end", mt: -1.5 }}
-        >
-          {length} / {MAX_COMMENT_CHARS}
-        </Typography>
-        {reopenDialog.error && <Alert severity="error">{reopenDialog.error}</Alert>}
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={reopenDialog.onCancel} disabled={reopenDialog.pending} sx={{ textTransform: "none" }}>
-          Cancel
-        </Button>
-        <Button
-          variant="contained"
-          disabled={!canSubmit}
-          onClick={() => reopenDialog.onConfirm(reason)}
-          sx={{ textTransform: "none" }}
-        >
-          Re-open
-        </Button>
-      </DialogActions>
-    </>
-  );
-}
-
-/** Asks for the mandatory reason of a re-open. Rendered by the provider, so
- * the menu entry and the composer's button open the same dialog. */
-function ProductDiscussionReopenDialog({
-  item,
-  reopenDialog,
-}: {
-  item: ProductDiscussionDetail;
-  reopenDialog: ProductDiscussionActionState["reopenDialog"];
-}): JSX.Element {
-  return (
-    <Dialog
-      open={reopenDialog.open}
-      onClose={reopenDialog.onCancel}
-      fullWidth
-      maxWidth="sm"
-      aria-labelledby="reopen-product-discussion-title"
-    >
-      {/* Mounted per opening, so the typed reason resets. */}
-      {reopenDialog.open && <ReopenDialogContent item={item} reopenDialog={reopenDialog} />}
-    </Dialog>
-  );
-}
 
 /** "Change state" dropdown, styled like the case's: "Waiting on Product Team"
  * and "Close" (which opens a confirmation). A disabled item says why. Renders
@@ -532,7 +434,6 @@ export function ProductDiscussionActionStatus(): JSX.Element | null {
   const {
     movePending,
     closePending,
-    reopenPending,
     showAwaiting,
     moveFailed,
     closeFailed,
@@ -542,7 +443,6 @@ export function ProductDiscussionActionStatus(): JSX.Element | null {
   if (
     !movePending &&
     !closePending &&
-    !reopenPending &&
     !showAwaiting &&
     !moveFailed &&
     !closeFailed &&
@@ -561,11 +461,6 @@ export function ProductDiscussionActionStatus(): JSX.Element | null {
       {closePending && (
         <Typography variant="body2" color="text.secondary">
           Close pending
-        </Typography>
-      )}
-      {reopenPending && (
-        <Typography variant="body2" color="text.secondary">
-          Re-open pending
         </Typography>
       )}
       {showAwaiting && (

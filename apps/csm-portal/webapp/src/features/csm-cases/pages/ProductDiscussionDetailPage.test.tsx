@@ -169,7 +169,7 @@ describe("ProductDiscussionDetailPage", () => {
     accessMock.mockReturnValue({ canWrite: true });
     postMock.mockResolvedValue({ slas: [], total: 0 });
     caseDetailMock.mockReset();
-    caseDetailMock.mockReturnValue({ data: { state: "open" }, isPending: false });
+    caseDetailMock.mockReturnValue({ data: { state: "work_in_progress", workState: "ongoing" }, isPending: false });
   });
 
   it("shows a loading skeleton first", () => {
@@ -901,7 +901,7 @@ describe("ProductDiscussionDetailPage", () => {
       renderPage();
       await screen.findByText("Login fails");
       expect(
-        screen.getByText("This discussion is closed. Re-open it to continue the conversation."),
+        screen.getByText("This discussion is closed."),
       ).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: OPEN_COMPOSER })).toBeNull();
     });

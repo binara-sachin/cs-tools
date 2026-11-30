@@ -17,7 +17,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import {
   useCloseProductDiscussion,
-  useReopenProductDiscussion,
   useMoveProductDiscussionToProductTeam,
 } from "@features/csm-cases/api/useProductDiscussionActions";
 import type {
@@ -46,9 +45,9 @@ function hasPending(item: ProductDiscussionDetail, kind: ProductGitHubCommand["k
   return (item.commands ?? []).some((c) => c.kind === kind && c.status === "PENDING");
 }
 
-function pendingSetState(item: ProductDiscussionDetail, reopen: boolean): boolean {
+function pendingCloseState(item: ProductDiscussionDetail): boolean {
   return (item.commands ?? []).some(
-    (c) => c.kind === "SET_STATE" && c.status === "PENDING" && (c.targetState === "OPEN") === reopen,
+    (c) => c.kind === "SET_STATE" && c.status === "PENDING" && c.targetState !== "OPEN",
   );
 }
 
@@ -107,7 +106,7 @@ export function useComposedKey(): {
 /** One entry of the "Change state" menu. `disabledReason` is set exactly when
  * the entry cannot be used right now. */
 export interface ProductDiscussionStateAction {
-  key: "move" | "close" | "reopen";
+  key: "move" | "close";
   label: string;
   disabledReason: string | null;
   run: () => void;
@@ -121,7 +120,6 @@ export interface ProductDiscussionActionState {
   busy: boolean;
   movePending: boolean;
   closePending: boolean;
-  reopenPending: boolean;
   showAwaiting: boolean;
   moveFailed: ProductGitHubCommand | undefined;
   closeFailed: ProductGitHubCommand | undefined;
@@ -129,17 +127,7 @@ export interface ProductDiscussionActionState {
   moveCancelled: ProductGitHubCommand | undefined;
   closeCancelled: ProductGitHubCommand | undefined;
   dismissCancelled: (commandId: string) => void;
-  canReopen: boolean;
-  reopenDisabledReason: string | null;
-  openReopen: () => void;
   followUp: { onRaise: () => void; disabledReason: string | null } | null;
-  reopenDialog: {
-    open: boolean;
-    pending: boolean;
-    error: string | null;
-    onCancel: () => void;
-    onConfirm: (reason: string) => void;
-  };
   retry: (commandId: string) => void;
   confirm: {
     open: boolean;
@@ -168,18 +156,13 @@ export function useProductDiscussionActionState(
   const close = useCloseProductDiscussion(item.id);
   const moveKey = useComposedKey();
   const closeKey = useComposedKey();
-  const reopen = useReopenProductDiscussion(item.id);
-  const reopenKey = useComposedKey();
-  const [reopenOpen, setReopenOpen] = useState(false);
-  const [reopenError, setReopenError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<string[]>([]);
 
   const active = item.linkState === "ACTIVE";
   const movePending = hasPending(item, "SET_BOARD_STATUS");
-  // One state command per issue: any pending or awaiting SET_STATE blocks both Close and Re-open.
-  const closePending = pendingSetState(item, false);
-  const reopenPending = pendingSetState(item, true);
-  const statePending = closePending || reopenPending;
+  // One state command per issue: any pending or awaiting SET_STATE blocks Close.
+  const closePending = pendingCloseState(item);
+  const statePending = closePending;
   const moveAwaiting = awaiting(item, "SET_BOARD_STATUS", now);
   const stateAwaiting = awaiting(item, "SET_STATE", now);
   const moveFailed = lastFailed(item, "SET_BOARD_STATUS");
@@ -190,14 +173,12 @@ export function useProductDiscussionActionState(
   };
   const moveCancelled = shownCancelled("SET_BOARD_STATUS");
   const closeCancelled = shownCancelled("SET_STATE");
-  const busy = move.isPending || close.isPending || reopen.isPending || ctx.retrying;
+  const busy = move.isPending || close.isPending || ctx.retrying;
 
   const canMove =
     canWrite && active && item.boardStatus === "WAITING_ON_CS" && !movePending && !moveAwaiting;
   const canClose =
     canWrite && active && item.github.state === "OPEN" && !statePending && !stateAwaiting;
-  const canReopen =
-    canWrite && active && item.github.state === "CLOSED" && !statePending && !stateAwaiting;
 
   // Re-render when the "waiting for GitHub" window ends, so the entry returns
   // if the webhook never came (polling has stopped by then).
@@ -215,18 +196,6 @@ export function useProductDiscussionActionState(
 
   // Forget a stale confirmation once Close is no longer available.
   if (confirmOpen && !canClose) setConfirmOpen(false);
-  // The re-open dialog stays up through a refused request (its error is shown
-  // inside it); it goes once the issue is no longer closed or the link is lost.
-  if (reopenOpen && (!active || item.github.state !== "CLOSED")) setReopenOpen(false);
-  // When the dialog went away on its own with a refusal showing, surface the
-  // message on the page instead (an effect: it updates the parent's state).
-  const { setActionError } = ctx;
-  useEffect(() => {
-    if (!reopenOpen && reopenError) {
-      setActionError(reopenError);
-    }
-  }, [reopenOpen, reopenError, setActionError]);
-
   const doMove = (): void => {
     ctx.setActionError(null);
     move.mutate(
@@ -258,29 +227,6 @@ export function useProductDiscussionActionState(
     );
   };
 
-  const openReopen = (): void => {
-    reopenKey.clear();
-    setReopenError(null);
-    setReopenOpen(true);
-  };
-  const doReopen = (reason: string): void => {
-    const trimmed = reason.trim();
-    setReopenError(null);
-    reopen.mutate(
-      { reason: trimmed, idempotencyKey: reopenKey.keyFor(trimmed) },
-      {
-        onSuccess: () => {
-          reopenKey.clear();
-          setReopenOpen(false);
-        },
-        onError: (e) => {
-          if (requestWasRefused(e)) reopenKey.clear();
-          setReopenError(e.message);
-        },
-      },
-    );
-  };
-
   const moveReason = !active
     ? "The GitHub link is no longer active"
     : movePending
@@ -299,14 +245,6 @@ export function useProductDiscussionActionState(
         : stateAwaiting
           ? "Waiting for GitHub"
           : null;
-  const reopenReason = !active
-    ? "The GitHub link is no longer active"
-    : statePending
-      ? "A state change is already pending"
-      : stateAwaiting
-        ? "Waiting for GitHub"
-        : null;
-
   // One request at a time: while one is in flight both items say so, and the
   // menu button itself stays enabled so focus never lands on a disabled button.
   const busyReason = busy ? "Another change is in progress" : null;
@@ -317,52 +255,31 @@ export function useProductDiscussionActionState(
     movePending,
     closePending,
     showAwaiting: moveAwaiting || stateAwaiting,
-    reopenPending,
     moveFailed,
     closeFailed,
     moveCancelled,
     closeCancelled,
     dismissCancelled: (commandId) => setDismissed((d) => (d.includes(commandId) ? d : [...d, commandId])),
     retry: ctx.retry,
-    canReopen,
-    reopenDisabledReason: canReopen ? busyReason : reopenReason,
-    openReopen,
     followUp: ctx.followUp ?? null,
-    reopenDialog: {
-      open: reopenOpen && active && item.github.state === "CLOSED",
-      pending: reopen.isPending,
-      error: reopenError,
-      onCancel: () => {
-        if (reopen.isPending) return;
-        setReopenOpen(false);
-        setReopenError(null);
-      },
-      onConfirm: doReopen,
-    },
+    // A closed discussion offers no state change (a follow-up is raised instead).
     actions:
       item.github.state === "CLOSED"
-        ? [
-            {
-              key: "reopen",
-              label: "Re-open",
-              disabledReason: canReopen ? busyReason : reopenReason,
-              run: openReopen,
-            },
-          ]
+        ? []
         : [
-      {
-        key: "move",
-        label: "Waiting on Product Team",
-        disabledReason: canMove ? busyReason : moveReason,
-        run: doMove,
-      },
-      {
-        key: "close",
-        label: "Close",
-        disabledReason: canClose ? busyReason : closeReason,
-        run: () => setConfirmOpen(true),
-      },
-    ],
+            {
+              key: "move",
+              label: "Waiting on Product Team",
+              disabledReason: canMove ? busyReason : moveReason,
+              run: doMove,
+            },
+            {
+              key: "close",
+              label: "Close",
+              disabledReason: canClose ? busyReason : closeReason,
+              run: () => setConfirmOpen(true),
+            },
+          ],
     confirm: {
       open: confirmOpen && canClose,
       pending: close.isPending,

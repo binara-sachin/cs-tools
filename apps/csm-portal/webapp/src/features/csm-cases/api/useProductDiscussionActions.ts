@@ -134,27 +134,6 @@ export function useCloseProductDiscussion(
   });
 }
 
-export function useReopenProductDiscussion(
-  workItemId: string,
-): UseMutationResult<ProductCommandResponse, Error, { reason: string; idempotencyKey?: string }> {
-  const api = useBackendApi();
-  const refresh = useRefreshAfterAction(workItemId);
-  const merge = useMergeIntoDetail(workItemId);
-  return useMutation({
-    mutationFn: ({ reason, idempotencyKey }) =>
-      api.post<{ reason: string }, ProductCommandResponse>(
-        path(workItemId, "/reopen"),
-        { reason },
-        keyHeaders(idempotencyKey),
-      ),
-    onSuccess: (res) => {
-      merge(null, res.command);
-      refresh();
-    },
-    onError: refresh,
-  });
-}
-
 export function useRetryProductDiscussionCommand(
   workItemId: string,
 ): UseMutationResult<ProductCommandResponse, Error, { commandId: string }> {

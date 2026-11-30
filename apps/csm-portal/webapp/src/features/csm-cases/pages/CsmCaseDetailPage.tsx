@@ -849,6 +849,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
   const productWorkItems = useCaseProductWorkItems(isAnnouncement ? undefined : data?.id);
   const serverManagesIssueTags =
     productWorkItems.isSuccess && productWorkItems.data != null;
+  const gitInternalsOn = productWorkItems.isSuccess && productWorkItems.data != null;
   // "Link existing discussion…" is offered only while the feature is on for this case.
   const productDiscussionsFeatureOn = serverManagesIssueTags && canWrite;
   // The Product discussions tab is hidden once it is known to be unavailable: an
@@ -2745,6 +2746,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
           >
             <CaseActionBar
               caseDetail={c}
+              gitInternals={gitInternalsOn}
               onAction={onAction}
               closeBlockedReason={closeBlockedReason}
               isPending={patchCase.isPending && !isAcknowledging}
@@ -3338,7 +3340,7 @@ export default function CsmCaseDetailPage(): JSX.Element {
                 ? "You have read-only access."
                 : null
           }
-          raiseDisabledReason={raiseProductDiscussionDisabledReason(c)}
+          raiseDisabledReason={raiseProductDiscussionDisabledReason(c, { gitInternals: gitInternalsOn })}
           onRaise={() => setGithubIssueOpen(true)}
         />
       )}

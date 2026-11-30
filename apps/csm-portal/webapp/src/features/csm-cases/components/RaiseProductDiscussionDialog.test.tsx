@@ -129,4 +129,26 @@ describe("raiseProductDiscussionDisabledReason", () => {
   it.each(["open", "work_in_progress", "waiting_on_wso2", "reopened"])("allows %s", (state) => {
     expect(raiseProductDiscussionDisabledReason({ state })).toBeNull();
   });
+
+  describe("with git internals on", () => {
+    const msg = "Product discussions can only be opened while the case is Work in progress (Ongoing).";
+    const on = { gitInternals: true };
+    it("still blocks a closed case as read-only", () => {
+      expect(raiseProductDiscussionDisabledReason({ state: "closed" }, on)).toBe(
+        "This case is closed — it's read-only.",
+      );
+    });
+    it("allows only Work in progress with an ongoing work state", () => {
+      expect(raiseProductDiscussionDisabledReason({ state: "work_in_progress", workState: "ongoing" }, on)).toBeNull();
+    });
+    it.each([
+      ["work_in_progress", "paused"],
+      ["work_in_progress", null],
+      ["open", "ongoing"],
+      ["waiting_on_wso2", "ongoing"],
+      ["reopened", undefined],
+    ])("blocks %s / %s", (state, workState) => {
+      expect(raiseProductDiscussionDisabledReason({ state, workState }, on)).toBe(msg);
+    });
+  });
 });

@@ -46,6 +46,7 @@ import {
 } from "@wso2/oxygen-ui";
 import { CheckCircle, GitHub } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
+import { Link as RouterLink } from "react-router";
 import { useDebouncedValue } from "@hooks/useDebouncedValue";
 import type {
   BeCreateCaseGithubIssuePayload,
@@ -202,6 +203,8 @@ export interface CreateGithubIssueDialogProps {
    * clicking "Open discussion…" again re-shows the previous attempt's error on
    * a confirm step for a payload that hasn't been submitted yet. */
   onOpenConfirm?: () => void;
+  /** Case details listed on the confirmation step (Account, Product, Product version). */
+  confirmDetails?: { account?: string; product?: string; productVersion?: string };
   /** Values to start with, for a follow-up raised from an earlier discussion. */
   initialValues?: {
     issueTypeLabel?: string;
@@ -260,6 +263,7 @@ export function CreateGithubIssueDialog({
   onClose,
   onSubmit,
   onOpenConfirm,
+  confirmDetails,
   initialValues,
 }: CreateGithubIssueDialogProps): JSX.Element {
   // The parent mounts this dialog only while it is open, so the initial values
@@ -947,7 +951,19 @@ export function CreateGithubIssueDialog({
               </Box>
             </DialogTitle>
             <DialogContent>
-              {createdIssue.issue?.url ? (
+              {createdIssue.workItem?.id ? (
+                <Typography variant="body2">
+                  Opened as{" "}
+                  <Link
+                    component={RouterLink}
+                    to={`/product-discussions/${encodeURIComponent(createdIssue.workItem.id)}`}
+                    onClick={resetAndClose}
+                  >
+                    {createdIssue.workItem.number || "the product discussion"}
+                  </Link>
+                  .
+                </Typography>
+              ) : createdIssue.issue?.url ? (
                 <Typography variant="body2">
                   Opened as{" "}
                   <Link href={createdIssue.issue.url} target="_blank" rel="noopener noreferrer">
@@ -974,11 +990,50 @@ export function CreateGithubIssueDialog({
             <DialogTitle>Open this product discussion?</DialogTitle>
             <DialogContent>
               <Typography variant="body2">
-                This opens a real GitHub issue in{" "}
+                This opens a GitHub issue in{" "}
                 {selectedRepoOption
                   ? `${selectedRepoOption.owner}/${selectedRepoOption.repo} (${selectedRepoOption.displayLabel})`
                   : "a WSO2 product repository, routed automatically by the case's product"}
                 . Make sure no sensitive information is included.
+              </Typography>
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: "max-content 1fr",
+                  columnGap: 2,
+                  rowGap: 0.5,
+                  mt: 2,
+                }}
+              >
+                {(
+                  [
+                    ["Account", confirmDetails?.account],
+                    ["Product", confirmDetails?.product],
+                    ["Product version", confirmDetails?.productVersion],
+                    [
+                      "Update level",
+                      confirmPayload?.updateLevel === FEATURE_UPDATE_LEVEL
+                        ? undefined
+                        : confirmPayload?.updateLevel,
+                    ],
+                    [
+                      "Repo",
+                      selectedRepoOption
+                        ? `${selectedRepoOption.owner}/${selectedRepoOption.repo}`
+                        : "Routed automatically by the case's product",
+                    ],
+                  ] as Array<[string, string | undefined]>
+                ).map(([label, value]) => (
+                  <Box key={label} sx={{ display: "contents" }}>
+                    <Typography variant="body2" color="text.secondary">
+                      {label}
+                    </Typography>
+                    <Typography variant="body2">{value?.trim() ? value : "—"}</Typography>
+                  </Box>
+                ))}
+              </Box>
+              <Typography variant="body2" sx={{ mt: 2 }}>
+                Check these details before you open the discussion.
               </Typography>
               {/* Errors surface here too, not just on the form step behind
                   this dialog — otherwise a failed submit leaves the user

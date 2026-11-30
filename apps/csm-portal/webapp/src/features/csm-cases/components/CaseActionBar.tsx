@@ -272,6 +272,7 @@ function buildSecondaryItems(
   caseDetail: CsmCaseDetail,
   isAdmin: boolean,
   showLinkGitIssue: boolean,
+  gitInternals: boolean,
 ): SecondaryItem[] {
   const items: SecondaryItem[] = [];
 
@@ -352,7 +353,7 @@ function buildSecondaryItems(
   const caseClosed = caseDetail.state === "closed";
 
   // Why raising a Git issue is blocked (closed, or a state SN's own gate rejects).
-  const gitIssueDisabledReason = raiseProductDiscussionDisabledReason(caseDetail);
+  const gitIssueDisabledReason = raiseProductDiscussionDisabledReason(caseDetail, { gitInternals });
 
   // Opposite shape to the git-issue gate above: "Request update" is only
   // meaningful while the ball is meant to be in the customer's court, so it's
@@ -482,6 +483,8 @@ function buildSecondaryItems(
 }
 
 interface CaseActionBarProps {
+  /** True when git internals is on for this case: product discussions open only in Work in progress (Ongoing). */
+  gitInternals?: boolean;
   caseDetail: CsmCaseDetail;
   onAction: (
     action: CaseLifecycleAction | { secondary: string },
@@ -570,6 +573,7 @@ export default function CaseActionBar({
   commentsLoading = false,
   showLinkGitIssue = false,
   isAdmin = false,
+  gitInternals = false,
 }: CaseActionBarProps): JSX.Element {
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   const [stateMenuAnchor, setStateMenuAnchor] = useState<HTMLElement | null>(null);
@@ -583,7 +587,7 @@ export default function CaseActionBar({
     .sort((a, b) => orderRank(a) - orderRank(b))
     .map((target) => buttonFor(target, caseDetail));
   const primary = lifecycle;
-  const secondary = buildSecondaryItems(caseDetail, isAdmin, showLinkGitIssue);
+  const secondary = buildSecondaryItems(caseDetail, isAdmin, showLinkGitIssue, gitInternals);
 
   const runPrimary = (p: PrimaryButton): void => {
     if (blockedReason(p)) return;

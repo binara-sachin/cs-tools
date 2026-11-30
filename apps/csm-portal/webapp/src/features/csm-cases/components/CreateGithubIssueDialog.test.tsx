@@ -16,6 +16,7 @@
 
 import type React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { CreateGithubIssueDialog } from "@features/csm-cases/components/CreateGithubIssueDialog";
@@ -1223,7 +1224,67 @@ describe("CreateGithubIssueDialog — confirm step before filing a real issue", 
   });
 });
 
+describe("CreateGithubIssueDialog — confirm step", () => {
+  it("says it opens a GitHub issue and lists the case details with the update level sent", () => {
+    renderDialog({
+      confirmDetails: { account: "Acme Corp", product: "WSO2 Identity Server", productVersion: "7.0.0" },
+      defaultUpdateLevel: "42",
+    });
+    fillRequiredFields();
+    fireEvent.click(createButton());
+    const dlg = screen.getByRole("dialog", { name: /open this product discussion/i });
+    expect(within(dlg).getByText(/This opens a GitHub issue in/)).toBeInTheDocument();
+    expect(within(dlg).queryByText(/real GitHub issue/)).toBeNull();
+    for (const [label, value] of [
+      ["Account", "Acme Corp"],
+      ["Product", "WSO2 Identity Server"],
+      ["Product version", "7.0.0"],
+      ["Update level", "42"],
+    ]) {
+      expect(within(dlg).getByText(label)).toBeInTheDocument();
+      expect(within(dlg).getByText(value)).toBeInTheDocument();
+    }
+    expect(within(dlg).getByText("Repo")).toBeInTheDocument();
+    expect(within(dlg).getByText("Check these details before you open the discussion.")).toBeInTheDocument();
+  });
+
+  it("shows a dash for details that are missing", () => {
+    renderDialog({ defaultUpdateLevel: "" });
+    fillRequiredFields();
+    fireEvent.click(createButton());
+    const dlg = screen.getByRole("dialog", { name: /open this product discussion/i });
+    expect(within(dlg).getAllByText("—").length).toBeGreaterThanOrEqual(3);
+  });
+});
+
 describe("CreateGithubIssueDialog — success view", () => {
+  it("links to the in-app product discussion when a work item came back, and closes on click", () => {
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <CreateGithubIssueDialog
+          open
+          productName="Alpha"
+          submitting={false}
+          error={null}
+          createdIssue={{
+            message: "Issue created.",
+            issue: { url: "https://github.com/example-org/example/issues/42", number: 42, repo: "example" },
+            workItem: { id: "wi 1", number: "PD-7" },
+          }}
+          onClose={onClose}
+          onSubmit={() => {}}
+        />
+      </MemoryRouter>,
+    );
+    fillRequiredFields();
+    fireEvent.click(screen.getByRole("button", { name: /^open discussion…$/i }));
+    const link = screen.getByRole("link", { name: "PD-7" });
+    expect(link).toHaveAttribute("href", "/product-discussions/wi%201");
+    fireEvent.click(link);
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it("shows a clickable link to the created issue instead of closing", () => {
     const onClose = vi.fn();
     render(

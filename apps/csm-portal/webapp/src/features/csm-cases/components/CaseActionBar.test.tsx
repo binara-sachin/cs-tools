@@ -475,6 +475,34 @@ describe("CaseActionBar — Open product discussion is blocked on a closed case"
     expect(onAction).toHaveBeenCalledWith({ secondary: "raise_git_issue" });
   });
 
+  it("with git internals on, enables it only for Work in progress + Ongoing", () => {
+    const first = render(
+      <CaseActionBar
+        gitInternals
+        caseDetail={{ ...caseInState("work_in_progress", ["awaiting_info"]), workState: "paused" }}
+        onAction={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /more/i }));
+    expect(screen.getByRole("menuitem", { name: /open product discussion/i })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    first.unmount();
+    render(
+      <CaseActionBar
+        gitInternals
+        caseDetail={{ ...caseInState("work_in_progress", ["awaiting_info"]), workState: "ongoing" }}
+        onAction={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /more/i }));
+    expect(screen.getByRole("menuitem", { name: /open product discussion/i })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+  });
+
   // SN's own gate (CaseGithubIssueUtils.isCaseActionable) does not include
   // Awaiting info — mirrored here so the FE doesn't offer an action SN will
   // 409 on.

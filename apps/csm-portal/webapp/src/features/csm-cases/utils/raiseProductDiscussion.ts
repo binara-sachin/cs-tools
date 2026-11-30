@@ -21,7 +21,7 @@ import type {
   ProductDiscussionSummary,
 } from "@features/csm-cases/types/productWorkItems";
 
-// Git issues may only be raised while the case is in a state SN's own
+// Legacy gate (git internals off): git issues may only be raised while the case is in a state SN's own
 // gate allows — CaseGithubIssueUtils.isCaseActionable's ALLOWED_CASE_STATES
 // ('1', '10', '1002', '1003', '1006': Open, Work in progress, [a legacy SN
 // state id with no CSM-side equivalent], Waiting on WSO2, Reopened).
@@ -69,11 +69,22 @@ export function followUpInitialValues(
   };
 }
 
-/** Why a product discussion cannot be raised on this case, or null. Mirrors the action bar. */
-export function raiseProductDiscussionDisabledReason(caseDetail: {
-  state?: string | null;
-}): string | null {
+/** Why a product discussion cannot be raised on this case, or null. Mirrors the action bar.
+ * With `opts.gitInternals` the gate is Work in progress + Ongoing; otherwise it is the
+ * legacy GIT_ISSUE_ALLOWED_STATES list. */
+export function raiseProductDiscussionDisabledReason(
+  caseDetail: { state?: string | null; workState?: string | null },
+  opts?: { gitInternals?: boolean },
+): string | null {
   if (caseDetail.state === "closed") return "This case is closed — it's read-only.";
+  // With git internals on, a discussion can only be opened while the case is
+  // Work in progress and the work is Ongoing (same gate as public comments).
+  if (opts?.gitInternals) {
+    if (caseDetail.state !== "work_in_progress" || caseDetail.workState !== "ongoing") {
+      return "Product discussions can only be opened while the case is Work in progress (Ongoing).";
+    }
+    return null;
+  }
   if (!GIT_ISSUE_ALLOWED_STATES.includes(caseDetail.state ?? "")) {
     return "Git issues can only be raised while the case is Open, Work in progress, Waiting on WSO2, or Reopened.";
   }
