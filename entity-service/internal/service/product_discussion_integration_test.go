@@ -51,7 +51,7 @@ func TestProductDiscussionIntegration(t *testing.T) {
 	for _, q := range []string{
 		`INSERT INTO work_item (id, created_on, updated_on, created_by, updated_by, number, wso2_id, subject, type, account_id, project_id)
 		   VALUES ('` + pwiCase2ID + `', NOW(), NOW(), 'test', 'test', 'PWI-CASE-2', 'PWI-WSO2-2', 'pwi case 2', 'CASE', '` + pwiAccountID + `', '` + pwiProjectID + `')`,
-		`INSERT INTO "case" (id, autoclose_enabled, state) VALUES ('` + pwiCase2ID + `', false, 'OPEN')`,
+		`INSERT INTO "case" (id, autoclose_enabled, state, work_state) VALUES ('` + pwiCase2ID + `', false, 'WORK_IN_PROGRESS', 'ONGOING')`,
 	} {
 		if _, err := pool.Exec(ctx, q); err != nil {
 			t.Fatalf("seed second case: %v", err)

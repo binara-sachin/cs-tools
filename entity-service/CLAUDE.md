@@ -13650,7 +13650,8 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   settings = no `Authorization` header, for a local engineering entity) in the repository mapped
   to the case's product, then registers the product discussion, link and case link in one
   transaction. `Type/Patch` registers no work item (kind `UNTRACKED_PATCH`). After that commit
-  the `patch` case tag (patch only) and the "GitHub issue filed" work note are written through
+  the `patch` case tag (patch only) and the creation work note ("Product discussion opened: <PD number> - <portal link>",
+  link from `CSM_PORTAL_BASE_URL` and left out when it is unset; "GitHub issue filed: <url>" for an untracked patch) are written through
   the case service (`AddCaseTagAs`, `CreateCaseCommentAs`), so its follow-ups run as for any
   note (comment event, ServiceNow mirror in dual-write); the request stays GITHUB_CREATED until
   both succeed, and a retry redoes them (a duplicate note is possible only if the final
@@ -13760,7 +13761,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   never resolved to `opened_by_user_id`, since the body is user-editable), a unique-index violation being
   re-read, not a 500. An issue that a case's create request (PENDING or GITHUB_CREATED) already claims is
   409 `request_in_progress` ("being registered from a case"), so a manual link cannot steal it. A new link (201)
-  writes a case work note ("Linked to product discussion ...") and queues one GitHub comment ("Also affects WSO2 case
+  writes a case work note ("Linked to product discussion <PD number> by <name>: <portal link>") and queues one GitHub comment ("Also affects WSO2 case
   <number> (linked by <name>).", idempotency key `case-link:<linkID>`) through the write-back queue, then runs the
   s_dip rule; both effects are best effort. `DELETE /cases/{id}/product-work-items/{workItemId}/link` sets the
   active link inactive (404 if none, 204 otherwise; 409 `originating_link` for the CREATION link), writes a case work
@@ -13874,14 +13875,12 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
 - **Write-back** (migration 0311 `github_command`, RLS 100030; `service/product_discussion_write.go`,
   `service/product_discussion_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
   `POST /product-work-items/{id}/comments` (`{body}`, 1-60000 chars), `/board-status` (`{status: WAITING_ON_PRODUCT_TEAM}`),
-  `/close`, `/reopen` and `/commands/{commandId}/retry` queue the portal's actions on an issue (comment, board move
-  WOC to WOW, close as completed, re-open) and answer 202 (200 for an `Idempotency-Key` repeat on the same item; a key reused for
+  `/close` and `/commands/{commandId}/retry` queue the portal's actions on an issue (comment, board move
+  WOC to WOW, close as completed) and answer 202 (200 for an `Idempotency-Key` repeat on the same item; a key reused for
   another kind is 409 `idempotency_key_reused`). Refusals are 409 `{message, errorCode}` (`link_inactive`,
   `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`, `not_closed`, `discussion_closed`, `not_failed`) or 400 `unsupported_status`.
-  `POST /product-work-items/{id}/reopen` `{reason}` (1-60000 chars) queues SET_STATE `{"state":"open","stateReason":"reopened"}`
-  plus the reason as an ADD_COMMENT command (text `Re-opened from the CSM portal. Reason:` + blank line + reason; no comment row), in one transaction
-  (`InsertReopen`; the state command is inserted first, so it is the older of the two by `(created_on, id)` and is delivered first). It needs the stored GitHub state CLOSED (else 409
-  `not_closed`). Comments are refused with 409 `discussion_closed` while the stored GitHub state is CLOSED (replays of an
+  There is no re-open route any more; a SET_STATE `open`/`reopened` command queued earlier is still delivered by the worker
+  (`InsertReopen` stays in the repository for that). Comments are refused with 409 `discussion_closed` while the stored GitHub state is CLOSED (replays of an
   earlier key and retries of comments queued before the close are not). A pending close blocks a re-open and the reverse
   (409 `command_pending`); the worker reads a SET_STATE payload's state, empty or missing meaning closed.
   A portal comment is **only a command** (no `comment` row): an ADD_COMMENT whose payload is `{body, text, bodySha256}` (body = the text sent

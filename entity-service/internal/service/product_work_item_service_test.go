@@ -215,7 +215,7 @@ func newPWEnv() *pwEnv {
 			CreatedAt: "2026-11-18T10:00:00Z", Labels: []string{"Origin/CS"}},
 	}
 	repo := &fakePWRepo{
-		kase: repository.ProductWorkItemCase{ID: pwCaseID, Number: "CS0000001", InternalID: "ACME-1", State: domain.CaseStateOpen,
+		kase: repository.ProductWorkItemCase{ID: pwCaseID, Number: "CS0000001", InternalID: "ACME-1", State: domain.CaseStateWorkInProgress, WorkState: domain.CaseWorkStateOngoing,
 			ProductName: "WSO2 Identity Server", DisplayName: "WSO2 Identity Server 6.1.0", ProductSlug: "wso2is-6.1.0", Team: "Sirius"},
 		begin: repository.CreationRequest{ID: "req-1", Status: repository.CreationStatusPending, Inserted: true, CreatedOn: time.Now()},
 	}
@@ -276,7 +276,7 @@ func TestProductWorkItem_ProductDiscussionHappyPath(t *testing.T) {
 	if len(e.repo.recorded) != 1 || e.repo.recorded[0].Number != 42 {
 		t.Errorf("GITHUB_CREATED not recorded: %+v", e.repo.recorded)
 	}
-	if !slices.Equal(e.cases.notes, []string{"GitHub issue filed: https://github.com/example-org/is/issues/42"}) || len(e.cases.tags) != 0 ||
+	if !slices.Equal(e.cases.notes, []string{"Product discussion opened: PD0000001"}) || len(e.cases.tags) != 0 ||
 		!slices.Equal(e.cases.actors, []string{pwEmail}) || len(e.repo.completed) != 1 {
 		t.Errorf("note=%v tags=%v actors=%v completed=%d", e.cases.notes, e.cases.tags, e.cases.actors, len(e.repo.completed))
 	}
@@ -419,13 +419,45 @@ func TestProductWorkItem_CaseAndMapping(t *testing.T) {
 			t.Fatalf("err = %v outcomes=%+v", err, e.repo.outcomes)
 		}
 	})
-	for _, st := range []domain.CaseState{domain.CaseStateOpen, domain.CaseStateWorkInProgress, domain.CaseStateWaitingOnWSO2, domain.CaseStateReopened} {
+	// Only Work in progress + Ongoing may open a product discussion.
+	for _, st := range []domain.CaseState{domain.CaseStateOpen, domain.CaseStateWaitingOnWSO2, domain.CaseStateReopened} {
 		e := newPWEnv()
 		e.repo.kase.State = st
-		if _, _, err := e.create(t, pwReq()); err != nil {
-			t.Errorf("state %s: %v", st, err)
+		_, _, err := e.create(t, pwReq())
+		var ce *apierror.ConflictError
+		if !errors.As(err, &ce) || len(e.eng.createCalls) != 0 {
+			t.Errorf("state %s: err = %v, want 409 and no GitHub call", st, err)
 		}
 	}
+	t.Run("work in progress but not ongoing is a 409", func(t *testing.T) {
+		for _, ws := range []domain.CaseWorkState{"paused", ""} {
+			e := newPWEnv()
+			e.repo.kase.WorkState = ws
+			_, _, err := e.create(t, pwReq())
+			var ce *apierror.ConflictError
+			if !errors.As(err, &ce) || ce.Msg != "A product discussion can only be opened while the case is Work in progress and Ongoing." ||
+				len(e.eng.createCalls) != 0 || len(e.repo.outcomes) != 1 || !e.repo.outcomes[0].definite {
+				t.Fatalf("work state %q: err = %v outcomes=%+v", ws, err, e.repo.outcomes)
+			}
+		}
+	})
+	t.Run("work in progress and ongoing is accepted", func(t *testing.T) {
+		e := newPWEnv()
+		if _, _, err := e.create(t, pwReq()); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("the creation note carries the portal link when the portal address is set", func(t *testing.T) {
+		e := newPWEnv()
+		e.svc = WithProductWorkItemPortalBaseURL(e.svc, "https://portal.example.test/")
+		if _, _, err := e.create(t, pwReq()); err != nil {
+			t.Fatal(err)
+		}
+		want := "Product discussion opened: PD0000001 - https://portal.example.test/product-discussions/0190a4b0-0000-7000-8000-0000000000aa"
+		if !slices.Equal(e.cases.notes, []string{want}) {
+			t.Errorf("notes = %q, want %q", e.cases.notes, want)
+		}
+	})
 	t.Run("no mapped repository is a 400", func(t *testing.T) {
 		e := newPWEnv()
 		e.repo.kase.ProductName, e.repo.kase.DisplayName = "Other Product", "Other Product 1.0"

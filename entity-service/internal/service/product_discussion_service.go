@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -100,6 +101,9 @@ type productDiscussionService struct {
 	sla      WorkItemSLAEngine             // nil: no SLA clock at manual registration (WithProductDiscussionSLA)
 	bots     map[string]bool               // the portal's own GitHub logins; nil: none (WithProductDiscussionBotLogins)
 	now      func() time.Time              // the SLA standing's "now"; time.Now when nil
+	// portalBaseURL is the CSM portal address (WithProductDiscussionPortalBaseURL); "" leaves the
+	// link out of the case work note.
+	portalBaseURL string
 }
 
 func (s *productDiscussionService) clockNow() time.Time {
@@ -243,21 +247,23 @@ func (s *productDiscussionService) Unlink(ctx context.Context, caseID, workItemI
 	return nil
 }
 
+// productDiscussionPortalURL is the CSM portal page of a product discussion, "" when
+// the portal address (CSM_PORTAL_BASE_URL) or the id is unknown.
+func productDiscussionPortalURL(base, workItemID string) string {
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if base == "" || workItemID == "" {
+		return ""
+	}
+	return base + "/product-discussions/" + url.PathEscape(workItemID)
+}
+
 // linkedIssue is what the link's side effects say about the issue.
 type linkedIssue struct {
 	workItemID, number string // number = the PD number
-	owner, repository  string
-	issueNumber        int
-	htmlURL            *string
-}
-
-func (i linkedIssue) ref() string {
-	return fmt.Sprintf("%s/%s#%d", i.owner, i.repository, i.issueNumber)
 }
 
 func issueFromSummary(sum domain.ProductDiscussionSummary) linkedIssue {
-	return linkedIssue{workItemID: sum.ID, number: sum.Number, owner: sum.GitHub.Owner,
-		repository: sum.GitHub.Repository, issueNumber: sum.GitHub.IssueNumber, htmlURL: sum.GitHub.HTMLURL}
+	return linkedIssue{workItemID: sum.ID, number: sum.Number}
 }
 
 // effectsContext is the context of the best-effort writes after a commit: it
@@ -292,9 +298,9 @@ func (s *productDiscussionService) linkEffects(ctx context.Context, kase reposit
 	defer cancel()
 	name := s.userName(ctx, email)
 	if s.cases != nil {
-		content := fmt.Sprintf("Linked to product discussion %s (%s) by %s", issue.ref(), issue.number, name)
-		if issue.htmlURL != nil && *issue.htmlURL != "" {
-			content += ": " + *issue.htmlURL
+		content := fmt.Sprintf("Linked to product discussion %s by %s", issue.number, name)
+		if link := productDiscussionPortalURL(s.portalBaseURL, issue.workItemID); link != "" {
+			content += ": " + link
 		}
 		if _, err := s.cases.CreateCaseCommentAs(ctx, domain.CreateCaseCommentRequest{
 			CaseID: kase.ID, Type: domain.CommentTypeWorkNote, Content: content,
@@ -330,7 +336,7 @@ func (s *productDiscussionService) unlinkEffects(ctx context.Context, caseID str
 	name := s.userName(ctx, email)
 	if _, err := s.cases.CreateCaseCommentAs(ctx, domain.CreateCaseCommentRequest{
 		CaseID: caseID, Type: domain.CommentTypeWorkNote,
-		Content: fmt.Sprintf("Unlinked from product discussion %s (%s) by %s", issue.ref(), issue.number, name),
+		Content: fmt.Sprintf("Unlinked from product discussion %s by %s", issue.number, name),
 	}, email); err != nil {
 		slog.ErrorContext(ctx, "product discussion unlink: the case work note could not be written", "caseId", caseID, "workItemId", issue.workItemID, "err", err)
 	}
@@ -464,8 +470,7 @@ func (s *productDiscussionService) Link(ctx context.Context, req domain.LinkProd
 		}
 	}
 	if effects {
-		s.linkEffects(ctx, kase, linkedIssue{workItemID: workItemID, number: target.Number, owner: target.Owner,
-			repository: target.Repository, issueNumber: target.IssueNumber, htmlURL: target.HTMLURL}, linkID, email)
+		s.linkEffects(ctx, kase, linkedIssue{workItemID: workItemID, number: target.Number}, linkID, email)
 	}
 	applyCaseTagRule(ctx, s.tagRule, req.CaseID)
 	sum, err := s.repo.GetSummary(ctx, workItemID)

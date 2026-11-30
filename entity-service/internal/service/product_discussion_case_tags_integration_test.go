@@ -62,7 +62,7 @@ func newCTREnv(t *testing.T) *ctrEnv {
 			VALUES ($1::uuid, NOW(), NOW(), 'test', 'test', 'CTR-' || right($4::text, 2), 'CTR-W-' || right($4::text, 2), 'ctr case', 'CASE', $2, $3)`, id, pwiAccountID, pwiProjectID, id); err != nil {
 			t.Fatalf("seed case: %v", err)
 		}
-		if _, err := pool.Exec(ctx, `INSERT INTO "case" (id, autoclose_enabled, state) VALUES ($1, false, 'OPEN')`, id); err != nil {
+		if _, err := pool.Exec(ctx, `INSERT INTO "case" (id, autoclose_enabled, state, work_state) VALUES ($1, false, 'WORK_IN_PROGRESS', 'ONGOING')`, id); err != nil {
 			t.Fatalf("seed case row: %v", err)
 		}
 	}
@@ -126,14 +126,6 @@ func (e *ctrEnv) autoNotes(caseID string) int {
 	return e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content LIKE 's_dip % automatically:%'`, caseID)
 }
 
-func (e *ctrEnv) lastNote(caseID string) string {
-	var c string
-	if err := e.pool.QueryRow(context.Background(), `SELECT content FROM comment WHERE work_item_id = $1::uuid AND content LIKE 's_dip % automatically:%' ORDER BY created_on DESC, id DESC LIMIT 1`, caseID).Scan(&c); err != nil {
-		e.t.Fatalf("last note: %v", err)
-	}
-	return c
-}
-
 func (e *ctrEnv) applyCase(caseID string) {
 	e.t.Helper()
 	if err := e.rule.ApplyCaseTagRuleForCase(e.ctx, caseID); err != nil {
@@ -157,8 +149,10 @@ func (e *ctrEnv) want(name, caseID string, tags int, recorded bool, notes int) {
 	if got := e.recorded(caseID); got != recorded {
 		e.t.Errorf("%s: recorded = %v, want %v", name, got, recorded)
 	}
-	if got := e.autoNotes(caseID); got != notes {
-		e.t.Errorf("%s: automatic notes = %d, want %d", name, got, notes)
+	// notes (the number of tag changes so far) is kept for the call sites; the rule writes no work note.
+	_ = notes
+	if got := e.autoNotes(caseID); got != 0 {
+		e.t.Errorf("%s: automatic notes = %d, want 0 (the rule writes no work note)", name, got)
 	}
 }
 
@@ -197,14 +191,11 @@ func TestCaseTagRuleIntegration_CreateThenStatusChanges(t *testing.T) {
 	}
 	wi := resp.WorkItem.ID
 	e.want("after create", pwiCaseID, 1, true, 1)
-	if want := "s_dip added automatically: product discussion " + resp.WorkItem.Number + " is open"; e.lastNote(pwiCaseID) != want {
-		t.Errorf("note = %q, want %q", e.lastNote(pwiCaseID), want)
-	}
 	if n := e.count(`SELECT count(*) FROM work_item_tag WHERE work_item_id = $1::uuid AND created_by = $2`, pwiCaseID, productDiscussionTagActor); n != 1 {
 		t.Errorf("tag attachments by the system actor = %d", n)
 	}
-	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE'`, pwiCaseID); n != 2 {
-		t.Errorf("work notes = %d, want 2 (filed + added)", n)
+	if n := e.count(`SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE'`, pwiCaseID); n != 1 {
+		t.Errorf("work notes = %d, want 1 (the creation note only; the tag change writes none)", n)
 	}
 
 	e.applyCase(pwiCaseID)
@@ -214,9 +205,6 @@ func TestCaseTagRuleIntegration_CreateThenStatusChanges(t *testing.T) {
 	e.board(wi, "RESOLVED")
 	e.applyIssue(wi)
 	e.want("resolved", pwiCaseID, 0, false, 2)
-	if want := "s_dip removed automatically: every linked product discussion is resolved or closed"; e.lastNote(pwiCaseID) != want {
-		t.Errorf("note = %q, want %q", e.lastNote(pwiCaseID), want)
-	}
 	e.applyIssue(wi)
 	e.want("resolved, second run", pwiCaseID, 0, false, 2)
 
@@ -241,9 +229,6 @@ func TestCaseTagRuleIntegration_TwoIssuesOneCase(t *testing.T) {
 	e.link(b, ctrCase2ID, true)
 	e.applyCase(ctrCase2ID)
 	e.want("two open", ctrCase2ID, 1, true, 1)
-	if want := "s_dip added automatically: product discussions PICTR01, PICTR02 are open"; e.lastNote(ctrCase2ID) != want {
-		t.Errorf("note = %q", e.lastNote(ctrCase2ID))
-	}
 	e.board(a, "RESOLVED")
 	e.applyIssue(a)
 	e.want("one resolved", ctrCase2ID, 1, true, 1)
@@ -312,9 +297,6 @@ func TestCaseTagRuleIntegration_UnlinkAndUntouchedCases(t *testing.T) {
 		t.Fatalf("unlink: %v", err)
 	}
 	e.want("after unlink", ctrCase2ID, 0, false, 2)
-	if want := "s_dip removed automatically: no product discussion is linked to the case any more"; e.lastNote(ctrCase2ID) != want {
-		t.Errorf("note = %q", e.lastNote(ctrCase2ID))
-	}
 	if _, _, err := svc.Link(e.ctx, domain.LinkProductDiscussionRequest{CaseID: ctrCase2ID, WorkItemID: a}); err != nil {
 		t.Fatalf("relink: %v", err)
 	}

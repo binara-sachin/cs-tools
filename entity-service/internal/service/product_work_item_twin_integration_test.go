@@ -91,7 +91,7 @@ func newPWDEnv(t *testing.T) *pwdEnv {
 		   VALUES ($1, now(), now(), 'test', 'test', 'PWI-CASE-2', 'PWI-WSO2-2', 'pwi case 2', 'CASE', $2, $3, $4, $5)`, pwdCase2ID, pwiAccountID, pwiProjectID, pwiDeployID, pwiDPID); err != nil {
 		t.Fatalf("seed second case: %v", err)
 	}
-	if _, err := pool.Exec(context.Background(), `INSERT INTO "case" (id, autoclose_enabled, state) VALUES ($1, false, 'OPEN')`, pwdCase2ID); err != nil {
+	if _, err := pool.Exec(context.Background(), `INSERT INTO "case" (id, autoclose_enabled, state, work_state) VALUES ($1, false, 'WORK_IN_PROGRESS', 'ONGOING')`, pwdCase2ID); err != nil {
 		t.Fatalf("seed second case: %v", err)
 	}
 	t.Cleanup(func() {
@@ -168,7 +168,7 @@ func (e *pwdEnv) pdCount(t *testing.T) int {
 }
 
 func (e *pwdEnv) notes(t *testing.T) int {
-	return pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content LIKE 'GitHub issue filed:%'`, pwiCaseID)
+	return pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content LIKE 'Product discussion opened%'`, pwiCaseID)
 }
 
 type pwdRow struct {
@@ -503,7 +503,7 @@ func TestProductWorkItemTwin_GitHubCreatedRowIsFinishedByExactlyOneRunner(t *tes
 		e.age(t, pwiCaseID, key, "12 minutes", "11 minutes")
 		stale := repository.CreationRequest{ID: cr.ID, CaseID: pwiCaseID, IdempotencyKey: key, RequestHash: cr.RequestHash, Kind: cr.Kind, CreatedBy: pwEmail}
 
-		notesBefore := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content = $2`, pwiCaseID, "GitHub issue filed: "+e.eng.detail.HTMLURL)
+		notesBefore := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content LIKE $2`, pwiCaseID, "Product discussion opened%")
 		clocksBefore, itemsBefore := e.sla.count(), e.pdCount(t)
 
 		var wg sync.WaitGroup
@@ -535,7 +535,7 @@ func TestProductWorkItemTwin_GitHubCreatedRowIsFinishedByExactlyOneRunner(t *tes
 		for err := range errs {
 			t.Errorf("iteration %d: %v", i, err)
 		}
-		if n := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content = $2`, pwiCaseID, "GitHub issue filed: "+e.eng.detail.HTMLURL) - notesBefore; n != 1 {
+		if n := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content LIKE $2`, pwiCaseID, "Product discussion opened%") - notesBefore; n != 1 {
 			t.Fatalf("iteration %d: %d work notes written, want exactly 1", i, n)
 		}
 		if n := e.pdCount(t) - itemsBefore; n != 1 {
@@ -635,7 +635,11 @@ func TestProductWorkItemRecovery_WritesThroughTheRealCaseWiringAsTheRequester(t 
 				t.Fatalf("recovery: %+v", got)
 			}
 			url := e.eng.detail.HTMLURL // what the recovery's read of the issue answers
-			if n := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content = $2 AND created_by = $3`, pwiCaseID, "GitHub issue filed: "+url, pwdOther); n != 1 {
+			wantNote := "Product discussion opened%"
+			if kind == "Type/Patch" {
+				wantNote = "GitHub issue filed: " + url // no product discussion exists for a patch
+			}
+			if n := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content LIKE $2 AND created_by = $3`, pwiCaseID, wantNote, pwdOther); n != 1 {
 				t.Errorf("work notes by the requester = %d, want 1", n)
 			}
 			if n := pwiCount(t, e.pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE'`, pwdCase2ID); n != 0 {

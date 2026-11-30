@@ -181,7 +181,7 @@ func TestMultiCaseIntegration_SecondCaseLinksAndRelinks(t *testing.T) {
 		if err := e.pool.QueryRow(context.Background(), `SELECT content FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND left(content, $2) = $3`, mcCaseB, len(mcLinkedNote), mcLinkedNote).Scan(&content); err != nil {
 			t.Fatal(err)
 		}
-		if want := mcLinkedNote + "mc-org/mc-repo#"; !strings.HasPrefix(content, want) || !strings.Contains(content, "("+pd+") by ") {
+		if want := mcLinkedNote + pd + " by "; !strings.HasPrefix(content, want) || strings.Contains(content, "mc-org") {
 			t.Errorf("%s: note = %q", stage, content)
 		}
 		if n := e.notes(pwiCaseID, mcLinkedNote); n != 0 {

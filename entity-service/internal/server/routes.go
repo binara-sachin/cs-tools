@@ -2904,17 +2904,17 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		// s_dip ("waiting on a product team") follows the case's linked product discussions;
 		// it adds and removes the tag through the same case service.
 		productCaseTagRule := gitInternalsTagRule
-		productWorkItemSvc := service.WithProductWorkItemSLA(service.WithProductCaseTagRule(service.NewProductWorkItemService(
+		productWorkItemSvc := service.WithProductWorkItemPortalBaseURL(service.WithProductWorkItemSLA(service.WithProductCaseTagRule(service.NewProductWorkItemService(
 			engineeringClient,
 			repository.NewProductWorkItemRepository(repository.NewScoped(db)),
 			repository.NewProductRepoMappingRepository(db),
 			activeCaseSvc, // the service POST /cases/{id}/comments and /tags use (dual-write aware)
-			accessSvc), productCaseTagRule), gitInternalsSLA)
+			accessSvc), productCaseTagRule), gitInternalsSLA), cfg.CSMPortalBaseURL)
 		productWorkItemHandler := handler.NewProductWorkItemHandler(productWorkItemSvc)
 		mux.HandleFunc("POST /cases/{id}/product-work-items", internalOnly(accessSvc, productWorkItemHandler.CreateProductWorkItem))
 		// Reads, manual link and unlink of product discussions (internal callers only).
-		productDiscussionHandler := handler.NewProductDiscussionHandler(service.WithProductDiscussionLinkEffects(service.WithProductDiscussionSLA(service.WithProductDiscussionCaseTagRule(service.WithProductDiscussionBotLogins(service.NewProductDiscussionService(
-			engineeringClient, repository.NewProductDiscussionRepository(repository.NewScoped(db)), accessSvc), cfg.GitInternalsBotLogins), productCaseTagRule), gitInternalsSLA),
+		productDiscussionHandler := handler.NewProductDiscussionHandler(service.WithProductDiscussionLinkEffects(service.WithProductDiscussionPortalBaseURL(service.WithProductDiscussionSLA(service.WithProductDiscussionCaseTagRule(service.WithProductDiscussionBotLogins(service.NewProductDiscussionService(
+			engineeringClient, repository.NewProductDiscussionRepository(repository.NewScoped(db)), accessSvc), cfg.GitInternalsBotLogins), productCaseTagRule), gitInternalsSLA), cfg.CSMPortalBaseURL),
 			activeCaseSvc, repository.NewGitHubCommandRepository(repository.NewScoped(db))))
 		mux.HandleFunc("GET /cases/{id}/product-work-items", internalOnly(accessSvc, productDiscussionHandler.ListCaseProductWorkItems))
 		mux.HandleFunc("POST /cases/{id}/product-work-items/links", internalOnly(accessSvc, productDiscussionHandler.LinkProductWorkItem))
@@ -2951,7 +2951,6 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 		mux.HandleFunc("POST /product-work-items/{id}/comments", internalOnly(accessSvc, productDiscussionWriteHandler.AddComment))
 		mux.HandleFunc("POST /product-work-items/{id}/board-status", internalOnly(accessSvc, productDiscussionWriteHandler.SetBoardStatus))
 		mux.HandleFunc("POST /product-work-items/{id}/close", internalOnly(accessSvc, productDiscussionWriteHandler.CloseProductWorkItem))
-		mux.HandleFunc("POST /product-work-items/{id}/reopen", internalOnly(accessSvc, productDiscussionWriteHandler.ReopenProductWorkItem))
 		mux.HandleFunc("POST /product-work-items/{id}/commands/{commandId}/retry", internalOnly(accessSvc, productDiscussionWriteHandler.RetryCommand))
 		// Reconciliation and backfill: an internal service credential only (the daily
 		// scheduled task, an operator's service client); a user token is refused,

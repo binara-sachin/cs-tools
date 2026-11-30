@@ -18,6 +18,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -259,9 +260,15 @@ func TestProductDiscussionEffectsIntegration_PortalReopenDeliveredThenWebhook(t 
 	} else if ce := (*apierror.ConflictError)(nil); !errors.As(err, &ce) || ce.Code != apierror.CodeDiscussionClosed {
 		t.Fatalf("closed comment err = %v, want 409 %s", err, apierror.CodeDiscussionClosed)
 	}
-	cmd, replay, err := write.Reopen(ctx, e.wi1, "pie-reopen-1", domain.ReopenProductDiscussionRequest{Reason: "regression found"})
-	if err != nil || replay || cmd.TargetState == nil || *cmd.TargetState != "OPEN" {
-		t.Fatalf("reopen: %+v replay=%v err=%v", cmd, replay, err)
+	// The re-open route is gone, but a queued re-open (SET_STATE open + reason comment) is
+	// still delivered; queue one directly.
+	state, _, err := cmds.InsertReopen(ctx, repository.ReopenInput{
+		WorkItemID: e.wi1, Text: "Re-opened from the CSM portal. Reason:\n\nregression found",
+		GitHubBody:   "**Jane** (CS) wrote:\n\nRe-opened from the CSM portal. Reason:\n\nregression found",
+		StatePayload: json.RawMessage(`{"state":"open","stateReason":"reopened"}`), IdempotencyKey: "pie-reopen-1", RequestedBy: "jane@wso2.com",
+	})
+	if err != nil || state.Kind != repository.CommandSetState {
+		t.Fatalf("queue re-open: %+v err=%v", state, err)
 	}
 	// The re-open and its reason comment are queued; nothing on the stored state changed.
 	if n := e.count(`SELECT count(*) FROM github_command WHERE work_item_id = $1::uuid AND status = 'PENDING'`, e.wi1); n != 2 {

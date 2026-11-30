@@ -192,11 +192,6 @@ type AddProductDiscussionCommentRequest struct {
 	Body string `json:"body"`
 }
 
-// ReopenProductDiscussionRequest is the body of POST /product-work-items/{id}/reopen.
-type ReopenProductDiscussionRequest struct {
-	Reason string `json:"reason"`
-}
-
 // AddProductDiscussionCommentResponse is its answer. PendingComment is omitted when
 // the command of a replayed request has been delivered already.
 type AddProductDiscussionCommentResponse struct {

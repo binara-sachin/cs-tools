@@ -113,7 +113,7 @@ func pwiSeed(t *testing.T, pool *pgxpool.Pool) {
 		   VALUES ($1, $2, $2, 'test', 'test', 'PWI-DP-1', $3, $4, $5)`, []any{pwiDPID, now, pwiDeployID, pwiProductID, pwiVersionID}},
 		{`INSERT INTO work_item (id, created_on, updated_on, created_by, updated_by, number, wso2_id, subject, type, account_id, project_id, deployment_id, deployed_product_id)
 		   VALUES ($1, $2, $2, 'test', 'test', 'PWI-CASE-1', 'PWI-WSO2-1', 'pwi case', 'CASE', $3, $4, $5, $6)`, []any{pwiCaseID, now, pwiAccountID, pwiProjectID, pwiDeployID, pwiDPID}},
-		{`INSERT INTO "case" (id, autoclose_enabled, state) VALUES ($1, false, 'OPEN')`, []any{pwiCaseID}},
+		{`INSERT INTO "case" (id, autoclose_enabled, state, work_state) VALUES ($1, false, 'WORK_IN_PROGRESS', 'ONGOING')`, []any{pwiCaseID}},
 		{`INSERT INTO product_repo_mapping (created_by, updated_by, product_name, abbreviation, owner, repository, github_label)
 		   VALUES ('test', 'test', 'PWI Test Product', 'pwi-abbr', 'pwi-org', 'pwi-repo', 'product/pwi')`, nil},
 	} {
@@ -220,7 +220,7 @@ func TestProductWorkItemIntegration(t *testing.T) {
 	if n := pwiCount(t, pool, `SELECT count(*) FROM work_item_link WHERE from_id = $1::uuid AND to_id = $2::uuid AND kind = 'AFFECTS' AND source = 'CREATION' AND is_active`, wi, pwiCaseID); n != 1 {
 		t.Errorf("work_item_link rows = %d", n)
 	}
-	note := "GitHub issue filed: " + resp.Issue.URL
+	note := "Product discussion opened: " + resp.WorkItem.Number
 	if n := pwiCount(t, pool, `SELECT count(*) FROM comment WHERE work_item_id = $1::uuid AND type = 'WORK_NOTE' AND content = $2 AND created_by = $3`, pwiCaseID, note, pwEmail); n != 1 {
 		t.Errorf("work notes = %d", n)
 	}
@@ -464,7 +464,7 @@ func TestProductWorkItemIntegration_InheritedAmbiguousRowSurvivesARefusalAndIsAd
 
 	// 3. The case is reopened and GitHub's list now shows the issue: it is adopted, not created again.
 	age()
-	if _, err := pool.Exec(ctx, `UPDATE "case" SET state = 'OPEN' WHERE id = $1::uuid`, pwiCaseID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE "case" SET state = 'WORK_IN_PROGRESS' WHERE id = $1::uuid`, pwiCaseID); err != nil {
 		t.Fatal(err)
 	}
 	eng.createErr = nil

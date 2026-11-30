@@ -9282,17 +9282,18 @@ paths:
     post:
       summary: File a case's GitHub issue through the engineering entity and register its internal counterpart (internal callers only; present only when GIT_INTERNALS_ENABLED=true).
       description: >-
-        Creates the GitHub issue in the repository mapped to the case's product, writes a
-        "GitHub issue filed" work note on the case and, for every issue type but Type/Patch,
-        registers a Product Discussion work item (PD number) linked to the case. A Type/Patch
-        request files the issue and adds the `patch` case tag but registers no work item
-        (kind UNTRACKED_PATCH). The request is idempotent on (case, idempotencyKey): repeating
+        Creates the GitHub issue in the repository mapped to the case's product and, for every
+        issue type but Type/Patch, registers a Product Discussion work item (PD number) linked to the
+        case and writes a "Product discussion opened: <PD number> - <portal link>" work note on the case
+        (the link is left out when the portal address is not configured). A Type/Patch
+        request files the issue, writes a "GitHub issue filed: <issue URL>" work note and adds the `patch`
+        case tag but registers no work item (kind UNTRACKED_PATCH). The request is idempotent on (case, idempotencyKey): repeating
         it returns the stored result with 200; a different body under the same key is a 409
         `idempotency_key_reused`. The same request (same case, requester and body) sent under a NEW key
         within 15 minutes of an earlier one is answered with the earlier one's result (200) when that is
         finished, or with `request_in_progress` while it runs; it never files a second issue. A request
-        that changed anything, or came later, is a new issue. The case must be open, work in progress,
-        waiting on WSO2 or reopened. A GitHub or engineering entity failure is a 502 (or 503 with Retry-After
+        that changed anything, or came later, is a new issue. The case must be Work in progress and Ongoing
+        (a 409 otherwise). A GitHub or engineering entity failure is a 502 (or 503 with Retry-After
         when rate limited) with a generic message.
       operationId: createProductWorkItem
       parameters:
@@ -10004,85 +10005,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
-  /product-work-items/{id}/reopen:
-    post:
-      summary: Re-open a closed product discussion's GitHub issue with a reason.
-      description: >-
-        Queues re-opening the issue (state reason reopened) and the reason as an ADD_COMMENT command (no comment is stored; it shows in the detail's `pendingComments` until delivered), in one transaction. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
-        and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
-        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `not_closed`, `command_pending` (a close or re-open is already waiting), `link_inactive`, `idempotency_key_reused`.
-      operationId: reopenProductDiscussion
-      parameters:
-        - name: id
-          in: path
-          required: true
-          schema:
-            type: string
-            format: uuid
-          description: Product discussion work item UUID.
-        - name: Idempotency-Key
-          in: header
-          required: false
-          schema:
-            type: string
-            maxLength: 200
-          description: A repeat with the same key on the same issue returns the first command with 200 instead of 202 and queues nothing.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ReopenProductDiscussionRequest'
-      responses:
-        "202":
-          description: The queued command.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
-        "200":
-          description: A repeat of an earlier request (same Idempotency-Key); nothing new was queued.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductDiscussionCommandResponse'
-        "400":
-          description: Invalid id, body (a reason of 1 to 60000 characters is required) or Idempotency-Key, or no signed-in user.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        "401":
-          description: Unauthorized.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        "403":
-          description: Not an internal caller.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        "404":
-          description: Product discussion (or command) not found.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        "409":
-          description: The action is not allowed now (see errorCode).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        "500":
-          description: Internal server error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-
   /product-work-items/{id}/commands/{commandId}/retry:
     post:
       summary: Retry a failed write-back command.
@@ -35937,13 +35859,6 @@ components:
       properties:
         body: {type: string, minLength: 1, maxLength: 60000, description: "The comment, trimmed. Sent to GitHub as `**<name>** (CS) wrote:` followed by a blank line and the text."}
 
-    ReopenProductDiscussionRequest:
-      type: object
-      additionalProperties: false
-      required: [reason]
-      properties:
-        reason: {type: string, minLength: 1, maxLength: 60000, description: "Why the issue is re-opened, trimmed. Posted as a portal comment (`Re-opened from the CSM portal. Reason:` and the text)."}
-
     AddProductDiscussionCommentResponse:
       type: object
       properties:
@@ -41197,7 +41112,7 @@ components:
             POST /cases/{id}/product-work-items, `idempotency_key_reused` (409: a key already used
             for a different request) and `request_in_progress` (409: the same request while another
             attempt with the key is still running; retry shortly), and, on
-            POST /product-work-items/{id}/comments, /board-status, /close, /reopen and /commands/{commandId}/retry,
+            POST /product-work-items/{id}/comments, /board-status, /close and /commands/{commandId}/retry,
             `link_inactive`, `not_waiting_on_cs`, `command_pending`, `no_tracking_board`, `already_closed`,
             `not_closed`, `discussion_closed`,
             `not_failed` (409) and `unsupported_status` (400), and `idempotency_key_reused` (409; the key

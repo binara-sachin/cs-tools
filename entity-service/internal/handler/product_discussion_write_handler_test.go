@@ -48,10 +48,6 @@ func (f *fakeWriteService) Close(_ context.Context, id, key string) (domain.GitH
 	f.called, f.id, f.key = "close", id, key
 	return domain.GitHubCommand{ID: "c3", Kind: "SET_STATE", Status: "PENDING"}, f.replay, f.err
 }
-func (f *fakeWriteService) Reopen(_ context.Context, id, key string, req domain.ReopenProductDiscussionRequest) (domain.GitHubCommand, bool, error) {
-	f.called, f.id, f.key = "reopen", id, key
-	return domain.GitHubCommand{ID: "c4", Kind: "SET_STATE", Status: "PENDING"}, f.replay, f.err
-}
 func (f *fakeWriteService) Retry(_ context.Context, id, commandID string) (domain.GitHubCommand, error) {
 	f.called, f.id, f.commandID = "retry", id, commandID
 	return domain.GitHubCommand{ID: commandID, Status: "PENDING"}, f.err
@@ -96,16 +92,6 @@ func TestProductDiscussionWriteHandler_StatusAndForwarding(t *testing.T) {
 	}
 	svc.replay = false
 
-	w = writeReq(h.ReopenProductWorkItem, "POST", "/x", `{"reason":"why"}`, idem, id)
-	if w.Code != http.StatusAccepted || svc.called != "reopen" || svc.id != "wi-1" || svc.key != "key-1" {
-		t.Fatalf("reopen: %d %+v", w.Code, svc)
-	}
-	svc.replay = true
-	if w = writeReq(h.ReopenProductWorkItem, "POST", "/x", `{"reason":"why"}`, idem, id); w.Code != http.StatusOK {
-		t.Errorf("reopen replay: %d", w.Code)
-	}
-	svc.replay = false
-
 	// Close takes an empty body or {}.
 	for _, body := range []string{"", "{}"} {
 		w = writeReq(h.CloseProductWorkItem, "POST", "/x", body, idem, id)
@@ -138,9 +124,6 @@ func TestProductDiscussionWriteHandler_BadBodies(t *testing.T) {
 		"board unknown field":   {h.SetBoardStatus, `{"status":"WAITING_ON_PRODUCT_TEAM","x":1}`},
 		"board missing body":    {h.SetBoardStatus, ``},
 		"close with unknown":    {h.CloseProductWorkItem, `{"x":1}`},
-		"reopen missing body":   {h.ReopenProductWorkItem, ``},
-		"reopen not json":       {h.ReopenProductWorkItem, `nope`},
-		"reopen unknown field":  {h.ReopenProductWorkItem, `{"reason":"x","y":1}`},
 		"retry with unknown":    {h.RetryCommand, `{"x":1}`},
 	} {
 		if w := writeReq(tc.fn, "POST", "/x", tc.body, nil, map[string]string{"id": "i", "commandId": "c"}); w.Code != http.StatusBadRequest || svc.called != "" {

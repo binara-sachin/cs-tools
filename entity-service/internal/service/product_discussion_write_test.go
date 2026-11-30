@@ -471,94 +471,13 @@ func TestCommandBackoff(t *testing.T) {
 	}
 }
 
-func TestProductDiscussionWrite_Reopen(t *testing.T) {
-	ctx := writeCtx("jane@wso2.com")
-	f := newFakeCommandRepo()
-	f.name = "Jane *Doe*"
-	f.link.GitHubState = "CLOSED"
-	svc := newWriteSvc(f)
-
-	cmd, replay, err := svc.Reopen(ctx, pwWI, "rk", domain.ReopenProductDiscussionRequest{Reason: "  needs more work "})
-	if err != nil || replay || cmd.Kind != "SET_STATE" {
-		t.Fatalf("reopen: %+v replay=%v err=%v", cmd, replay, err)
-	}
-	if len(f.reopens) != 1 {
-		t.Fatalf("InsertReopen calls = %d", len(f.reopens))
-	}
-	in := f.reopens[0]
-	if in.Text != "Re-opened from the CSM portal. Reason:\n\nneeds more work" {
-		t.Errorf("content = %q", in.Text)
-	}
-	if want := "**Jane Doe** (CS) wrote:\n\nRe-opened from the CSM portal. Reason:\n\nneeds more work"; in.GitHubBody != want {
-		t.Errorf("github body = %q", in.GitHubBody)
-	}
-	if string(in.StatePayload) != `{"state":"open","stateReason":"reopened"}` {
-		t.Errorf("payload = %s", in.StatePayload)
-	}
-	if in.IdempotencyKey != "rk" || in.RequestedBy != "jane@wso2.com" {
-		t.Errorf("input = %+v", in)
-	}
-	// Replay of a re-open key.
-	again, replay, err := svc.Reopen(ctx, pwWI, "rk", domain.ReopenProductDiscussionRequest{Reason: "x"})
-	if err != nil || !replay || again.ID != cmd.ID || f.inserts != 1 {
-		t.Fatalf("replay: %+v %v %v inserts=%d", again, replay, err, f.inserts)
-	}
-	// A re-open's key does not replay as a close.
-	_, _, err = svc.Close(ctx, pwWI, "rk")
-	wantPDConflict(t, err, apierror.CodeIdempotencyKeyReused)
-
-	// A close key does not replay as a re-open.
-	f.add(repository.CommandSetState, "PENDING", "ck").Payload = []byte(`{"state":"closed","stateReason":"completed"}`)
-	_, _, err = svc.Reopen(ctx, pwWI, "ck", domain.ReopenProductDiscussionRequest{Reason: "x"})
-	wantPDConflict(t, err, apierror.CodeIdempotencyKeyReused)
-	// A pre-existing close row with no state in its payload is a close.
-	f.add(repository.CommandSetState, "PENDING", "old").Payload = nil
-	_, _, err = svc.Reopen(ctx, pwWI, "old", domain.ReopenProductDiscussionRequest{Reason: "x"})
-	wantPDConflict(t, err, apierror.CodeIdempotencyKeyReused)
-}
-
-func TestProductDiscussionWrite_ReopenRefusals(t *testing.T) {
+func TestProductDiscussionWrite_ClosePendingRefused(t *testing.T) {
 	ctx := writeCtx("a@wso2.com")
-	good := domain.ReopenProductDiscussionRequest{Reason: "why"}
-
-	f := newFakeCommandRepo() // OPEN
-	_, _, err := newWriteSvc(f).Reopen(ctx, pwWI, "", good)
-	wantPDConflict(t, err, apierror.CodeNotClosed)
-
-	for name, reason := range map[string]string{"empty": "", "blank": " \n\t", "too long": strings.Repeat("a", 60001)} {
-		g := newFakeCommandRepo()
-		g.link.GitHubState = "CLOSED"
-		_, _, err := newWriteSvc(g).Reopen(ctx, pwWI, "", domain.ReopenProductDiscussionRequest{Reason: reason})
-		var ve *apierror.ValidationError
-		if !errors.As(err, &ve) || ve.Msg != msgPDReasonInvalid {
-			t.Errorf("%s: err = %v, want 400", name, err)
-		}
-	}
-	// 60000 runes is accepted.
-	g := newFakeCommandRepo()
-	g.link.GitHubState = "CLOSED"
-	if _, _, err := newWriteSvc(g).Reopen(ctx, pwWI, "", domain.ReopenProductDiscussionRequest{Reason: strings.Repeat("é", 60000)}); err != nil {
-		t.Errorf("60000 runes: %v", err)
-	}
-
-	h := newFakeCommandRepo()
-	h.link.GitHubState, h.link.LinkState = "CLOSED", "INACCESSIBLE"
-	_, _, err = newWriteSvc(h).Reopen(ctx, pwWI, "", good)
-	wantPDConflict(t, err, apierror.CodeLinkInactive)
-
 	p := newFakeCommandRepo()
-	p.link.GitHubState = "CLOSED"
 	p.pendErr = repository.ErrCommandPending
-	_, _, err = newWriteSvc(p).Reopen(ctx, pwWI, "", good)
+	_, _, err := newWriteSvc(p).Close(ctx, pwWI, "")
 	wantPDConflict(t, err, apierror.CodeCommandPending)
 	var ce *apierror.ConflictError
-	if errors.As(err, &ce) && ce.Msg != msgPDStatePending {
-		t.Errorf("message = %q", ce.Msg)
-	}
-	// A pending re-open also refuses a close with the same wording.
-	p.link.GitHubState = "OPEN"
-	_, _, err = newWriteSvc(p).Close(ctx, pwWI, "")
-	wantPDConflict(t, err, apierror.CodeCommandPending)
 	if errors.As(err, &ce) && ce.Msg != msgPDStatePending {
 		t.Errorf("close message = %q", ce.Msg)
 	}
@@ -661,17 +580,6 @@ func TestProductDiscussionWrite_StoresTheExpectedStateAtQueueTime(t *testing.T) 
 		t.Fatal(err)
 	}
 	want(t, f.cmds[cmd.ID].Expected, "OPEN", "WOC")
-
-	f = newFakeCommandRepo()
-	f.link.GitHubState, f.link.BoardStatusRaw = "CLOSED", nil
-	cmd, _, err = newWriteSvc(f).Reopen(ctx, pwWI, "", domain.ReopenProductDiscussionRequest{Reason: "why"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	want(t, f.cmds[cmd.ID].Expected, "CLOSED", "")
-	if len(f.reopens) != 1 || len(f.reopens[0].StateExpected) == 0 {
-		t.Errorf("InsertReopen input = %+v", f.reopens)
-	}
 
 	f = newFakeCommandRepo()
 	res, _, err := newWriteSvc(f).AddComment(ctx, pwWI, "", domain.AddProductDiscussionCommentRequest{Body: "hi"})

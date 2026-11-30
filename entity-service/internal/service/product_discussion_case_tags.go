@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/apierror"
@@ -132,7 +131,6 @@ func (s *productDiscussionCaseTagService) ApplyCaseTagRuleForCase(ctx context.Co
 			if _, err := s.cases.AddCaseTagAs(ctx, caseID, waitingOnProductTeamTag, productDiscussionTagActor); err != nil {
 				return fmt.Errorf("add %s: %w", waitingOnProductTeamTag, err)
 			}
-			s.note(ctx, caseID, waitingOnProductTeamTag+" added automatically: "+openIssuesText(st.OpenIssues))
 		case !want && has && system:
 			for _, a := range st.Tags {
 				if err := s.cases.RemoveCaseTagAs(ctx, caseID, a.TagID, productDiscussionTagActor); err != nil {
@@ -145,11 +143,6 @@ func (s *productDiscussionCaseTagService) ApplyCaseTagRuleForCase(ctx context.Co
 			if err := tx.ClearRecord(ctx, waitingOnProductTeamTag); err != nil {
 				return err
 			}
-			reason := "every linked product discussion is resolved or closed"
-			if st.ActiveLinks == 0 {
-				reason = "no product discussion is linked to the case any more"
-			}
-			s.note(ctx, caseID, waitingOnProductTeamTag+" removed automatically: "+reason)
 		case st.Recorded && !system:
 			// A record nothing backs (a person removed the tag, or took it over):
 			// drop it so the tag is manual from here on.
@@ -157,23 +150,6 @@ func (s *productDiscussionCaseTagService) ApplyCaseTagRuleForCase(ctx context.Co
 		}
 		return nil
 	})
-}
-
-// note writes the work note for an automatic change. The tag change has already
-// happened, so a failure here is logged and never fails or rolls back the rule.
-func (s *productDiscussionCaseTagService) note(ctx context.Context, caseID, content string) {
-	if _, err := s.cases.CreateCaseCommentAs(ctx, domain.CreateCaseCommentRequest{
-		CaseID: caseID, Type: domain.CommentTypeWorkNote, Content: content,
-	}, productDiscussionTagActor); err != nil {
-		slog.WarnContext(ctx, "case tag rule: the tag changed but its work note could not be written", "caseId", caseID, "err", err)
-	}
-}
-
-func openIssuesText(numbers []string) string {
-	if len(numbers) == 1 {
-		return "product discussion " + numbers[0] + " is open"
-	}
-	return "product discussions " + strings.Join(numbers, ", ") + " are open"
 }
 
 // applyCaseTagRule runs the rule after the caller's write has committed. It is best
@@ -226,6 +202,24 @@ func WithProductDiscussionSLA(svc ProductDiscussionService, sla WorkItemSLAEngin
 func WithProductDiscussionBotLogins(svc ProductDiscussionService, botLogins []string) ProductDiscussionService {
 	if s, ok := svc.(*productDiscussionService); ok {
 		s.bots = botLoginSet(botLogins)
+	}
+	return svc
+}
+
+// WithProductWorkItemPortalBaseURL sets the CSM portal address a product work item service
+// builds the product discussion link in the creation work note from. "" leaves the link out.
+func WithProductWorkItemPortalBaseURL(svc ProductWorkItemService, base string) ProductWorkItemService {
+	if s, ok := svc.(*productWorkItemService); ok {
+		s.portalBaseURL = base
+	}
+	return svc
+}
+
+// WithProductDiscussionPortalBaseURL sets the CSM portal address a product discussion service
+// builds the link in the link work note from. "" leaves the link out.
+func WithProductDiscussionPortalBaseURL(svc ProductDiscussionService, base string) ProductDiscussionService {
+	if s, ok := svc.(*productDiscussionService); ok {
+		s.portalBaseURL = base
 	}
 	return svc
 }

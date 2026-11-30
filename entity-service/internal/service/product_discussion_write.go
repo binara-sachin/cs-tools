@@ -49,11 +49,8 @@ const (
 	msgPDUnsupportedStatus       = "Only WAITING_ON_PRODUCT_TEAM can be set."
 	msgPDNotClosed               = "The GitHub issue is not closed."
 	msgPDDiscussionClosed        = "This discussion is closed. Re-open it to continue the conversation."
-	msgPDReasonInvalid           = "A reason of 1 to 60000 characters is required."
 	msgPDStatePending            = "A close or re-open of this discussion is already waiting to be delivered to GitHub."
 	productDiscussionCommentNote = "(CS) wrote:"
-	// productDiscussionReopenNote opens the reason comment a re-open posts.
-	productDiscussionReopenNote = "Re-opened from the CSM portal. Reason:"
 )
 
 // ProductDiscussionWriteService queues the portal's write actions on a product discussion
@@ -68,7 +65,6 @@ type ProductDiscussionWriteService interface {
 	AddComment(ctx context.Context, workItemID, key string, req domain.AddProductDiscussionCommentRequest) (resp domain.AddProductDiscussionCommentResponse, replay bool, err error)
 	SetBoardStatus(ctx context.Context, workItemID, key string, req domain.SetProductDiscussionBoardStatusRequest) (cmd domain.GitHubCommand, replay bool, err error)
 	Close(ctx context.Context, workItemID, key string) (cmd domain.GitHubCommand, replay bool, err error)
-	Reopen(ctx context.Context, workItemID, key string, req domain.ReopenProductDiscussionRequest) (cmd domain.GitHubCommand, replay bool, err error)
 	Retry(ctx context.Context, workItemID, commandID string) (domain.GitHubCommand, error)
 }
 
@@ -344,59 +340,6 @@ func (s *productDiscussionWriteService) Close(ctx context.Context, workItemID, k
 	}
 	if existed && setStatePayloadState(c.Payload) != "closed" {
 		return zero, false, conflict(msgPDKeyReused, apierror.CodeIdempotencyKeyReused)
-	}
-	return c.Domain(), existed, nil
-}
-
-func (s *productDiscussionWriteService) Reopen(ctx context.Context, workItemID, key string, req domain.ReopenProductDiscussionRequest) (domain.GitHubCommand, bool, error) {
-	var zero domain.GitHubCommand
-	email, key, err := s.caller(ctx, workItemID, key)
-	if err != nil {
-		return zero, false, err
-	}
-	reason := strings.TrimSpace(req.Reason)
-	if n := utf8.RuneCountInString(reason); n < 1 || n > maxProductDiscussionCommentChars {
-		return zero, false, &apierror.ValidationError{Msg: msgPDReasonInvalid}
-	}
-	l, err := s.link(ctx, workItemID)
-	if err != nil {
-		return zero, false, err
-	}
-	prev, err := s.replayOf(ctx, workItemID, key, repository.CommandSetState)
-	if err != nil {
-		return zero, false, err
-	}
-	if prev != nil {
-		if setStatePayloadState(prev.Payload) != "open" {
-			return zero, false, conflict(msgPDKeyReused, apierror.CodeIdempotencyKeyReused)
-		}
-		return prev.Domain(), true, nil
-	}
-	if err := checkReopen(l); err != nil {
-		return zero, false, err
-	}
-	name := email
-	n, nerr := s.repo.UserDisplayName(ctx, email)
-	if nerr != nil {
-		// A name is a nicety: the email names the author just as well.
-		slog.WarnContext(ctx, "product discussion re-open: reading the user's name failed; using the email", "err", nerr)
-	}
-	if n = cleanDisplayName(n); n != "" {
-		name = n
-	}
-	text := productDiscussionReopenNote + "\n\n" + reason
-	payload, _ := json.Marshal(map[string]string{"state": "open", "stateReason": "reopened"})
-	c, existed, err := s.repo.InsertReopen(ctx, repository.ReopenInput{
-		WorkItemID: workItemID, Text: text, GitHubBody: productDiscussionCommentBody(name, text),
-		StatePayload: payload, StateExpected: commandExpected(l), IdempotencyKey: key, RequestedBy: email,
-	})
-	switch {
-	case errors.Is(err, repository.ErrCommandPending):
-		return zero, false, conflict(msgPDStatePending, apierror.CodeCommandPending)
-	case errors.Is(err, repository.ErrIdempotencyKeyReused):
-		return zero, false, conflict(msgPDKeyReused, apierror.CodeIdempotencyKeyReused)
-	case err != nil:
-		return zero, false, err
 	}
 	return c.Domain(), existed, nil
 }

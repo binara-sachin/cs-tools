@@ -84,20 +84,6 @@ func (h *ProductDiscussionWriteHandler) CloseProductWorkItem(w http.ResponseWrit
 	writeProductDiscussionJSON(w, queuedStatus(replay), domain.ProductDiscussionCommandResponse{Command: cmd})
 }
 
-// ReopenProductWorkItem handles POST /product-work-items/{id}/reopen.
-func (h *ProductDiscussionWriteHandler) ReopenProductWorkItem(w http.ResponseWriter, r *http.Request) {
-	var req domain.ReopenProductDiscussionRequest
-	if !decodeRequest(w, r, &req) {
-		return
-	}
-	cmd, replay, err := h.svc.Reopen(r.Context(), r.PathValue("id"), r.Header.Get("Idempotency-Key"), req)
-	if err != nil {
-		writeProductDiscussionError(w, r, err)
-		return
-	}
-	writeProductDiscussionJSON(w, queuedStatus(replay), domain.ProductDiscussionCommandResponse{Command: cmd})
-}
-
 // RetryCommand handles POST /product-work-items/{id}/commands/{commandId}/retry.
 func (h *ProductDiscussionWriteHandler) RetryCommand(w http.ResponseWriter, r *http.Request) {
 	var body struct{}

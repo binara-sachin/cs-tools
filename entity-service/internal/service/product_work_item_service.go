@@ -138,6 +138,9 @@ type productWorkItemService struct {
 	access   AccessService
 	tagRule  ProductDiscussionCaseTagRule // nil: s_dip is not maintained (WithProductCaseTagRule)
 	sla      WorkItemSLAEngine            // nil: no SLA clock at creation (WithProductWorkItemSLA)
+	// portalBaseURL is the CSM portal address (WithProductWorkItemPortalBaseURL); "" leaves the
+	// link out of the creation work note.
+	portalBaseURL string
 }
 
 // NewProductWorkItemService constructs a ProductWorkItemService.
@@ -611,6 +614,10 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 		return &apierror.ServiceUnavailableError{Msg: msgProductNotRecorded}
 	}
 
+	// pdWorkItemID and pdNumber name the registered product discussion (set by step 1, which
+	// fills them on both the fresh and the already-registered path); the creation note quotes them.
+	var pdWorkItemID, pdNumber string
+
 	// 1. Registration (product discussion only): rows in one transaction, work_item_id
 	//    on the request, status still GITHUB_CREATED. A retry that finds a work
 	//    item already recorded skips this and never inserts a second one.
@@ -650,18 +657,32 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 		if out.Replayed {
 			return s.storedResponse(out, false, cr.ID)
 		}
+		pdWorkItemID, pdNumber = out.WorkItemID, out.Number
 	}
 
-	// 2. The case's patch tag (idempotent by label) and the "GitHub issue filed"
-	//    work note, through the case service so its follow-ups (comment_added
+	// 2. The case's patch tag (idempotent by label) and the creation work note
+	//    ("Product discussion opened: <PD number> - <portal link>", or "GitHub issue
+	//    filed: <url>" for an untracked patch), through the case service so its follow-ups (comment_added
 	//    event, dual-write ServiceNow mirror, watch list) run as for any note.
 	if kind == domain.ProductWorkItemKindUntrackedPatch {
 		if _, err := s.cases.AddCaseTagAs(regCtx, req.CaseID, patchCaseTag, email); err != nil {
 			return domain.CreateProductWorkItemResponse{}, false, notRecorded("patch tag", err)
 		}
 	}
+	noteContent := "GitHub issue filed: " + ref.HTMLURL
+	if kind == domain.ProductWorkItemKindProductDiscussion {
+		link := productDiscussionPortalURL(s.portalBaseURL, pdWorkItemID)
+		switch {
+		case pdNumber != "" && link != "":
+			noteContent = "Product discussion opened: " + pdNumber + " - " + link
+		case pdNumber != "":
+			noteContent = "Product discussion opened: " + pdNumber
+		case link != "":
+			noteContent = "Product discussion opened - " + link
+		}
+	}
 	if _, err := s.cases.CreateCaseCommentAs(regCtx, domain.CreateCaseCommentRequest{
-		CaseID: req.CaseID, Type: domain.CommentTypeWorkNote, Content: "GitHub issue filed: " + ref.HTMLURL,
+		CaseID: req.CaseID, Type: domain.CommentTypeWorkNote, Content: noteContent,
 	}, email); err != nil {
 		return domain.CreateProductWorkItemResponse{}, false, notRecorded("work note", err)
 	}
@@ -673,7 +694,7 @@ func (s *productWorkItemService) finishCreation(ctx context.Context, req domain.
 	// note succeeds and this COMPLETED write then fails (or the process dies
 	// between them), the retry sees GITHUB_CREATED and writes the note a second
 	// time. The tag cannot duplicate (it is idempotent by label); a second
-	// "GitHub issue filed" note on the case is the whole cost.
+	// creation note ("Product discussion opened" / "GitHub issue filed") on the case is the whole cost.
 	out, err := s.repo.CompleteRequest(regCtx, params)
 	if err != nil {
 		return domain.CreateProductWorkItemResponse{}, false, notRecorded("complete", err)
@@ -927,11 +948,12 @@ func validateProductWorkItemRequest(req *domain.CreateProductWorkItemRequest) er
 	return nil
 }
 
-// checkCaseState refuses a case that is not open for filing (the gate the
-// existing github-issue route applies).
+// checkCaseState refuses a case that is not open for filing: product work items
+// are created only while the case is Work in progress and Ongoing (stricter than
+// the legacy github-issue route's caseGithubIssueActionableStates).
 func checkCaseState(c repository.ProductWorkItemCase) error {
-	if _, ok := caseGithubIssueActionableStates[c.State]; !ok {
-		return &apierror.ConflictError{Msg: "Case is not in a state that allows filing a GitHub issue"}
+	if c.State != domain.CaseStateWorkInProgress || c.WorkState != domain.CaseWorkStateOngoing {
+		return &apierror.ConflictError{Msg: "A product discussion can only be opened while the case is Work in progress and Ongoing."}
 	}
 	return nil
 }

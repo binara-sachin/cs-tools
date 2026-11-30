@@ -547,7 +547,7 @@ func TestProductDiscussionLinkEffects(t *testing.T) {
 		if _, created, err := e.link(domain.LinkProductDiscussionRequest{WorkItemID: pdItem1}); err != nil || !created {
 			t.Fatalf("created=%v err=%v", created, err)
 		}
-		if len(cases.notes) != 1 || !strings.HasPrefix(cases.notes[0], "Linked to product discussion example-org/is#42 (PD0000001) by ") {
+		if len(cases.notes) != 1 || !strings.HasPrefix(cases.notes[0], "Linked to product discussion PD0000001 by ") || strings.Contains(cases.notes[0], "github.com") || strings.Contains(cases.notes[0], "example-org") {
 			t.Errorf("notes = %q", cases.notes)
 		}
 		if len(cmds.inputs) != 1 || cmds.inputs[0].IdempotencyKey != "case-link:link-1" || cmds.inputs[0].WorkItemID != pdItem1 ||
@@ -614,6 +614,31 @@ func TestProductDiscussionLinkEffects(t *testing.T) {
 	})
 }
 
+func TestProductDiscussionLinkNoteCarriesPortalLink(t *testing.T) {
+	e, cases, _ := newPDEffectsEnv()
+	e.svc = WithProductDiscussionPortalBaseURL(e.svc, "https://portal.example.test/")
+	e.repo.linkCreated = true
+	if _, created, err := e.link(domain.LinkProductDiscussionRequest{WorkItemID: pdItem1}); err != nil || !created {
+		t.Fatalf("created=%v err=%v", created, err)
+	}
+	if len(cases.notes) != 1 || !strings.HasSuffix(cases.notes[0], ": https://portal.example.test/product-discussions/"+pdItem1) {
+		t.Errorf("notes = %q", cases.notes)
+	}
+}
+
+func TestProductDiscussionPortalURL(t *testing.T) {
+	for _, tc := range []struct{ base, id, want string }{
+		{"https://p.test", "abc", "https://p.test/product-discussions/abc"},
+		{" https://p.test// ", "abc", "https://p.test/product-discussions/abc"},
+		{"", "abc", ""},
+		{"https://p.test", "", ""},
+	} {
+		if got := productDiscussionPortalURL(tc.base, tc.id); got != tc.want {
+			t.Errorf("productDiscussionPortalURL(%q, %q) = %q, want %q", tc.base, tc.id, got, tc.want)
+		}
+	}
+}
+
 func TestProductDiscussionUnlinkEffects(t *testing.T) {
 	t.Run("an unlink writes a case note and queues nothing", func(t *testing.T) {
 		e, cases, cmds := newPDEffectsEnv()
@@ -621,7 +646,7 @@ func TestProductDiscussionUnlinkEffects(t *testing.T) {
 		if err := e.svc.Unlink(pwCtx(), pwCaseID, pdItem1); err != nil {
 			t.Fatal(err)
 		}
-		if len(cases.notes) != 1 || !strings.HasPrefix(cases.notes[0], "Unlinked from product discussion ") || len(cmds.inputs) != 0 {
+		if len(cases.notes) != 1 || !strings.HasPrefix(cases.notes[0], "Unlinked from product discussion PD0000001 by ") || strings.Contains(cases.notes[0], "example-org") || len(cmds.inputs) != 0 {
 			t.Errorf("notes=%q commands=%+v", cases.notes, cmds.inputs)
 		}
 	})

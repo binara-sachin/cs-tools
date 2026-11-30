@@ -65,6 +65,7 @@ type ProductWorkItemCase struct {
 	Number     string
 	InternalID string
 	State      domain.CaseState
+	WorkState  domain.CaseWorkState
 	ProjectID  *string
 	AccountID  *string
 	// ProductName is the deployed product's catalogue name, DisplayName its
@@ -247,9 +248,9 @@ func NewProductWorkItemRepository(db *Scoped) ProductWorkItemRepository {
 func (r *productWorkItemRepo) LoadCase(ctx context.Context, caseID string) (ProductWorkItemCase, error) {
 	ctx = WithSystemIdentity(ctx)
 	var c ProductWorkItemCase
-	var internalID, state, prodName, dispName, slug, team *string
+	var internalID, state, workState, prodName, dispName, slug, team *string
 	err := r.db.QueryRow(ctx, `
-		SELECT wi.id::TEXT, wi.number, wi.wso2_id, `+caseLikeStateColumn+`,
+		SELECT wi.id::TEXT, wi.number, wi.wso2_id, `+caseLikeStateColumn+`, `+caseLikeWorkStateColumn+`,
 		       wi.project_id::TEXT, wi.account_id::TEXT,
 		       prod.name, prod.name || COALESCE(' ' || pv.version, ''),
 		       CASE WHEN wi.deployment_id IS NOT NULL
@@ -265,7 +266,7 @@ func (r *productWorkItemRepo) LoadCase(ctx context.Context, caseID string) (Prod
 		LEFT JOIN product prod ON prod.id = dp.product_id
 		LEFT JOIN product_version pv ON pv.id = dp.version_id
 		WHERE wi.id = $1::uuid AND wi.type = ANY(`+caseLikeWorkItemTypes+`)`, caseID,
-	).Scan(&c.ID, &c.Number, &internalID, &state, &c.ProjectID, &c.AccountID, &prodName, &dispName, &slug, &team)
+	).Scan(&c.ID, &c.Number, &internalID, &state, &workState, &c.ProjectID, &c.AccountID, &prodName, &dispName, &slug, &team)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ProductWorkItemCase{}, &apierror.NotFoundError{Msg: "case not found"}
 	}
@@ -279,6 +280,9 @@ func (r *productWorkItemRepo) LoadCase(ctx context.Context, caseID string) (Prod
 	c.Team = stringOrEmpty(team)
 	if state != nil {
 		c.State = domain.CaseState(strings.ToLower(*state))
+	}
+	if workState != nil {
+		c.WorkState = domain.CaseWorkState(strings.ToLower(*workState))
 	}
 	return c, nil
 }
