@@ -9774,7 +9774,7 @@ paths:
       description: >-
         Queues the comment for GitHub (a PENDING ADD_COMMENT command holding the text; no comment is stored) and answers with it as `pendingComment`. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
-        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `link_inactive`, `discussion_closed` (the issue is closed; re-open it first), `idempotency_key_reused`.
+        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `link_inactive`, `discussion_closed` (the issue is closed), `idempotency_key_reused`.
       operationId: addProductDiscussionComment
       parameters:
         - name: id
@@ -9932,7 +9932,7 @@ paths:
       description: >-
         Queues closing the issue with state reason completed. Internal callers only; present only when GIT_INTERNALS_ENABLED=true. The action is queued
         and delivered to GitHub by a worker; the issue's stored board and GitHub state change only when
-        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `already_closed`, `command_pending` (a close or re-open is already waiting), `link_inactive`, `idempotency_key_reused`.
+        GitHub confirms it. Another work item type is a 404. A 409 carries `errorCode`: `already_closed`, `command_pending` (a close is already waiting), `link_inactive`, `idempotency_key_reused`.
       operationId: closeProductDiscussion
       parameters:
         - name: id

@@ -24,7 +24,7 @@ import (
 )
 
 // ProductDiscussionWriteHandler serves the portal's write actions on a product discussion:
-// comment, move to WOW, close, re-open, and retry of a failed one. Each is queued (202) for
+// comment, move to WOW, close, and retry of a failed one. Each is queued (202) for
 // the worker; an Idempotency-Key repeat answers 200 with the first result.
 type ProductDiscussionWriteHandler struct {
 	svc service.ProductDiscussionWriteService

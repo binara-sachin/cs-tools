@@ -48,8 +48,8 @@ const (
 	msgPDCommandNotFailed        = "Only a failed request can be retried."
 	msgPDUnsupportedStatus       = "Only WAITING_ON_PRODUCT_TEAM can be set."
 	msgPDNotClosed               = "The GitHub issue is not closed."
-	msgPDDiscussionClosed        = "This discussion is closed. Re-open it to continue the conversation."
-	msgPDStatePending            = "A close or re-open of this discussion is already waiting to be delivered to GitHub."
+	msgPDDiscussionClosed        = "This discussion is closed."
+	msgPDStatePending            = "A close of this discussion is already waiting to be delivered to GitHub."
 	productDiscussionCommentNote = "(CS) wrote:"
 )
 

@@ -225,7 +225,7 @@ const (
 	CodeAlreadyClosed = "already_closed"
 	// CodeNotClosed: the stored GitHub state is not closed, so it cannot be re-opened.
 	CodeNotClosed = "not_closed"
-	// CodeDiscussionClosed: the issue is closed; comments are refused until it is re-opened.
+	// CodeDiscussionClosed: the issue is closed; comments are refused while it is closed.
 	CodeDiscussionClosed = "discussion_closed"
 	// CodeCommandNotFailed: a retry was asked for a command that is not FAILED.
 	CodeCommandNotFailed = "not_failed"
