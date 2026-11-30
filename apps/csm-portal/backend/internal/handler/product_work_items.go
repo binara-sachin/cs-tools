@@ -240,7 +240,6 @@ type productWorkItemClient interface {
 	CommentProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	SetProductWorkItemBoardStatus(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	CloseProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
-	ReopenProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error)
 	RetryProductWorkItemCommand(ctx context.Context, id, commandID string, body []byte, idempotencyKey string) (int, []byte, error)
 	GetProductWorkItemGitHubAsset(ctx context.Context, id, assetURL string) (entity.StreamedAsset, error)
 }
@@ -682,34 +681,6 @@ func (h *ProductWorkItemHandler) CloseProductWorkItem(w http.ResponseWriter, r *
 	h.writeBackAction(w, r, "CloseProductWorkItem", true, []string{id}, nil, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
 		return h.entity.CloseProductWorkItem(ctx, id, b, k)
 	}, "Failed to close product discussion.")
-}
-
-// maxReopenReasonChars is the longest re-open reason the entity service accepts.
-const maxReopenReasonChars = 60000
-
-const errMsgReopenReason = "A reason of 1 to 60000 characters is required."
-
-// validateReopenReason checks the re-open body before it is forwarded.
-func validateReopenReason(body []byte) string {
-	var req struct {
-		Reason string `json:"reason"`
-	}
-	if err := json.Unmarshal(body, &req); err != nil {
-		return errMsgReopenReason
-	}
-	if n := utf8.RuneCountInString(strings.TrimSpace(req.Reason)); n < 1 || n > maxReopenReasonChars {
-		return errMsgReopenReason
-	}
-	return ""
-}
-
-// ReopenProductWorkItem handles POST /product-work-items/{id}/reopen. The reason is
-// checked here (1 to 60000 characters) before the entity service is called.
-func (h *ProductWorkItemHandler) ReopenProductWorkItem(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	h.writeBackAction(w, r, "ReopenProductWorkItem", false, []string{id}, validateReopenReason, func(ctx context.Context, b []byte, k string) (int, []byte, error) {
-		return h.entity.ReopenProductWorkItem(ctx, id, b, k)
-	}, "Failed to re-open product discussion.")
 }
 
 // RetryProductWorkItemCommand handles POST /product-work-items/{id}/commands/{commandId}/retry.

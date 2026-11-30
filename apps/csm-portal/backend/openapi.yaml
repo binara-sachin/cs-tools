@@ -8093,7 +8093,7 @@ paths:
     post:
       summary: Add a portal comment to a product discussion.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"body":"text"}` (1 to 60000 characters after trimming). Answers `{pendingComment, command}` (`pendingComment` is optional and absent when the command has none). 409 `link_inactive` or `discussion_closed` (the issue is closed; re-open it first). Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"body":"text"}` (1 to 60000 characters after trimming). Answers `{pendingComment, command}` (`pendingComment` is optional and absent when the command has none). 409 `link_inactive` or `discussion_closed` (the issue is closed). Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
       operationId: commentProductWorkItem
       security:
         - bearerAuth: []
@@ -8275,7 +8275,7 @@ paths:
     post:
       summary: Close a product discussion on GitHub.
       description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{}` (may be omitted). Answers `{command}`; a SET_STATE command carries `targetState` (`CLOSED` here, `OPEN` for a re-open). 409 `already_closed`, `command_pending` or `link_inactive`. Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
+        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{}` (may be omitted). Answers `{command}`; a SET_STATE command carries `targetState` (`CLOSED` here). 409 `already_closed`, `command_pending` or `link_inactive`. Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
       operationId: closeProductWorkItem
       security:
         - bearerAuth: []
@@ -8361,97 +8361,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorPayload'
-  /product-work-items/{id}/reopen:
-    post:
-      summary: Re-open a closed product discussion on GitHub with a reason.
-      description: |
-        Registered only when the backend runs with `GIT_INTERNALS_ENABLED=true`; otherwise the path does not exist (404). The entity service re-checks that the caller is internal. The body is `{"reason":"text"}` (1 to 60000 characters after trimming, else 400 with no upstream call); the reason is posted to the issue as a portal comment together with the re-open. Answers `{command}` (`targetState` `OPEN`). 409 `not_closed`, `command_pending` (a close or re-open is already waiting) or `link_inactive`. Stored issue state is not changed by this call; it changes when GitHub confirms. A 409 carries the reason in `message` and its stable name in `errorCode`.
-      operationId: reopenProductWorkItem
-      security:
-        - bearerAuth: []
-      parameters:
-        - name: id
-          in: path
-          required: true
-          description: UUID of the product discussion.
-          schema:
-            type: string
-            format: uuid
-        - name: Idempotency-Key
-          in: header
-          required: false
-          description: Optional, 1 to 200 printable characters. A repeat with the same key on the same item returns the first command (200 instead of 202).
-          schema:
-            type: string
-            maxLength: 200
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProductWorkItemPassthrough'
-      responses:
-        "200":
-          description: A repeat of an earlier request with the same Idempotency-Key; the first result.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductWorkItemPassthrough'
-        "202":
-          description: Accepted. The command is queued for delivery to GitHub.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductWorkItemPassthrough'
-        "400":
-          description: Bad request (including a missing or over-long reason).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "401":
-          description: Unauthorized.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "403":
-          description: Forbidden (not an internal caller).
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "404":
-          description: Not found.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "409":
-          description: Conflict. The message carries the reason and `errorCode` its stable name.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "413":
-          description: Request entity too large.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "500":
-          description: Internal server error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-        "503":
-          description: Upstream unavailable.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorPayload'
-
   /product-work-items/{id}/commands/{commandId}/retry:
     post:
       summary: Retry a failed write-back command.

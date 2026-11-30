@@ -557,7 +557,6 @@ func main() {
 		route("POST /product-work-items/{id}/comments", handler.PermWrite, productWorkItemHandler.CommentProductWorkItem)
 		route("POST /product-work-items/{id}/board-status", handler.PermWrite, productWorkItemHandler.SetProductWorkItemBoardStatus)
 		route("POST /product-work-items/{id}/close", handler.PermWrite, productWorkItemHandler.CloseProductWorkItem)
-		route("POST /product-work-items/{id}/reopen", handler.PermWrite, productWorkItemHandler.ReopenProductWorkItem)
 		route("POST /product-work-items/{id}/commands/{commandId}/retry", handler.PermWrite, productWorkItemHandler.RetryProductWorkItemCommand)
 	}
 	route("POST /cases/{id}/tags", handler.PermWrite, caseHandler.AddCaseTag)

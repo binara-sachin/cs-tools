@@ -72,7 +72,6 @@ func TestProductWorkItemRoutePermissions(t *testing.T) {
 		"POST /product-work-items/{id}/comments":                   "handler.PermWrite",
 		"POST /product-work-items/{id}/board-status":               "handler.PermWrite",
 		"POST /product-work-items/{id}/close":                      "handler.PermWrite",
-		"POST /product-work-items/{id}/reopen":                     "handler.PermWrite",
 		"POST /product-work-items/{id}/commands/{commandId}/retry": "handler.PermWrite",
 		"POST /cases/{id}/product-work-items/links":                "handler.PermWrite",
 		"DELETE /cases/{id}/product-work-items/{workItemId}/link":  "handler.PermWrite",

@@ -993,11 +993,6 @@ func (c *CustomerEntityClient) CloseProductWorkItem(ctx context.Context, id stri
 	return c.postProductWorkItemAction(ctx, fmt.Sprintf("/product-work-items/%s/close", url.PathEscape(id)), body, idempotencyKey)
 }
 
-// ReopenProductWorkItem calls POST /product-work-items/{id}/reopen.
-func (c *CustomerEntityClient) ReopenProductWorkItem(ctx context.Context, id string, body []byte, idempotencyKey string) (int, []byte, error) {
-	return c.postProductWorkItemAction(ctx, fmt.Sprintf("/product-work-items/%s/reopen", url.PathEscape(id)), body, idempotencyKey)
-}
-
 // RetryProductWorkItemCommand calls POST /product-work-items/{id}/commands/{commandId}/retry.
 func (c *CustomerEntityClient) RetryProductWorkItemCommand(ctx context.Context, id, commandID string, body []byte, idempotencyKey string) (int, []byte, error) {
 	return c.postProductWorkItemAction(ctx, fmt.Sprintf("/product-work-items/%s/commands/%s/retry", url.PathEscape(id), url.PathEscape(commandID)), body, idempotencyKey)
