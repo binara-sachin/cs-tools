@@ -14,21 +14,49 @@
 // specific language governing permissions and limitations
 // under the License.
 
+/** What the backend last reported in `GET /users/me`; undefined until then,
+ * or when the backend predates the field. */
+let backendValue: boolean | undefined;
+const listeners = new Set<() => void>();
+
+/**
+ * Records the backend's `gitInternalsEnabled` (from `GET /users/me`). Anything
+ * but a boolean clears it, which leaves the config key in charge.
+ *
+ * `/users/me` settles before the app shell renders any page or the sidebar
+ * (see `AuthGuard.tsx`), so every reader below sees the value on first render.
+ */
+export function setGitInternalsFromBackend(value: unknown): void {
+  const next = typeof value === "boolean" ? value : undefined;
+  if (next === backendValue) return;
+  backendValue = next;
+  for (const listener of listeners) listener();
+}
+
+/** Calls `listener` whenever the backend's value changes. For module-level
+ * caches derived from the flag (`featureFlags.ts`). */
+export function onGitInternalsChange(listener: () => void): void {
+  listeners.add(listener);
+}
+
 /**
  * Whether the internal Git issue / product discussion feature is on for this
  * deployment.
  *
- * Read from the runtime `window.config.CSM_GIT_INTERNALS_ENABLED` key, which
- * must match the backend's `GIT_INTERNALS_ENABLED`. Off is the default: only
- * `true` (the boolean, or the string `"true"` for platforms that inject config
- * as strings) turns it on. Off hides the Product discussions dashboard page
- * and the "Product discussion" option of the cases list type filters.
+ * The backend decides: `GET /users/me` carries its `GIT_INTERNALS_ENABLED` as
+ * `gitInternalsEnabled`, so turning the feature on is one backend setting.
+ * Only when the backend does not send the field (an older backend) does the
+ * runtime `window.config.CSM_GIT_INTERNALS_ENABLED` key decide: `true` (the
+ * boolean, or the string `"true"` for platforms that inject config as
+ * strings) turns it on, anything else is off. Off hides the Product
+ * discussions dashboard page and the "Product discussion" option of the cases
+ * list type filters.
  *
- * Read at call time (not module load) so a test can set `window.config` per
- * case; the value is fixed for a real page load anyway. Exposed to the rest of
- * the app through `featureFlags.ts`.
+ * Read at call time (not module load). Exposed to the rest of the app through
+ * `featureFlags.ts`.
  */
 export function isGitInternalsEnabled(): boolean {
+  if (backendValue !== undefined) return backendValue;
   const raw = window.config?.CSM_GIT_INTERNALS_ENABLED;
   return raw === true || (typeof raw === "string" && raw.trim().toLowerCase() === "true");
 }

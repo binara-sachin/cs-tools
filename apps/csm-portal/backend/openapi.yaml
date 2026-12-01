@@ -28003,6 +28003,12 @@ components:
             The portal roles the caller holds, decided from the roles on their token. A caller can
             hold several. Always present; empty when they hold none. This is not the entity
             service's own role data, which is no longer returned here.
+        gitInternalsEnabled:
+          type: boolean
+          description: >
+            Whether git internals (product discussions) is on for this backend
+            (`GIT_INTERNALS_ENABLED`). Always present. The webapp shows the product discussion
+            dashboard page and the "Product discussion" type filter from this value.
         phoneNumber:
           type: string
           description: >

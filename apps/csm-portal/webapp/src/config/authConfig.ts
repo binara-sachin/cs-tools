@@ -151,10 +151,11 @@ declare global {
        */
       CSM_MIGRATION_ONBOARDING_STATUS_ENABLED?: boolean | string;
       /**
-       * Internal Git issues / product discussions. Must match the backend's
-       * `GIT_INTERNALS_ENABLED`. Off (default): the Product discussions
-       * dashboard page and the "Product discussion" case type filter option
-       * are hidden. See `gitInternalsConfig.ts`.
+       * Internal Git issues / product discussions. Fallback only: the backend's
+       * `GIT_INTERNALS_ENABLED` (reported in `GET /users/me`) decides when it
+       * is sent. Off (default): the Product discussions dashboard page and the
+       * "Product discussion" case type filter option are hidden. See
+       * `gitInternalsConfig.ts`.
        */
       CSM_GIT_INTERNALS_ENABLED?: boolean | string;
       /**
