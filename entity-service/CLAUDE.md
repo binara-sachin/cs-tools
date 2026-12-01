@@ -12843,13 +12843,12 @@ clause is untouched. The ServiceNow service cannot ask upstream to omit it, so i
 
 ## Product discussions (internal GitHub issues raised from a case)
 
-Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0311, 0312, 0313, 100030 and 100031): an
+Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0311, 0312 and 100030): an
 issue in a product team's internal repository, raised from a support case. **Thin mirror: no GitHub content is stored** (no
 issue body, no comment; the title and metadata only). Tables:
 `product_discussion` (extension), `github_issue_link` (the GitHub side, one row per GitHub-backed
 work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one active per (issue, case) pair since 0312, so an issue can affect many cases),
 `work_item_status_event` (status history, `dedupe_key` unique),
-`board_status_map` (one global map of board column → normalised status) and
 `work_item_creation_request` (idempotency of the create endpoint).
 
 - **Internal only.** Every new table is internal-only under RLS. Product discussions copy the
@@ -12981,7 +12980,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   A database error while looking the link up is returned (500, a failed delivery), no longer "not linked". `projects_v2_item` edited with `field_name == "Status"` is applied only when
   `changes.field_value.project_number` (the payload carries it) is the `board_project_number` of a
   `product_repo_mapping` row for the link's repository (and the payload's organisation is the link's owner):
-  raw name -> `board_status_map` (OTHER when unknown), `board_status_*` and `board_item_id` (the numeric item id)
+  raw name -> the board status map, a constant in code (`repository.boardStatusMap`, `ResolveBoardStatus`; a column not in it is OTHER, and adding a column is a code change), `board_status_*` and `board_item_id` (the numeric item id)
   on the link, and an event (source WEBHOOK, dedupe key = delivery id, `occurred_on` = the item's `updated_at`,
   from = the link's previous board status); an older move is kept as history without moving the link. Item
   `created` carries no project number, so it records the item only for a project node id a Status edit already
@@ -13235,13 +13234,13 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   (`internalOnly`) and `POST /product-work-items/sla-snapshots` (`serviceOnly`; csm-scheduled-tasks, once a day).
   Every definition is in `service/product_lead_dashboard.go` (`leadModel`, pure: `now` is passed in), fed by the phase 4
   loader plus the RESPONSE clock, `github_updated_on` and `board_status_raw`, and by `repository/product_lead_dashboard_repo.go`
-  (tier policies, `board_status_map`, the snapshot table). Two clocks always: acknowledgement (RESPONSE) and resolution; a
+  (tier policies, the board status map constant `repository.boardStatusMap`, the snapshot table). Two clocks always: acknowledgement (RESPONSE) and resolution; a
   discussion's bucket per clock is violated, atRisk, onTrack, paused, finished or none, and the six partition the open set.
   **No priority is named in Go:** the tiers are the `priority=X` equality terms of the active `PRODUCT_DISCUSSION`
   `sla_policy.start_condition` rows (read with `internal/slacondition`), natural order; a stored priority that is not a tier
   reads as null. A new tier is new policy rows, nothing else. `products` filters all but `byProduct`/`volume`/`options`,
   `priorities` all but `byPriority`/`options`; a count on the overview equals `total` of the matching `/items` call.
-  `product_discussion_sla_snapshot` (migration 0313, RLS 100031, not audited) holds one row per open discussion per
+  `product_discussion_sla_snapshot` (migration 0312, RLS 100030, not audited) holds one row per open discussion per
   Asia/Kolkata day (`status` is the effective state: reopen applied, OPEN when off the board); the write replaces the day
   (`?date=` today or yesterday only, so a run just after midnight can still label its own day; the state is always live) and
   prunes rows older than 400 days from today. `options.statuses` is built in code (OPEN, REOPENED, the non-terminal map
@@ -13257,9 +13256,8 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   makes a card still on RESOLVED/CLOSED open again, as the SLA engine reads it; not on a board = open). The rule runs
   after a create (once the request is COMPLETED), a link and an unlink, a webhook state change, deleted or transferred
   delivery, and every reconcile visit, under a per-case advisory lock, and never fails the
-  request. **It only removes an `s_dip` it added itself**: the add is recorded in `case_tag_automation` (migration
-  0312, internal-only RLS 100030, excluded from the audit log) and every attachment must have `created_by` =
-  `product-discussion-case-tags`; a tag a person added (before, or re-added after removing the system's) is never removed.
+  request. **It only removes an `s_dip` when every attachment of the tag on the case was created by the rule's own actor**
+  (`work_item_tag.created_by` = `product-discussion-case-tags`); a tag a person attached, or re-attached after removing it, is manual and is never removed.
   A case with no product-discussion link is never touched; `patch` is never removed. Each automatic change writes a work
   note. Tags go through `CaseService.AddCaseTagAs` / `RemoveCaseTagAs` (the latter is `RemoveCaseTag` with an explicit
   actor, for callers with no user token). Known limits: the lock transaction holds a pooled connection while the tag
