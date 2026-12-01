@@ -21,6 +21,7 @@ import {
 } from "@tanstack/react-query";
 import { ApiQueryKeys } from "@constants/apiConstants";
 import { useBackendApi } from "@api/backend/client";
+import { isGitInternalsEnabled } from "@config/gitInternalsConfig";
 import type {
   BeCreateCaseGithubIssuePayload,
   BeCreateCaseGithubIssueResponse,
@@ -30,7 +31,10 @@ export interface PostCaseGithubIssueInput extends BeCreateCaseGithubIssuePayload
   /** UUID of the case the issue is filed against (path param, not body). */
   caseId: string;
   /** Sent as the `Idempotency-Key` header (never in the body), so a repeated
-   * submit of the same open dialog files at most one issue. */
+   * submit of the same open dialog files at most one issue. Only sent while
+   * git internals is on (the backend's flag, see `gitInternalsConfig.ts`): a
+   * backend without it neither uses the key nor allows the header in CORS,
+   * so the browser would block the request. */
   idempotencyKey?: string;
 }
 
@@ -68,7 +72,9 @@ export function usePostCaseGithubIssue(): UseMutationResult<
         BeCreateCaseGithubIssueResponse
       >(`/cases/${encodeURIComponent(caseId)}/github-issues`,
         payload,
-        idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : undefined,
+        idempotencyKey && isGitInternalsEnabled()
+          ? { headers: { "Idempotency-Key": idempotencyKey } }
+          : undefined,
       );
     },
     onSuccess: (_data, variables) => {

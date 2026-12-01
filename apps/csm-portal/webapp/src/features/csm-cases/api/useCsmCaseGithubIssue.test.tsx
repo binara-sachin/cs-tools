@@ -17,7 +17,7 @@
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiQueryKeys } from "@constants/apiConstants";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
 const postMock = vi.fn();
@@ -25,6 +25,7 @@ vi.mock("@api/backend/client", () => ({
   useBackendApi: () => ({ post: postMock }),
 }));
 
+import { setGitInternalsFromBackend } from "@config/gitInternalsConfig";
 import { usePostCaseGithubIssue } from "@features/csm-cases/api/useCsmCaseGithubIssue";
 
 const qc = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -41,7 +42,24 @@ const input = {
 } as unknown as Parameters<ReturnType<typeof usePostCaseGithubIssue>["mutate"]>[0];
 
 describe("usePostCaseGithubIssue", () => {
+  afterEach(() => {
+    setGitInternalsFromBackend(undefined);
+    postMock.mockReset();
+  });
+
+  it("sends no Idempotency-Key header while git internals is off, and keeps the key out of the body", async () => {
+    setGitInternalsFromBackend(false);
+    postMock.mockResolvedValue({});
+    const { result } = renderHook(() => usePostCaseGithubIssue(), { wrapper });
+    result.current.mutate({ ...input, idempotencyKey: "key-123" });
+    await waitFor(() => expect(postMock).toHaveBeenCalled());
+    const [, body, options] = postMock.mock.calls[0];
+    expect(body).not.toHaveProperty("idempotencyKey");
+    expect(options).toBeUndefined();
+  });
+
   it("sends the key as an Idempotency-Key header and keeps it out of the body", async () => {
+    setGitInternalsFromBackend(true);
     postMock.mockResolvedValue({});
     const { result } = renderHook(() => usePostCaseGithubIssue(), { wrapper });
     result.current.mutate({ ...input, idempotencyKey: "key-123" });
