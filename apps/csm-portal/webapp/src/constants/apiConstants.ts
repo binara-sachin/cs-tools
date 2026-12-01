@@ -162,6 +162,7 @@ export const ApiQueryKeys = {
   CSM_PRODUCT_WORK_ITEM_ASSET: "csm-product-work-item-asset",
   CSM_PRODUCT_DISCUSSION_LINK_SEARCH: "csm-product-discussion-link-search",
   CSM_PRODUCT_DISCUSSION_DASHBOARD: "csm-product-discussion-dashboard",
+  CSM_PRODUCT_DISCUSSION_QUICK_SEARCH: "csm-product-discussion-quick-search",
   CSM_INCIDENT_TASKS: "csm-incident-tasks",
   CSM_INCIDENT_TASK_DETAILS: "csm-incident-task-details",
   CSM_CASE_SEARCH_BY_QUERY: "csm-case-search-by-query",
