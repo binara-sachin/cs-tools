@@ -29,7 +29,7 @@ import (
 )
 
 // The product-discussion SLA engine end to end against PostgreSQL with the three
-// policies migration 0311 seeds (the Acknowledgement/Response and Resolution clocks). Work items, events and clocks are inserted
+// policies migration 0312 seeds (the Acknowledgement/Response and Resolution clocks). Work items, events and clocks are inserted
 // with fixed instants, "now" is injected, and the stored sla rows are asserted
 // exactly. Skipped without ENTITY_TEST_DATABASE_URL.
 
@@ -64,7 +64,7 @@ func newPDSLAEnv(t *testing.T) *pdSLAEnv {
 	e := &pdSLAEnv{t: t, pool: pool, ctx: repository.WithSystemIdentity(context.Background())}
 	var active int
 	if err := pool.QueryRow(e.ctx, `
-		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0311')
+		SELECT count(*) FILTER (WHERE is_active AND created_by = 'migration-0312')
 		  FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND name LIKE 'Product Discussion P%'`).Scan(&active); err != nil || active != 7 {
 		t.Fatalf("the migration's product discussion policies are not applied (active %d, err %v)", active, err)
 	}
@@ -188,7 +188,7 @@ type pdRow struct {
 
 // rows returns the RESOLUTION-clock rows of the work item, oldest first (the clocks the
 // single-clock tests were written for; the RESPONSE clocks of migration
-// 0311 are read with allRows).
+// 0312 are read with allRows).
 func (e *pdSLAEnv) rows() []pdRow {
 	return e.queryRows(`AND sp.target = 'RESOLUTION'`, `s.created_on, s.id`)
 }

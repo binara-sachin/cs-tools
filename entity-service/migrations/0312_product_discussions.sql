@@ -47,7 +47,7 @@
 --
 -- Vocabularies are CHECK constraints, not Postgres enums, so adding a value is an
 -- ordinary migration. Additive and idempotent: safe to re-run. The work item type
--- itself is added by 0310_work_item_type_add_product_discussion.sql.
+-- itself is added by 0311_work_item_type_add_product_discussion.sql.
 
 -- The seeds below write to tables that are under row-level security once the RLS
 -- file has run, so a re-run must act as an internal session (as 0254 and 0292 do).
@@ -369,7 +369,7 @@ INSERT INTO sla_policy (
     id, created_on, updated_on, created_by, updated_by, name, is_active, target, duration,
     schedule, retroactive, when_to_cancel, when_to_resume, start_condition, stop_condition,
     pause_condition, source, applies_to)
-SELECT gen_random_uuid(), NOW(), NOW(), 'migration-0311', 'migration-0311',
+SELECT gen_random_uuid(), NOW(), NOW(), 'migration-0312', 'migration-0312',
        v.name, TRUE, v.target::sla_policy_target_enum, v.duration::interval,
        v.schedule, TRUE, 'NEVER'::sla_policy_when_to_cancel_enum,
        'PAUSE_CONDITIONS_ARE_NOT_MET'::sla_policy_when_to_resume_enum,

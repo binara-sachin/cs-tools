@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-// The two-clock scheme of migration 0311 (an Acknowledgement/Response clock and a Resolution
+// The two-clock scheme of migration 0312 (an Acknowledgement/Response clock and a Resolution
 // clock per priority) end to end against PostgreSQL, on the environment of
 // sla_product_discussion_integration_test.go. Skipped without ENTITY_TEST_DATABASE_URL.
 

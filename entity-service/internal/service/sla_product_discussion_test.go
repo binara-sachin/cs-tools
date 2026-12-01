@@ -28,7 +28,7 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/slacondition"
 )
 
-// The resolution-clock conditions migration 0311 seeds, verbatim.
+// The resolution-clock conditions migration 0312 seeds, verbatim.
 const (
 	pdSeedStartP1 = "priority=P1^stateNOT INRESOLVED,CLOSED"
 	pdSeedStartP2 = "priority=P2^stateNOT INRESOLVED,CLOSED"
@@ -41,7 +41,7 @@ const (
 // these strings, each parses with no unknown clause, and each evaluates as the
 // policy intends on sample facts.
 func TestProductDiscussionSLA_MigrationConditionsParse(t *testing.T) {
-	raw, err := os.ReadFile("../../migrations/0311_product_discussions.sql")
+	raw, err := os.ReadFile("../../migrations/0312_product_discussions.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

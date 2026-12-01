@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Migration 0311 (product_discussions): the two-clock product discussion SLA policies it seeds. Run against a real Postgres
+// Migration 0312 (product_discussions): the two-clock product discussion SLA policies it seeds. Run against a real Postgres
 // with the migration applied; skipped without ENTITY_TEST_DATABASE_URL. The test runs the
 // file's SQL again inside a transaction that is rolled back.
 
@@ -28,7 +28,7 @@ import (
 
 func TestProductDiscussionTwoClockPoliciesMigration(t *testing.T) {
 	ctx, tx := pdTx(t)
-	sqlBytes, err := os.ReadFile("../../migrations/0311_product_discussions.sql")
+	sqlBytes, err := os.ReadFile("../../migrations/0312_product_discussions.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestProductDiscussionTwoClockPoliciesMigration(t *testing.T) {
 	pdExec(t, ctx, tx, string(sqlBytes))
 	after := rows()
 	if !reflect.DeepEqual(before, after) {
-		t.Fatalf("running 0311 again changed the policies:\n before %v\n after  %v", before, after)
+		t.Fatalf("running 0312 again changed the policies:\n before %v\n after  %v", before, after)
 	}
 
 	const (
@@ -68,7 +68,7 @@ func TestProductDiscussionTwoClockPoliciesMigration(t *testing.T) {
 		resStop  = "stateINRESOLVED,CLOSED"
 	)
 	row := func(name, target, dur, sched, startCond, stop string) string {
-		return name + "|true|" + target + "|" + dur + "|" + sched + "|true|NEVER|PAUSE_CONDITIONS_ARE_NOT_MET|" + startCond + "|" + stop + "|waits_on=CS|CSM|migration-0311|migration-0311"
+		return name + "|true|" + target + "|" + dur + "|" + sched + "|true|NEVER|PAUSE_CONDITIONS_ARE_NOT_MET|" + startCond + "|" + stop + "|waits_on=CS|CSM|migration-0312|migration-0312"
 	}
 	want := map[string]string{
 		"Product Discussion P0 Response":        row("Product Discussion P0 Response", "RESPONSE", "01:00:00", "CS 24x7", "priority=P0"+ackStart, ackStop),
@@ -92,7 +92,7 @@ func TestProductDiscussionTwoClockPoliciesMigration(t *testing.T) {
 			t.Errorf("%s:\n got  %s\n want %s", n, got[n], w)
 		}
 	}
-	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND is_active AND created_by = 'migration-0311'`); n != 7 {
+	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND is_active AND created_by = 'migration-0312'`); n != 7 {
 		t.Errorf("active new policies = %d, want 7", n)
 	}
 	if n := pdScalar[int](t, ctx, tx, `SELECT count(*) FROM sla_policy WHERE applies_to = 'PRODUCT_DISCUSSION' AND is_active`); n != 7 {

@@ -32,7 +32,7 @@ import (
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/domain"
 )
 
-// The outbound half of the product discussion write-back (migration 0311_product_discussions.sql): portal
+// The outbound half of the product discussion write-back (migration 0312_product_discussions.sql): portal
 // actions queued for GitHub in github_command, and what the worker records about
 // each attempt. Identity: the methods that serve a portal request (Insert*, Get,
 // ListForWorkItem, Retry) run under the caller's identity; the worker's (ClaimDue,
@@ -112,7 +112,7 @@ type GitHubCommand struct {
 type NewGitHubCommand struct {
 	WorkItemID string
 	Kind       string
-	// Payload is the JSON document stored as-is (see the 0311 column comment).
+	// Payload is the JSON document stored as-is (see the 0312 column comment).
 	Payload        json.RawMessage
 	IdempotencyKey string // "" for none
 	RequestedBy    string

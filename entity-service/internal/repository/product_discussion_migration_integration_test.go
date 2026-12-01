@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Migrations 0310, 0311 and 100030: product discussions (work item type PRODUCT_DISCUSSION,
+// Migrations 0311, 0312 and 100030: product discussions (work item type PRODUCT_DISCUSSION,
 // its tables, the internal-only row-level security). Run against a real Postgres
 // with those migrations applied; skipped without ENTITY_TEST_DATABASE_URL.
 //

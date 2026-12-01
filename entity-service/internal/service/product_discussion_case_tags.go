@@ -51,7 +51,7 @@ const (
 //
 //   - It only acts on a case that has, or had, an AFFECTS link from a product discussion.
 //   - It only removes an s_dip it added itself (case_tag_automation, migration
-//     0311, and a tag attachment written under productDiscussionTagActor). An s_dip a
+//     0312, and a tag attachment written under productDiscussionTagActor). An s_dip a
 //     person added, before or after the system, stays until a person removes it.
 //
 // The rule is recomputed from the case's current tags and links on every call, so

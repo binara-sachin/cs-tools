@@ -14,7 +14,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Migrations 0312 and 100031 (product_discussion_sla_snapshot) and the repository that
+// Migrations 0313 and 100031 (product_discussion_sla_snapshot) and the repository that
 // reads and writes it. Run against a real Postgres with those migrations applied; skipped
 // without ENTITY_TEST_DATABASE_URL.
 
@@ -221,7 +221,7 @@ func TestProductLeadDashboardRepositoryPoliciesAndStatuses(t *testing.T) {
 		}
 	}
 	if !sawResolution {
-		t.Skip("the product discussion SLA policies of migration 0311 are not in this database")
+		t.Skip("the product discussion SLA policies of migration 0312 are not in this database")
 	}
 	statuses, err := repo.ListStatuses(ctx)
 	if err != nil {

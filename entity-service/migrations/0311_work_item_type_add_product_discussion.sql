@@ -15,7 +15,7 @@
 -- under the License.
 
 -- A Product Discussion is a work item of its own (PD number, product_discussion,
--- migration 0311): the support case's internal counterpart, backed by one GitHub
+-- migration 0312): the support case's internal counterpart, backed by one GitHub
 -- issue in a product team's repository. Kept in its own file: ALTER TYPE ... ADD
 -- VALUE can't run in the same transaction as a statement that uses the new value,
 -- and one runner applies each file in a single transaction.

@@ -13682,11 +13682,11 @@ clause is untouched. The ServiceNow service cannot ask upstream to omit it, so i
 
 ## Product discussions (internal GitHub issues raised from a case)
 
-Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0310, 0311, 0312, 100030 and 100031): an
+Work item type `PRODUCT_DISCUSSION` (number series `PD`, migrations 0311, 0312, 0313, 100030 and 100031): an
 issue in a product team's internal repository, raised from a support case. **Thin mirror: no GitHub content is stored** (no
 issue body, no comment; the title and metadata only). Tables:
 `product_discussion` (extension), `github_issue_link` (the GitHub side, one row per GitHub-backed
-work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one active per (issue, case) pair since 0311, so an issue can affect many cases),
+work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one active per (issue, case) pair since 0312, so an issue can affect many cases),
 `work_item_status_event` (status history, `dedupe_key` unique),
 `board_status_map` (one global map of board column → normalised status) and
 `work_item_creation_request` (idempotency of the create endpoint).
@@ -13959,7 +13959,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
     gets its footer case attached (source `BACKFILL`) unless it already has a link row to that case, active or not;
     it never removes or replaces links. The case's account and project are copied onto the work item only when the
     issue had no active link.
-- **Write-back** (migration 0311 `github_command`, RLS 100030; `service/product_discussion_write.go`,
+- **Write-back** (migration 0312 `github_command`, RLS 100030; `service/product_discussion_write.go`,
   `service/product_discussion_commands.go`, `repository/github_command_repo.go`; routes in the same gate, `internalOnly`):
   `POST /product-work-items/{id}/comments` (`{body}`, 1-60000 chars), `/board-status` (`{status: WAITING_ON_PRODUCT_TEAM}`),
   `/close` and `/commands/{commandId}/retry` queue the portal's actions on an issue (comment, board move
@@ -14045,7 +14045,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   policy's duration) and `nonStandardColumn`; search takes `mine`, `boardStatuses` and `sort` (`created`, `pausedSince`,
   `slaPercentage`; the percentage sorts on the stored column, as of the last engine write). `POST /slas/search` and
   `GET /slas/{id}` never return a clock of an internal-only work item (a product discussion).
-- **Product discussion SLA, two clocks (migration 0311, `docs/sla.md`).** Per priority an Acknowledgement/Response clock and a
+- **Product discussion SLA, two clocks (migration 0312, `docs/sla.md`).** Per priority an Acknowledgement/Response clock and a
   Resolution clock (P0: Response only; no priority: none). `acknowledged` is a
   `slacondition` field (known to the grammar, never matches case or incident facts): "TRUE" once `github_issue_link.first_response_on`
   is set (see the `issue_comment` rule above; deleted comments still count; the bot list is applied when it is written, not by the facts
@@ -14067,7 +14067,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   (`service/product_discussion_dashboard.go`), fed by `repository/product_discussion_dashboard_repo.go` (one row per issue
   with a non-DELETED link, newest clock via `loadProductDiscussionClocks`); calendar is Asia/Kolkata. An issue's product
   is the `product_repo_mapping` row of its owner/repository, preferring board number, then label, then active, then
-  name; none is "Unmapped". `product_repo_mapping.lead_emails` (migration 0310, set by SQL) feeds only the
+  name; none is "Unmapped". `product_repo_mapping.lead_emails` (migration 0311, set by SQL) feeds only the
   recipients route; it is deliberately not in `domain.ProductRepoMapping` or `GET /products/github-repo`, which has
   no access check. Test: `product_discussion_dashboard_test.go`, `..._integration_test.go`, `server/product_discussion_dashboard_routes_test.go`.
 - **Product-lead dashboard routes (same gate):** `GET /product-work-items/lead-dashboard`, `.../timeseries` and `.../items`
@@ -14080,7 +14080,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   `sla_policy.start_condition` rows (read with `internal/slacondition`), natural order; a stored priority that is not a tier
   reads as null. A new tier is new policy rows, nothing else. `products` filters all but `byProduct`/`volume`/`options`,
   `priorities` all but `byPriority`/`options`; a count on the overview equals `total` of the matching `/items` call.
-  `product_discussion_sla_snapshot` (migration 0312, RLS 100031, not audited) holds one row per open discussion per
+  `product_discussion_sla_snapshot` (migration 0313, RLS 100031, not audited) holds one row per open discussion per
   Asia/Kolkata day (`status` is the effective state: reopen applied, OPEN when off the board); the write replaces the day
   (`?date=` today or yesterday only, so a run just after midnight can still label its own day; the state is always live) and
   prunes rows older than 400 days from today. `options.statuses` is built in code (OPEN, REOPENED, the non-terminal map
@@ -14097,7 +14097,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   after a create (once the request is COMPLETED), a link and an unlink, a webhook state change, deleted or transferred
   delivery, and every reconcile visit, under a per-case advisory lock, and never fails the
   request. **It only removes an `s_dip` it added itself**: the add is recorded in `case_tag_automation` (migration
-  0311, internal-only RLS 100030, excluded from the audit log) and every attachment must have `created_by` =
+  0312, internal-only RLS 100030, excluded from the audit log) and every attachment must have `created_by` =
   `product-discussion-case-tags`; a tag a person added (before, or re-added after removing the system's) is never removed.
   A case with no product-discussion link is never touched; `patch` is never removed. Each automatic change writes a work
   note. Tags go through `CaseService.AddCaseTagAs` / `RemoveCaseTagAs` (the latter is `RemoveCaseTag` with an explicit

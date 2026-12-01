@@ -14,7 +14,7 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Row-level security for product_discussion_sla_snapshot (migration 0312). Internal
+-- Row-level security for product_discussion_sla_snapshot (migration 0313). Internal
 -- only, the same policy as the other product discussion tables (100030). One
 -- transaction; the policy is dropped before it is created, so a re-run is safe.
 BEGIN;

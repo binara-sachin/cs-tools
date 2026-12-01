@@ -30,7 +30,7 @@ import (
 )
 
 // The product discussion SLA standing and the "mine" / board status search filters against
-// PostgreSQL, using the policies migration 0311 seeds. Skipped without
+// PostgreSQL, using the policies migration 0312 seeds. Skipped without
 // ENTITY_TEST_DATABASE_URL.
 
 const (

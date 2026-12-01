@@ -9,7 +9,7 @@ How entity-service stores and drives SLA clocks. Breach *alerting* (Chat/email) 
   `RESOLUTION`), `duration`, `schedule` (a calendar name; `WSO2 Business days` skips weekends, anything else is
   wall-clock), and five condition columns: `start_condition`, `stop_condition`, `pause_condition`,
   `resume_condition`, `cancel_condition`. `when_to_cancel` / `when_to_resume` say how cancel/resume are decided
-  (see below). `applies_to` (migration `0311`, nullable, only `PRODUCT_DISCUSSION` allowed) names an explicit policy
+  (see below). `applies_to` (migration `0312`, nullable, only `PRODUCT_DISCUSSION` allowed) names an explicit policy
   family: NULL rows (all today's) are classified by condition markers and are the only rows case and incident
   resolution list; a tagged row is listed only by its family's resolver and never reaches a case or incident.
 - **`sla`** (migration `0048`) — one row per clock instance: `work_item_id`, `sla_policy_id`, `stage`
@@ -54,7 +54,7 @@ know is flat wall-clock time.
 
 `PRODUCT_DISCUSSION` work items (internal GitHub issues raised from a case) run on the same engine through their own
 subject (`internal/service/sla_product_discussion.go`, repository `sla_product_discussion_repo.go`). Their policies are the
-seven rows of migration `0311` (`applies_to = 'PRODUCT_DISCUSSION'`, source `CSM`), two clocks per priority: an
+seven rows of migration `0312` (`applies_to = 'PRODUCT_DISCUSSION'`, source `CSM`), two clocks per priority: an
 Acknowledgement/Response clock (target RESPONSE) and a Resolution clock (target RESOLUTION). P0: Response 1h on
 `CS 24x7`, no Resolution. P1: Acknowledgement 8h, Resolution 24h, both `CS 24x7`. P2: 12h / 24h and P3: 12h / 60h on
 `CS 12x5 IST` (Mon-Fri 09:00-21:00 Asia/Kolkata). No priority (a Feature Request), no clock.
@@ -83,7 +83,7 @@ recalculation cannot register a second one.
   (breached, clock not finished), `atRisk`, `onTrack`, `paused`, `finished` (ACHIEVED or COMPLETED) or `none`. Priority tiers are
   the `priority=X` terms of the active policies' `start_condition` (parsed with `internal/slacondition`), so a new tier is new
   policy rows only. `POST /product-work-items/sla-snapshots` (daily, service credential) stores each open discussion's buckets in
-  `product_discussion_sla_snapshot` (0312; `?date=` may label it with today or yesterday in Asia/Kolkata, the state written is always the live one) for the trend; items and snapshots carry the effective state as `status`, and `options.statuses` lists the states an open discussion can have; rows older than 400 days are deleted. Nothing here changes a clock.
+  `product_discussion_sla_snapshot` (0313; `?date=` may label it with today or yesterday in Asia/Kolkata, the state written is always the live one) for the trend; items and snapshots carry the effective state as `status`, and `options.statuses` lists the states an open discussion can have; rows older than 400 days are deleted. Nothing here changes a clock.
 
 ## Breach
 

@@ -58,7 +58,7 @@ type CaseTagRuleTx interface {
 	ClearRecord(ctx context.Context, tagLabel string) error
 }
 
-// ProductDiscussionCaseTagRepository backs the case tag rule (migration 0311_product_discussions.sql).
+// ProductDiscussionCaseTagRepository backs the case tag rule (migration 0312_product_discussions.sql).
 type ProductDiscussionCaseTagRepository interface {
 	// WithCaseLock runs fn holding a transaction-scoped advisory lock on the
 	// case, so two runs of the rule for one case never interleave. fn's error
