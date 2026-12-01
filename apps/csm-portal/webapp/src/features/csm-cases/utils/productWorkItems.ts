@@ -256,3 +256,11 @@ export function sortProductDiscussions(items: ProductDiscussionSummary[]): Produ
     return tb - ta;
   });
 }
+
+/** The clock's elapsed budget as "NN%" (rounded; can exceed 100 when breached); null when there is no clock. */
+export function productDiscussionSlaPercentText(
+  sla: ProductDiscussionSla | null | undefined,
+): string | null {
+  if (!sla || sla.state === "NONE") return null;
+  return `${Math.round(sla.percentage)}%`;
+}

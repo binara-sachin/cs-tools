@@ -932,9 +932,8 @@ describe("CreateGithubIssueDialog — repo options (showRepoField)", () => {
     const confirmDialog = screen.getByRole("dialog", {
       name: /open this product discussion/i,
     });
-    expect(
-      within(confirmDialog).getByText(/example-org\/example-repo \(Alpha\)/),
-    ).toBeInTheDocument();
+    expect(within(confirmDialog).getAllByText(/example-org\/example-repo/)).toHaveLength(1);
+    expect(within(confirmDialog).getByText("example-org/example-repo")).toBeInTheDocument();
   });
 
   it("disables the repo select while options are loading, instead of rendering broken values", () => {
@@ -1233,7 +1232,7 @@ describe("CreateGithubIssueDialog — confirm step", () => {
     fillRequiredFields();
     fireEvent.click(createButton());
     const dlg = screen.getByRole("dialog", { name: /open this product discussion/i });
-    expect(within(dlg).getByText(/This opens a GitHub issue in/)).toBeInTheDocument();
+    expect(within(dlg).getByText(/This opens a GitHub issue with the details below\. Make sure no sensitive information is included\./)).toBeInTheDocument();
     expect(within(dlg).queryByText(/real GitHub issue/)).toBeNull();
     for (const [label, value] of [
       ["Account", "Acme Corp"],

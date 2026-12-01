@@ -163,8 +163,33 @@ describe("ProductDiscussionsTable", () => {
       ]),
     );
     expect(screen.getByText("P1 (High)")).toBeInTheDocument();
-    expect(screen.getByText("Breached")).toBeInTheDocument();
     expect(screen.queryByText("Met")).not.toBeInTheDocument();
+  });
+
+  it("shows the worst clock's elapsed percentage, red when breached, with a descriptive label", () => {
+    const sla = (state: string, percentage: number) => ({
+      state,
+      budgetSeconds: 3600,
+      consumedSeconds: 60,
+      remainingSeconds: 0,
+      percentage,
+      running: false,
+    });
+    renderWithProviders(
+      table([
+        row({ priority: "P1", responseSla: sla("MET", 20), sla: sla("BREACHED", 111.6) }),
+        row({ id: "wi-2", github: { ...row().github, issueNumber: 20 }, sla: sla("OK", 40) }),
+        row({ id: "wi-3", github: { ...row().github, issueNumber: 21 } }),
+      ]),
+    );
+    const breached = screen.getByText("112%");
+    expect(breached).toHaveAttribute("data-sla-state", "BREACHED");
+    expect(breached).toHaveAttribute(
+      "aria-label",
+      "Resolution SLA: Breached · 112% of budget used",
+    );
+    expect(screen.getByText("40%")).toHaveAttribute("data-sla-state", "OK");
+    expect(screen.queryByText("Breached")).not.toBeInTheDocument();
   });
 
   it("lists open discussions first, then the newest activity, with no activity last", () => {

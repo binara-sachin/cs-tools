@@ -44,6 +44,7 @@ import {
   Tooltip,
   Typography,
 } from "@wso2/oxygen-ui";
+import { alpha } from "@mui/material/styles";
 import { CheckCircle, GitHub } from "@wso2/oxygen-ui-icons-react";
 import { useState, type JSX, type ReactNode } from "react";
 import { Link as RouterLink } from "react-router";
@@ -990,11 +991,7 @@ export function CreateGithubIssueDialog({
             <DialogTitle>Open this product discussion?</DialogTitle>
             <DialogContent>
               <Typography variant="body2">
-                This opens a GitHub issue in{" "}
-                {selectedRepoOption
-                  ? `${selectedRepoOption.owner}/${selectedRepoOption.repo} (${selectedRepoOption.displayLabel})`
-                  : "a WSO2 product repository, routed automatically by the case's product"}
-                . Make sure no sensitive information is included.
+                This opens a GitHub issue with the details below. Make sure no sensitive information is included.
               </Typography>
               <Box
                 sx={{
@@ -1025,10 +1022,31 @@ export function CreateGithubIssueDialog({
                   ] as Array<[string, string | undefined]>
                 ).map(([label, value]) => (
                   <Box key={label} sx={{ display: "contents" }}>
-                    <Typography variant="body2" color="text.secondary">
+                    <Typography
+                      variant="body2"
+                      color="text.secondary"
+                      sx={label === "Product version" ? { fontWeight: 600 } : undefined}
+                    >
                       {label}
                     </Typography>
-                    <Typography variant="body2">{value?.trim() ? value : "—"}</Typography>
+                    <Typography
+                      variant="body2"
+                      component={label === "Product version" ? "span" : "p"}
+                      sx={
+                        label === "Product version"
+                          ? {
+                              fontWeight: 600,
+                              px: 0.75,
+                              py: 0.125,
+                              borderRadius: 0.5,
+                              justifySelf: "start",
+                              bgcolor: (t) => alpha(t.palette.warning.main, 0.16),
+                            }
+                          : undefined
+                      }
+                    >
+                      {value?.trim() ? value : "—"}
+                    </Typography>
                   </Box>
                 ))}
               </Box>

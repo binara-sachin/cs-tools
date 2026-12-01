@@ -19,7 +19,10 @@ import type {
   ProductDiscussionSla,
   ProductDiscussionSlaState,
 } from "@features/csm-cases/types/productWorkItems";
-import { worstProductDiscussionSla } from "@features/csm-cases/utils/productWorkItems";
+import {
+  productDiscussionSlaPercentText,
+  worstProductDiscussionSla,
+} from "@features/csm-cases/utils/productWorkItems";
 
 function sla(state: ProductDiscussionSlaState, name: string = state): ProductDiscussionSla {
   return {
@@ -54,5 +57,18 @@ describe("worstProductDiscussionSla", () => {
     expect(worstProductDiscussionSla(undefined, only)).toBe(only);
     expect(worstProductDiscussionSla(only, null)).toBe(only);
     expect(worstProductDiscussionSla(null, undefined)).toBeNull();
+  });
+});
+
+describe("productDiscussionSlaPercentText", () => {
+  it("rounds the percentage, including values over 100", () => {
+    expect(productDiscussionSlaPercentText({ ...sla("OK"), percentage: 42.4 })).toBe("42%");
+    expect(productDiscussionSlaPercentText({ ...sla("BREACHED"), percentage: 111.6 })).toBe("112%");
+  });
+
+  it("is null for no clock or state NONE", () => {
+    expect(productDiscussionSlaPercentText(null)).toBeNull();
+    expect(productDiscussionSlaPercentText(undefined)).toBeNull();
+    expect(productDiscussionSlaPercentText(sla("NONE"))).toBeNull();
   });
 });

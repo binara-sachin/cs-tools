@@ -47,19 +47,21 @@ import {
 import type { ProductDiscussionSummary } from "@features/csm-cases/types/productWorkItems";
 import {
   NonStandardColumnHint,
-  ProductDiscussionSlaChip,
 } from "@features/csm-cases/components/ProductDiscussionSlaStanding";
 import { useCaseRouteOverride } from "@context/case-tabs/CaseRouteOverrideContext";
 import { useNavTransition } from "@hooks/useNavTransition";
 import {
   productPriorityLabel,
   productPriorityRole,
+  productResponseSlaName,
 } from "@features/csm-cases/utils/productDiscussionInfo";
 import {
   isOriginatingHere,
   productDiscussionStatusColor,
   productDiscussionStatusLabel,
+  productDiscussionSlaPercentText,
   productLinkStateLabel,
+  productSlaLabel,
   sortProductDiscussions,
   worstProductDiscussionSla,
 } from "@features/csm-cases/utils/productWorkItems";
@@ -220,6 +222,11 @@ export function ProductDiscussionsTable({
                 const priority = productPriorityLabel(item.priority);
                 const worstSla = worstProductDiscussionSla(item.responseSla, item.sla);
                 const linkedOn = linkedOnFor(item, caseId);
+                const slaPercent = productDiscussionSlaPercentText(worstSla);
+                const slaText =
+                  worstSla && slaPercent
+                    ? `${worstSla === item.responseSla ? productResponseSlaName(worstSla.priority ?? item.priority) : "Resolution"} SLA: ${productSlaLabel(worstSla.state)} · ${slaPercent} of budget used`
+                    : undefined;
                 return (
                   <TableRow
                     key={item.id}
@@ -269,7 +276,29 @@ export function ProductDiscussionsTable({
                       {priority ? <SemanticChip role={productPriorityRole(item.priority)} label={priority} /> : "—"}
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
-                      {worstSla ? <ProductDiscussionSlaChip sla={worstSla} /> : "—"}
+                      {worstSla && slaPercent ? (
+                        <Tooltip title={slaText}>
+                          <Typography
+                            variant="body2"
+                            component="span"
+                            aria-label={slaText}
+                            data-sla-state={worstSla.state}
+                            sx={{
+                              fontWeight: worstSla.state === "BREACHED" ? 600 : undefined,
+                              color:
+                                worstSla.state === "BREACHED"
+                                  ? "error.main"
+                                  : worstSla.state === "AT_RISK"
+                                    ? "warning.main"
+                                    : undefined,
+                            }}
+                          >
+                            {slaPercent}
+                          </Typography>
+                        </Tooltip>
+                      ) : (
+                        "—"
+                      )}
                     </TableCell>
                     <TableCell sx={{ whiteSpace: "nowrap" }}>
                       {item.lastActivityOn ? <RelativeTime iso={item.lastActivityOn} /> : "—"}
