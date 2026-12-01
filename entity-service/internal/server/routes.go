@@ -182,6 +182,9 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 				Broker:           cfg.EventHubBroker,
 				ConnectionString: cfg.EventHubConnectionString,
 				Topic:            cfg.EventHubTopic,
+				// incident.created (and every case event) is published inside the request or the alert processor's
+				// decision; kafka-go's default would hold each one for a second.
+				BatchTimeout: eventbus.PromptBatchTimeout,
 			}),
 			eventPublishFailureSvc,
 		)
@@ -219,6 +222,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 				Broker:           cfg.EventHubBroker,
 				ConnectionString: cfg.EventHubConnectionString,
 				Topic:            cfg.IncidentEventHubTopic,
+				BatchTimeout:     eventbus.PromptBatchTimeout,
 			}),
 			eventPublishFailureSvc,
 		)
@@ -478,6 +482,8 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	// the WaitGroup at zero, so the wait returns at once.
 	ingestRetryCtx, stopIngestRetry := context.WithCancel(context.Background())
 	var ingestRetryWG sync.WaitGroup
+	// The SRE alert pipeline (alert_pipeline.go), in hybrid and v2; closePublishers stops it first.
+	stopAlertPipeline := func() {}
 
 	// snWritebackDispatcher is the single shared SNWritebackDispatcher for
 	// every DATA_SOURCE=postgres-servicenow-dual-write best-effort mirror
@@ -1886,6 +1892,15 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	// just leaves such incidents unassigned.
 	activeIncidentSvc = service.WithIncidentDefaultService(activeIncidentSvc, cfg.IncidentDefaultServiceID)
 	activeIncidentSvc = service.WithIncidentExtraAssignmentGroups(activeIncidentSvc, cfg.IncidentExtraAssignmentGroupIDs)
+	// The SRE alert pipeline raises incidents through this same incident service, so an alert-born incident is
+	// assigned, published and given SLA clocks like one raised through POST /incidents.
+	if cfg.AlertConsumerEnabled() && db != nil {
+		stopAlertPipeline = startAlertPipeline(cfg, db, activeIncidentSvc)
+	} else if cfg.AlertQueuesWithoutPipeline() {
+		// Queues set up with the pipeline off look like a running pipeline that publishes nothing, so say why at startup.
+		slog.Warn("alert pipeline off: alert queues are configured but ALERTING_VERSION leaves the pipeline off, so they are not read and nothing is published to ALERT_EVENT_HUB_TOPIC; set ALERTING_VERSION to hybrid or v2 to run it",
+			"alertingVersion", cfg.AlertingVersion, "topic", cfg.AlertEventHubTopic)
+	}
 	if cfg.IncidentDefaultServiceID != "" && (db != nil || cfg.DataSource == config.DataSourceServiceNow) {
 		go service.CheckIncidentDefaultService(context.Background(), activeIncidentSvc, cfg.IncidentDefaultServiceID)
 	}
@@ -3074,6 +3089,16 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	mux.HandleFunc("POST /incidents/autoclose", internalOnly(accessSvc, incidentAutocloseHandler.Autoclose))
 	mux.HandleFunc("GET /specialist-handoff-teams", internalOnly(accessSvc, incidentHandler.ListSpecialistHandoffTeams))
 
+	// SRE alerts the alert consumer stored (Operations > Alerts, migrations 0306 and 0308): Postgres
+	// only, read-only, and internal only twice over: internalOnly on the route and alert's own RLS.
+	// /sre-alerts, because /alerts/{id} is ServiceNow's incident alert.
+	if db != nil {
+		sreAlertHandler := handler.NewSreAlertHandler(service.NewSreAlertService(repository.NewSreAlertRepository(repository.NewScoped(db))))
+		mux.HandleFunc("POST /sre-alerts/search", internalOnly(accessSvc, sreAlertHandler.SearchSreAlerts))
+		mux.HandleFunc("GET /sre-alerts/facets", internalOnly(accessSvc, sreAlertHandler.GetSreAlertFacets))
+		mux.HandleFunc("GET /sre-alerts/{id}", internalOnly(accessSvc, sreAlertHandler.GetSreAlert))
+	}
+
 	// Postgres-backed, and deliberately separate from outageHandler above:
 	// that one is the ServiceNow-backed outage entity API, this is only the
 	// internal-stakeholder notification sweep. They will converge when the
@@ -3202,6 +3227,8 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	// gone away. Cancelling its context also cancels the re-run's own
 	// context (retryOne derives from it), so the wait is short.
 	closePublishers := func() {
+		// First: an alert in flight may still be creating an incident, which publishes through the producers below.
+		stopAlertPipeline()
 		stopIngestRetry()
 		ingestRetryWG.Wait()
 		// The deferred-write consumers first: a write in flight finishes
