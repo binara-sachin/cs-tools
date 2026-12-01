@@ -50,8 +50,9 @@ export function classifyQuickProductDiscussionQuery(
  * GitHub issue number). A PD number is sent upper-cased. Pass `forceFreeText`
  * to opt back into the free-text path for a PD-number-shaped query.
  *
- * With git internals off the route answers 404: that is not retried and the
- * query simply errors, which the palette treats as "no results" (no banner).
+ * With git internals off the route does not exist; the palette then passes an
+ * empty query, so nothing is sent. A failed search is not retried and the
+ * palette treats it as "no results" (no banner).
  * Disabled until the trimmed text reaches
  * {@link QUICK_PRODUCT_DISCUSSION_MIN_QUERY_LEN}.
  */
@@ -78,7 +79,7 @@ export function useQuickProductDiscussionSearch(
     },
     enabled: q.length >= QUICK_PRODUCT_DISCUSSION_MIN_QUERY_LEN,
     staleTime: 15_000,
-    // A 404 (git internals off) must not retry.
+    // A failed search (for example a 404 from a backend with git internals off) must not retry.
     retry: false,
   });
 }

@@ -101,6 +101,11 @@ vi.mock("@features/csm-projects/api/useQuickConversationSearch", () => ({
 }));
 
 const quickProductDiscussionSearchMock = vi.fn();
+const gitInternalsEnabledMock = vi.fn(() => true);
+vi.mock("@config/gitInternalsConfig", () => ({
+  isGitInternalsEnabled: () => gitInternalsEnabledMock(),
+}));
+
 vi.mock("@features/csm-cases/api/useQuickProductDiscussionSearch", () => ({
   QUICK_PRODUCT_DISCUSSION_MIN_QUERY_LEN: 2,
   useQuickProductDiscussionSearch: (
@@ -235,6 +240,23 @@ describe("QuickNav", () => {
     expect(
       await screen.findByText(/Showing an exact match for product discussion number/),
     ).toBeInTheDocument();
+  });
+
+  it("sends no product discussion search while git internals is off", async () => {
+    gitInternalsEnabledMock.mockReturnValue(false);
+    try {
+      await openAndType("websocket");
+      expect(quickProductDiscussionSearchMock).toHaveBeenLastCalledWith(
+        "",
+        expect.objectContaining({ forceFreeText: false }),
+      );
+      expect(quickCaseSearchMock).toHaveBeenLastCalledWith(
+        "websocket",
+        expect.objectContaining({ forceFreeText: false }),
+      );
+    } finally {
+      gitInternalsEnabledMock.mockReturnValue(true);
+    }
   });
 
   it("suppresses the product discussion search for another kind's exact number", async () => {

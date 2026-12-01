@@ -32,6 +32,7 @@ import { useAsgardeo } from "@asgardeo/react";
 
 import { featureStateForPath, navigableNavNodes } from "@config/featureFlags";
 import { useFeaturePreviewOverrides } from "@config/featurePreview";
+import { isGitInternalsEnabled } from "@config/gitInternalsConfig";
 import { usePortalAccess, useSafeCurrentUserId } from "@context/current-user/usePortalAccess";
 import { useDebouncedValue } from "@hooks/useDebouncedValue";
 import {
@@ -314,11 +315,15 @@ export default function QuickNav(): JSX.Element | null {
     { forceFreeText },
   );
   // Product discussions are internal-only (Operations audience, same gate as
-  // incidents/CRs/problems). With git internals off the route answers 404; the
-  // hook doesn't retry and an errored search simply contributes no results
-  // (nothing here reads `.error`), so there is no banner and no section.
+  // incidents/CRs/problems). With git internals off (the backend's flag, see
+  // `gitInternalsConfig.ts`) the route does not exist, so no request is sent.
+  // Should one fail anyway, the hook doesn't retry and an errored search simply
+  // contributes no results (nothing here reads `.error`): no banner, no section.
   const productDiscussionSearch = useQuickProductDiscussionSearch(
-    open && access.canUseOperations && productDiscussionSearchShouldRun
+    open &&
+      access.canUseOperations &&
+      isGitInternalsEnabled() &&
+      productDiscussionSearchShouldRun
       ? debouncedQuery
       : "",
     { forceFreeText },
