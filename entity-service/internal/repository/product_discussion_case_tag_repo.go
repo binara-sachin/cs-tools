@@ -36,8 +36,6 @@ type CaseTagRuleState struct {
 	// HasProductLink: the case has at least one AFFECTS link from a product
 	// discussion, active or not. Without one the rule never touches the case.
 	HasProductLink bool
-	// ActiveLinks counts the active AFFECTS links from product discussions.
-	ActiveLinks int
 	// OpenIssues are the numbers of the linked (active) product discussions whose
 	// effective status is not RESOLVED or CLOSED, in number order.
 	OpenIssues []string
@@ -148,10 +146,8 @@ func (c caseTagRuleTx) State(ctx context.Context, tagLabel string) (CaseTagRuleS
 	var st CaseTagRuleState
 	err := c.tx.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM work_item_link l JOIN work_item pd ON pd.id = l.from_id AND pd.type = 'PRODUCT_DISCUSSION'
-		                WHERE l.to_id = $1::uuid AND l.kind = 'AFFECTS'),
-		       (SELECT count(*) FROM work_item_link l JOIN work_item pd ON pd.id = l.from_id AND pd.type = 'PRODUCT_DISCUSSION'
-		         WHERE l.to_id = $1::uuid AND l.kind = 'AFFECTS' AND l.is_active)`,
-		c.caseID).Scan(&st.HasProductLink, &st.ActiveLinks)
+		                WHERE l.to_id = $1::uuid AND l.kind = 'AFFECTS')`,
+		c.caseID).Scan(&st.HasProductLink)
 	if err != nil {
 		return st, fmt.Errorf("read case tag rule state: %w", err)
 	}

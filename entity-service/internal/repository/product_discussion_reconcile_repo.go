@@ -552,12 +552,9 @@ func (r *productDiscussionReconcileRepo) ApplyStatusHistory(ctx context.Context,
 		changed bool
 	}
 	out, err := InTxReturning(ctx, r.db, func(tx pgx.Tx) (applied, error) {
-		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
+		_, linkState, _, _, err := lockLink(ctx, tx, workItemID)
+		if err != nil {
 			return applied{}, err
-		}
-		var linkState string
-		if err := tx.QueryRow(ctx, `SELECT link_state FROM github_issue_link WHERE work_item_id = $1::uuid`, workItemID).Scan(&linkState); err != nil {
-			return applied{}, fmt.Errorf("read link state: %w", err)
 		}
 		if linkState != LinkStateActive {
 			return applied{}, nil
@@ -636,12 +633,9 @@ func (r *productDiscussionReconcileRepo) ReconcileLink(ctx context.Context, p Re
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (ReconcileResult, error) {
 		var out ReconcileResult
-		if _, _, _, err := lockLink(ctx, tx, p.WorkItemID); err != nil {
+		_, linkState, _, _, err := lockLink(ctx, tx, p.WorkItemID)
+		if err != nil {
 			return out, err
-		}
-		var linkState string
-		if err := tx.QueryRow(ctx, `SELECT link_state FROM github_issue_link WHERE work_item_id = $1::uuid`, p.WorkItemID).Scan(&linkState); err != nil {
-			return out, fmt.Errorf("read link state: %w", err)
 		}
 		if linkState != LinkStateActive {
 			return out, nil
@@ -967,7 +961,7 @@ func (r *productDiscussionReconcileRepo) BackfillAttachCase(ctx context.Context,
 	}
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (bool, error) {
-		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
+		if _, _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
 			return false, err
 		}
 		var hadLink, hadActive bool
@@ -1008,7 +1002,7 @@ func (r *productDiscussionReconcileRepo) BackfillFill(ctx context.Context, workI
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (BackfillFillResult, error) {
 		var out BackfillFillResult
-		if _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
+		if _, _, _, _, err := lockLink(ctx, tx, workItemID); err != nil {
 			return out, err
 		}
 		if board != nil {
@@ -1124,12 +1118,9 @@ func (r *productDiscussionReconcileRepo) FinishFirstResponseRead(ctx context.Con
 	ctx = WithSystemIdentity(ctx)
 	return InTxReturning(ctx, r.db, func(tx pgx.Tx) (FirstResponseOutcome, error) {
 		var out FirstResponseOutcome
-		if _, _, _, err := lockLink(ctx, tx, in.WorkItemID); err != nil {
+		_, linkState, _, _, err := lockLink(ctx, tx, in.WorkItemID)
+		if err != nil {
 			return out, err
-		}
-		var linkState string
-		if err := tx.QueryRow(ctx, `SELECT link_state FROM github_issue_link WHERE work_item_id = $1::uuid`, in.WorkItemID).Scan(&linkState); err != nil {
-			return out, fmt.Errorf("read link state: %w", err)
 		}
 		if linkState != LinkStateActive {
 			out.Inactive = true

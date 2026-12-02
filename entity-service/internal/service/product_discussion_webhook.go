@@ -237,6 +237,14 @@ func (p *ProductDiscussionDeliveries) Handle(ctx context.Context, d Delivery) (o
 	claim := repository.DeliveryClaim{ID: d.ID, Event: d.Event, Action: wp.Action}
 	out, err = run(repository.WithDeliveryClaim(ctx, claim))
 	if err != nil {
+		// The link vanished or stopped being ACTIVE between the lookup and the write: the same
+		// skip as an unknown issue or a non-ACTIVE link seen by plan, not a failed delivery.
+		if errors.Is(err, repository.ErrProductDiscussionLinkNotFound) {
+			return Outcome{Skipped: "the issue's link no longer exists"}, true, nil
+		}
+		if errors.Is(err, repository.ErrProductDiscussionLinkInactive) {
+			return Outcome{Skipped: "the issue's link is no longer active"}, true, nil
+		}
 		return Outcome{}, true, err
 	}
 	return out, true, nil

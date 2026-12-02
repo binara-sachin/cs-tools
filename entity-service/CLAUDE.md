@@ -3514,7 +3514,7 @@ the Query/SecReport Analysis family) on no severity at all.
   (single-clock detail) did this from the start; `SearchActiveSLAStatuses`
   (bulk `GET /sla-status`, the CSM Portal table view) did not, so the exact
   same clock showed two different percentages in the two views. Both now
-  call the same shared `businessDayElapsedSnapshot` helper
+  call the same shared `calendarElapsedSnapshot` helper
   (`sla_engine_repo.go`) for a live business-day row and leave every other
   row (24x7, or `PAUSED`/terminal regardless of schedule) reading
   `sla_live`'s own value unchanged, since those are already correct.
@@ -12884,7 +12884,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
 - **GitHub assets** `GET /product-work-items/{id}/github-assets?url=` (same gate and `internalOnly`):
   streams an image or attachment shown in a discussion. The URL must pass `ParseGitHubAssetURL`
   (https, exact hosts and paths, `/files/` refused) and be in the discussion's content, asked of a `discussionContentSource`
-  (`ContainsAssetURL`; `routes.go` wires the live content service, so a URL is allowed when it occurs, as GitHub holds it and also in its `&amp;` form, in the issue body or a comment; content that cannot be loaded at all is 503 `github_unavailable`; `NewProductDiscussionAssetService` without content still refuses everything); owner, repository and issue number
+  (`ContainsAssetURL`; `routes.go` wires the live content service, so a URL is allowed when it occurs, as GitHub holds it and also in its `&amp;` form, in the issue body or a comment; content that cannot be loaded at all is 503 `github_unavailable`; owner, repository and issue number
   come from the discussion's link, never the URL (a repo-asset of another repository is 400). 60 per minute per
   caller, 25 MB cap (413 from Content-Length before any body), `nosniff`, `Cache-Control: private, no-store`.
   Never log the `url` or a signed URL. `engineeringentity.Client.GetIssueAsset` uses a separate

@@ -366,8 +366,8 @@ func slaPolicyConditionText(candidate repository.SLAPolicyRef, raw string) strin
 	return raw
 }
 
-// resolve returns every sla_policy row whose start_condition currently
-// matches facts, for the given sla_policy_target_enum label (RESPONSE/
+// resolveSubject returns every sla_policy row whose start_condition currently
+// matches the subject's facts (a case or an incident), for the given sla_policy_target_enum label (RESPONSE/
 // WORKAROUND/RESOLUTION) -- not just one. More than one candidate matching
 // the same facts is a real possibility in the live data: a Hosting case's
 // RESOLUTION target legitimately matches both an open-source-track policy
@@ -386,12 +386,8 @@ func slaPolicyConditionText(candidate repository.SLAPolicyRef, raw string) strin
 // couldn't be read (a database blip), not that no policy applies -- see
 // resolveApplicablePolicies' own doc comment in sla_engine_service.go for
 // why callers must tell the two apart.
-func (r *slaPolicyResolver) resolve(ctx context.Context, target string, facts repository.CaseFacts) ([]repository.SLAPolicyRef, error) {
-	return r.resolveSubject(ctx, target, caseSLASubject{facts: facts})
-}
-
-// resolveSubject is the one candidate loop behind resolve and resolveIncident:
-// it classifies candidates with subj.IsPolicy (the policy family), translates
+//
+// It classifies candidates with subj.IsPolicy (the policy family), translates
 // condition text with subj.ConditionText and evaluates start conditions against
 // subj.Facts(). The log messages name subj.Kind() ("case"/"incident").
 func (r *slaPolicyResolver) resolveSubject(ctx context.Context, target string, subj slaSubject) ([]repository.SLAPolicyRef, error) {
@@ -469,15 +465,4 @@ func slaIncidentPolicyConditionText(candidate repository.SLAPolicyRef, raw strin
 		return translateIncidentSLACondition(raw)
 	}
 	return raw
-}
-
-// resolveIncident is resolve()'s incident counterpart: returns every
-// sla_policy row whose start_condition currently matches facts for target,
-// classifying candidates with isIncidentPolicy and translating their
-// condition text with slaIncidentPolicyConditionText instead of resolve()'s
-// own isCasePolicy/slaPolicyConditionText. See that method's own doc comment
-// for the "more than one match, no fallback duration, error vs. no-match"
-// semantics, identical here.
-func (r *slaPolicyResolver) resolveIncident(ctx context.Context, target string, facts repository.IncidentFacts) ([]repository.SLAPolicyRef, error) {
-	return r.resolveSubject(ctx, target, incidentSLASubject{facts: facts})
 }

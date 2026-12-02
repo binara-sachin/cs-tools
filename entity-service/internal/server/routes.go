@@ -2239,6 +2239,7 @@ func NewRouter(db *pgxpool.Pool, cfg *config.Config) (http.Handler, func()) {
 	var gitInternalsSLA service.WorkItemSLAEngine
 	var gitInternalsTagRule service.ProductDiscussionCaseTagRule
 	if cfg.GitInternalsServed(db != nil) {
+		activeCaseSvc = service.WithProductDiscussionSearch(activeCaseSvc, true)
 		gitInternalsSLA = service.NewWorkItemSLAEngine(
 			repository.NewSLAEngineRepository(repository.NewScoped(db), cfg.CSEngineerRole))
 		gitInternalsTagRule = service.NewProductDiscussionCaseTagRule(

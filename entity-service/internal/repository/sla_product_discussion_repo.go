@@ -241,14 +241,7 @@ func (q pdQueries) LatestClockRow(ctx context.Context, policyID string) (Product
 }
 
 func (q pdQueries) RegisterClock(ctx context.Context, policy SLAPolicyRef, startOn time.Time) (bool, error) {
-	if startOn.IsZero() {
-		startOn = time.Now().UTC()
-	}
-	tag, err := q.db.Exec(ctx, slaEngineRegisterWorkItemClockQuery, q.workItemID, policy.ID, sqlActorLiteral, formatIntervalLiteral(policy.Duration), nullableSchedule(policy.Schedule), startOn)
-	if err != nil {
-		return false, fmt.Errorf("register work item sla clock: %w", err)
-	}
-	return tag.RowsAffected() > 0, nil
+	return registerWorkItemClockOn(ctx, q.db, q.workItemID, policy, startOn)
 }
 
 func (q pdQueries) HasAnyProductDiscussionClock(ctx context.Context) (bool, error) {
