@@ -33,6 +33,13 @@ import type { CsmTimeCard } from "@features/csm-timecards/types/timeCards";
 import type { BeCaseState, BeCaseType } from "@api/backend/types";
 import { sanitizeDescriptionHtml } from "@utils/sanitizeHtml";
 
+// Git internals is on for these tests unless a test turns it off.
+const gitInternalsEnabledMock = vi.fn(() => true);
+vi.mock("@config/gitInternalsConfig", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@config/gitInternalsConfig")>()),
+  isGitInternalsEnabled: () => gitInternalsEnabledMock(),
+}));
+
 // `@api/backend/client` -> `useAuthApiClient` -> `@config/apiConfig`, which
 // throws at module load when `window.config` isn't set — not present under
 // vitest. Same stub other page tests use (e.g. CsmAccountDetailPage.test.tsx).
@@ -1219,6 +1226,24 @@ describe("CsmCaseDetailPage — tab label counts", () => {
     expect(
       screen.getByRole("tab", { name: /time tracking \(9\)/i }),
     ).toBeInTheDocument();
+  });
+});
+
+describe("CsmCaseDetailPage — git internals off", () => {
+  beforeEach(() => {
+    gitInternalsEnabledMock.mockReturnValue(false);
+    productWorkItemsResult.value = { data: [{ id: "a" }], isSuccess: true };
+  });
+  afterEach(() => {
+    gitInternalsEnabledMock.mockReturnValue(true);
+    productWorkItemsResult.value = { data: null, isSuccess: true };
+  });
+
+  it("shows a Watchers tab and no Discussions tab, even if the list answers", () => {
+    renderPage();
+    const names = screen.getAllByRole("tab").map((t) => t.textContent ?? "");
+    expect(names.some((n) => /^watchers/i.test(n))).toBe(true);
+    expect(names.some((n) => /^discussions/i.test(n))).toBe(false);
   });
 });
 

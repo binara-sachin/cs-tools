@@ -25,6 +25,13 @@ import { describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import "@testing-library/jest-dom/vitest";
 
+// Git internals is on for these tests unless a test turns it off.
+const gitInternalsEnabledMock = vi.fn(() => true);
+vi.mock("@config/gitInternalsConfig", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@config/gitInternalsConfig")>()),
+  isGitInternalsEnabled: () => gitInternalsEnabledMock(),
+}));
+
 // CaseActionBar renders `UserRefLink` (assignee), which resolves an unknown
 // id through `useResolvedUserId`, which needs the real API client — same
 // approach as CaseMetaBand.test.tsx.
