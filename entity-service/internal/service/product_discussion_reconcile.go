@@ -1067,6 +1067,7 @@ func (s *productDiscussionSync) refreshMissingLink(ctx context.Context, run *rec
 		case moved:
 			slog.WarnContext(ctx, "product discussion reconcile: a link now reads as another issue; marked transferred",
 				"workItemId", l.WorkItemID, "number", l.IssueNumber, "readNumber", detail.Number)
+			run.resp.LinksUpdated++
 			s.fx.tagRule(ctx, l.WorkItemID)
 		}
 		return 0, nil

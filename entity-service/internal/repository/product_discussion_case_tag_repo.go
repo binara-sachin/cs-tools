@@ -18,7 +18,9 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/wso2-open-operations/cs-tools/entity-service/internal/validate"
@@ -68,8 +70,17 @@ func NewProductDiscussionCaseTagRepository(db *Scoped) ProductDiscussionCaseTagR
 	return &productDiscussionCaseTagRepo{db: db}
 }
 
-// caseTagRuleLockQuery takes the per-case lock of the rule.
-const caseTagRuleLockQuery = `SELECT pg_advisory_xact_lock(hashtextextended('case-tag-rule:' || $1::text, 0))`
+// caseTagRuleTryLockQuery tries the per-case lock of the rule without waiting.
+const caseTagRuleTryLockQuery = `SELECT pg_try_advisory_xact_lock(hashtextextended('case-tag-rule:' || $1::text, 0))`
+
+// Backoff between attempts to take a busy case lock: starts at the first value, doubles up to the second.
+const (
+	caseLockBackoffStart = 50 * time.Millisecond
+	caseLockBackoffMax   = time.Second
+)
+
+// errCaseLockBusy is fn's stand-in inside WithCaseLock for "another holder has the lock".
+var errCaseLockBusy = errors.New("case tag rule lock busy")
 
 // productDiscussionEffectiveOpenSQL is the boolean "effective status is open" of a
 // product discussion, wi being the work_item alias and g the (left-joined)
@@ -102,16 +113,49 @@ var caseTagRuleOpenIssuesQuery = `
 	   AND ` + productDiscussionEffectiveOpenSQL("pd", "g") + `
 	 ORDER BY pd.number`
 
+// WithCaseLock runs fn in a transaction holding the case's rule lock
+// (pg_advisory_xact_lock key 'case-tag-rule:'||id).
+//
+// Waiting never holds a connection: the lock is taken with pg_try_advisory_xact_lock in a short
+// transaction; when another holder has it the transaction is rolled back (the connection goes
+// back to the pool), and the attempt is repeated after a jittered backoff (50ms doubling to 1s)
+// until ctx is done, so a burst of follow-ups for one case cannot exhaust the pool by queueing
+// on the lock. Waiters are not served in order. The remaining cost: the holder uses two
+// connections while fn runs, this transaction's and the one the tag write inside fn takes
+// (and that write may make a ServiceNow call under dual-write), so callers must keep ctx
+// bounded (applyCaseTagRule does).
 func (r *productDiscussionCaseTagRepo) WithCaseLock(ctx context.Context, caseID string, fn func(ctx context.Context, tx CaseTagRuleTx) error) error {
 	// The rule's reads of internal-only product discussion rows run as the system,
 	// whoever triggered it.
 	ctx = WithSystemIdentity(ctx)
-	return r.db.InTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, caseTagRuleLockQuery, caseID); err != nil {
-			return fmt.Errorf("lock case for tag rule: %w", err)
+	backoff := caseLockBackoffStart
+	for {
+		err := r.db.InTx(ctx, func(tx pgx.Tx) error {
+			var locked bool
+			if err := tx.QueryRow(ctx, caseTagRuleTryLockQuery, caseID).Scan(&locked); err != nil {
+				return fmt.Errorf("lock case for tag rule: %w", err)
+			}
+			if !locked {
+				return errCaseLockBusy
+			}
+			return fn(ctx, caseTagRuleTx{tx: tx, caseID: caseID})
+		})
+		if !errors.Is(err, errCaseLockBusy) {
+			return err
 		}
-		return fn(ctx, caseTagRuleTx{tx: tx, caseID: caseID})
-	})
+		// Up to +50% jitter so waiters do not retry in step.
+		wait := backoff + time.Duration(time.Now().UnixNano()%int64(backoff/2+1))
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("lock case for tag rule: %w", ctx.Err())
+		case <-timer.C:
+		}
+		if backoff *= 2; backoff > caseLockBackoffMax {
+			backoff = caseLockBackoffMax
+		}
+	}
 }
 
 func (r *productDiscussionCaseTagRepo) CaseIDsAffectedBy(ctx context.Context, productDiscussionID string) ([]string, error) {

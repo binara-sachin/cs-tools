@@ -319,7 +319,11 @@ vi.mock("@features/csm-cases/api/useSearchLinkedIncidents", () => ({
 // Default: feature off (the route answered 404 -> data null, query succeeded).
 const { productWorkItemsResult } = vi.hoisted(() => ({
   productWorkItemsResult: {
-    value: { data: null, isSuccess: true } as { data: unknown; isSuccess: boolean },
+    value: { data: null, isSuccess: true } as {
+      data: unknown;
+      isSuccess: boolean;
+      isPending?: boolean;
+    },
   },
 }));
 vi.mock("@features/csm-cases/api/useCaseProductWorkItems", () => ({
@@ -1232,14 +1236,15 @@ describe("CsmCaseDetailPage — tab label counts", () => {
 describe("CsmCaseDetailPage — git internals off", () => {
   beforeEach(() => {
     gitInternalsEnabledMock.mockReturnValue(false);
-    productWorkItemsResult.value = { data: [{ id: "a" }], isSuccess: true };
+    // The query is disabled while the flag is off: pending, never succeeded.
+    productWorkItemsResult.value = { data: undefined, isSuccess: false, isPending: true };
   });
   afterEach(() => {
     gitInternalsEnabledMock.mockReturnValue(true);
     productWorkItemsResult.value = { data: null, isSuccess: true };
   });
 
-  it("shows a Watchers tab and no Discussions tab, even if the list answers", () => {
+  it("shows a Watchers tab and no Discussions tab while the disabled query stays pending", () => {
     renderPage();
     const names = screen.getAllByRole("tab").map((t) => t.textContent ?? "");
     expect(names.some((n) => /^watchers/i.test(n))).toBe(true);

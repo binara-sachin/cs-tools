@@ -391,7 +391,16 @@ func slaPolicyConditionText(candidate repository.SLAPolicyRef, raw string) strin
 // condition text with subj.ConditionText and evaluates start conditions against
 // subj.Facts(). The log messages name subj.Kind() ("case"/"incident").
 func (r *slaPolicyResolver) resolveSubject(ctx context.Context, target string, subj slaSubject) ([]repository.SLAPolicyRef, error) {
-	family := subj.Family()
+	candidates, err := r.loadCandidates(ctx, target, subj.Family())
+	if err != nil {
+		return nil, err
+	}
+	return r.matchCandidates(ctx, target, subj, candidates), nil
+}
+
+// loadCandidates reads (from the pool) the active candidate policies of a target:
+// the family's own when family is set, else the case/incident ones.
+func (r *slaPolicyResolver) loadCandidates(ctx context.Context, target, family string) ([]repository.SLAPolicyRef, error) {
 	var candidates []repository.SLAPolicyRef
 	var err error
 	if family == "" {
@@ -403,7 +412,14 @@ func (r *slaPolicyResolver) resolveSubject(ctx context.Context, target string, s
 		slog.ErrorContext(ctx, "sla policy resolver: list candidate policies failed", "target", target, "err", err)
 		return nil, err
 	}
+	return candidates, nil
+}
 
+// matchCandidates is the pure half of resolveSubject: it evaluates already-loaded
+// candidates against the subject's facts and touches no database, so it can run
+// inside a transaction on facts read under a lock.
+func (r *slaPolicyResolver) matchCandidates(ctx context.Context, target string, subj slaSubject, candidates []repository.SLAPolicyRef) []repository.SLAPolicyRef {
+	family := subj.Family()
 	kind := subj.Kind()
 	f := subj.Facts()
 	var matches []repository.SLAPolicyRef
@@ -453,7 +469,7 @@ func (r *slaPolicyResolver) resolveSubject(ctx context.Context, target string, s
 		slog.InfoContext(ctx, "sla policy resolver: more than one policy matched the same "+kind+", registering/evaluating each independently",
 			"target", target, "matches", names)
 	}
-	return matches, nil
+	return matches
 }
 
 // slaIncidentPolicyConditionText is slaPolicyConditionText for an

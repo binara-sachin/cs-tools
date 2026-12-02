@@ -13215,7 +13215,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   (`BoardStatusOutcome.Adopted`); a changed priority (`PriorityChanged`) revises the clocks; a `github_state` flip with no
   event of its own rebuilds. **On the webhook path they run asynchronously** (a goroutine over `WithoutCancel`, one 30 s
   timeout for all steps of a delivery, SLA step then tag rule, at most 8 at once, a delivery waits 1 s for a slot and then
-  drops its follow-up with a warning; nothing waits for them at shutdown). They are best effort, an error is logged and
+  drops its follow-up with a warning; a panic in one is recovered and logged; at shutdown `closePublishers` waits up to 10 s for the running ones first). They are best effort, an error is logged and
   never fails the delivery, and a dropped or failed one is **repaired by the hourly reconcile**, which for every ACTIVE
   linked issue it visits (board items and the missing-link refresh), changed or not, rebuilds the clocks, revises them
   (old-priority clock cancelled, missing one registered back-dated) and runs the tag rule; `RewriteClock` skips a row whose values are unchanged (`sla` is audited per column, so an unchanged hourly rewrite would log churn). Backfill registers the clocks
@@ -13236,7 +13236,7 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   **Closed discussions keep their old results:** `rebuildRelevantClocks` does not create missing clocks for a RESOLVED/CLOSED
   issue that already has any clock of a `PRODUCT_DISCUSSION` policy (`HasAnyProductDiscussionClock`). **`ReviseWorkItemClocks`
   keeps** applicable policies' clocks plus those relevant by identity, so a just-acknowledged RESPONSE clock is completed, not
-  cancelled; a clock of another priority or of a retired policy is still cancelled.
+  cancelled; a clock of another priority or of a retired policy is still cancelled. The whole decision (applicable and relevant lists, the keep set, the cancellations, then the retire, register and rebuild) is made inside the per-issue lock from the facts read there; only the candidate policies are loaded before the transaction (`runLocked` with a `pdRevise`), so a follow-up of an older priority change cannot cancel the newer priority's clock.
 - **A new product discussion's SLA clock is registered at creation** (`WithProductWorkItemSLA`, after the request is
   COMPLETED and before the s_dip rule; best effort, logged), back-dated to the issue's GitHub creation, so a board
   that does not auto-add new issues still has a clock before the first status event or reconciliation.
@@ -13280,6 +13280,6 @@ work item), `work_item_link` (kind `AFFECTS`: product discussion → case; one a
   (`work_item_tag.created_by` = `product-discussion-case-tags`); a tag a person attached, or re-attached after removing it, is manual and is never removed.
   A case with no product-discussion link is never touched; `patch` is never removed. Each automatic change writes a work
   note. Tags go through `CaseService.AddCaseTagAs` / `RemoveCaseTagAs` (the latter is `RemoveCaseTag` with an explicit
-  actor, for callers with no user token). Known limits: the lock transaction holds a pooled connection while the tag
-  and note calls take another; a person removing and re-adding `s_dip` in the instant between the rule's read and its
+  actor, for callers with no user token). The lock is taken with `pg_try_advisory_xact_lock` in a short transaction, retried with a jittered backoff (50 ms doubling to 1 s) until the caller's deadline, so waiting holds no connection. Known limits: the lock holder's transaction holds a pooled connection while the tag
+  and note calls take another (two per holder); a person removing and re-adding `s_dip` in the instant between the rule's read and its
   delete can lose the re-add until the next run.

@@ -21,7 +21,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter } from "react-router";
 import "@testing-library/jest-dom/vitest";
 
@@ -1032,5 +1032,17 @@ describe("CaseActionBar — Link existing discussion", () => {
     expect(item).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(item);
     expect(onAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("CaseActionBar — git internals off", () => {
+  afterEach(() => gitInternalsEnabledMock.mockReturnValue(true));
+
+  it("keeps main's menu label", () => {
+    gitInternalsEnabledMock.mockReturnValue(false);
+    render(<CaseActionBar caseDetail={caseInState("waiting_on_wso2", [])} onAction={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /more/i }));
+    expect(screen.getByRole("menuitem", { name: /raise internal git issue/i })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /open product discussion/i })).not.toBeInTheDocument();
   });
 });

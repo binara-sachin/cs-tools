@@ -105,7 +105,7 @@ type CreationRequest struct {
 	Error            *string
 	CreatedOn        time.Time
 	UpdatedOn        time.Time
-	// ReadAt is the database's now() when the row was read (zero for a hand-built value); the
+	// ReadAt is the database's statement_timestamp() when the row was read (zero for a hand-built value); the
 	// lease age is ReadAt - UpdatedOn, both on the database clock.
 	ReadAt time.Time
 	// CreatedBy is the requester's email (the actor that inserted the row).
@@ -299,7 +299,7 @@ func (r *productWorkItemRepo) LoadCase(ctx context.Context, caseID string) (Prod
 
 const creationRequestColumns = `id::TEXT, case_id::TEXT, idempotency_key, request_hash, kind, status,
 	github_owner, github_repository, github_issue_number, github_node_id, github_html_url,
-	work_item_id::TEXT, response, error, created_on, updated_on, created_by, now()`
+	work_item_id::TEXT, response, error, created_on, updated_on, created_by, statement_timestamp()`
 
 func scanCreationRequest(row pgx.Row) (CreationRequest, error) {
 	var cr CreationRequest
